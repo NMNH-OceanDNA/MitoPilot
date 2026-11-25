@@ -22,5 +22,7 @@ The path of the command, invisibly.
 }
 \description{
 Writes the `mitopilot` shell command, bound to a specific Rscript, into a
-directory on your PATH.
+directory on your PATH. When `rscript` is this R session's own Rscript, the
+command also carries this session's library paths, so it finds MitoPilot
+whatever the caller's environment.
 }

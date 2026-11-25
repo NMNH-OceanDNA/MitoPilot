@@ -1,2 +1,3 @@
 #!/bin/sh
-exec "@RSCRIPT@" --vanilla -e 'quit(status = MitoPilot:::cli_main())' "$@"
+R_LIBS="@R_LIBS@${R_LIBS:+:$R_LIBS}"; export R_LIBS
+exec "@RSCRIPT@" --no-save --no-restore --no-init-file -e 'quit(status = MitoPilot:::cli_main())' "$@"
