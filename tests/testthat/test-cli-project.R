@@ -89,3 +89,31 @@ test_that("a failing open_project leaves the MitoPilot.db option unchanged", {
   expect_error(open_project(td))
   expect_equal(getOption("MitoPilot.db"), "before")
 })
+
+drop_cli_schema <- function(con) {
+  DBI::dbExecute(con, "DROP TABLE project_settings")
+  DBI::dbExecute(con, "DROP TABLE review_log")
+  for (k in c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")) {
+    DBI::dbExecute(con, paste("ALTER TABLE export_opts DROP COLUMN", k))
+  }
+}
+
+test_that("a project current on every older check still gets the command-line schema", {
+  f <- local_project_fixture()
+  suppressMessages(backwards_compatibility(f$path, update_config = FALSE))
+  drop_cli_schema(f$con)
+  suppressMessages(backwards_compatibility(f$path, update_config = FALSE))
+  expect_length(schema_gaps(f$con), 0)
+  expect_true(DBI::dbExistsTable(f$con, "review_log"))
+})
+
+test_that("open_project migrates a project current on every older check", {
+  f <- local_project_fixture()
+  suppressMessages(backwards_compatibility(f$path, update_config = FALSE))
+  drop_cli_schema(f$con)
+  withr::local_options(MitoPilot.db = NULL)
+  p <- suppressMessages(open_project(f$path))
+  withr::defer(DBI::dbDisconnect(p$con))
+  expect_length(schema_gaps(p$con), 0)
+  expect_equal(project_settings(p$con)$min_mean_depth, 10)
+})

@@ -310,7 +310,13 @@ backwards_compatibility <- function(
         "gap_index" %in% DBI::dbListFields(con, "scaffold_junctions"),
         error = function(e) FALSE
       )) &&
-      export_default_current)
+      export_default_current &&
+      isTRUE(tryCatch(
+        all(c("project_settings", "review_log") %in% DBI::dbListTables(con)) &&
+          all(c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export") %in%
+                DBI::dbListFields(con, "export_opts")),
+        error = function(e) FALSE
+      )))
   {
     message("nothing to update")
     return(invisible(NULL))
