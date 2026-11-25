@@ -43,11 +43,11 @@ test_that("auto_accept never locks a parked unit; override does and logs the rul
   expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_lock FROM assemble")[[1]], 1)
 })
 
-test_that("not_run and failed assembly codes", {
+test_that("on_hold and failed assembly codes", {
   f <- local_project_fixture(ids = c("A", "B"), assembled = TRUE)
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 3 WHERE ID = 'B'")
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = NULL WHERE ID = 'A'")
-  expect_equal(assembly_pass(f$con)$reasons, c("not_run", "failed"))
+  expect_equal(assembly_pass(f$con)$reasons, c("on_hold", "failed"))
 })
 
 test_that("multiple paths and scaffolds count only non-ignored units", {
@@ -71,12 +71,12 @@ test_that("poor reference parks", {
   expect_equal(assembly_pass(f$con)$reasons, c("poor_reference", "", ""))
 })
 
-test_that("annotation not_run, failed and problematic codes", {
+test_that("annotation waiting, failed and problematic codes", {
   f <- local_project_fixture(ids = c("A", "B", "C"), annotated = TRUE)
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 1 WHERE ID = 'A'")
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 3 WHERE ID = 'B'")
   DBI::dbExecute(f$con, "UPDATE annotate SET problematic = 'yes' WHERE ID = 'C'")
-  expect_equal(annotation_pass(f$con)$reasons, c("not_run", "failed", "problematic"))
+  expect_equal(annotation_pass(f$con)$reasons, c("waiting", "failed", "problematic"))
 })
 
 test_that("annotation_pass skips samples that are not assembly-locked", {
@@ -149,6 +149,8 @@ test_that("parse_stored_depth handles missing and blank", {
 test_that("depth_below reads outlier-masked depth values", {
   expect_false(depth_below("80 #300 85", 10))
   expect_true(depth_below("5 #6 7", 10))
+  expect_true(depth_below("#", 10))
+  expect_true(depth_below("80 #NA", 10))
 })
 
 test_that("warning_tally counts semicolon separated warnings", {
@@ -178,18 +180,75 @@ test_that("export_flags maps flag kinds to why codes and writes the report", {
   expect_equal(dirname(r$report), file.path(f$dir_out, "export", "g1"))
 })
 
-test_that("switch codes outside 2 and 3 are not_run (allow-list)", {
-  f <- local_project_fixture(ids = c("A", "B"), annotated = TRUE)
+test_that("switch 1 and 4 are waiting; 0 and unknown codes are on_hold (allow-list)", {
+  f <- local_project_fixture(ids = c("A", "B", "C", "D"), annotated = TRUE)
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 4 WHERE ID = 'A'")
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 4 WHERE ID = 'A'")
-  expect_equal(annotation_pass(f$con)$reasons, c("not_run", ""))
-  expect_equal(assembly_pass(f$con)$reasons, c("not_run", ""))
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 7 WHERE ID = 'C'")
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 7 WHERE ID = 'C'")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 0 WHERE ID = 'D'")
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 1 WHERE ID = 'D'")
+  expect_equal(annotation_pass(f$con)$reasons, c("waiting", "", "on_hold", "on_hold"))
+  expect_equal(assembly_pass(f$con)$reasons, c("waiting", "", "on_hold", "waiting"))
 })
 
-test_that("NA annotate_switch is not_run", {
+test_that("NA annotate_switch is on_hold", {
   f <- local_project_fixture(ids = "A", annotated = TRUE)
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = NULL")
-  expect_equal(annotation_pass(f$con)$reasons, "not_run")
+  expect_equal(annotation_pass(f$con)$reasons, "on_hold")
+})
+
+test_that("missing genes fail the annotation check; none recorded passes", {
+  f <- local_project_fixture(ids = c("A", "B", "C"), annotated = TRUE)
+  DBI::dbExecute(f$con, "UPDATE annotate SET missing = 'nad6; trnE' WHERE ID = 'A'")
+  DBI::dbExecute(f$con, "UPDATE annotate SET missing = '' WHERE ID = 'B'")
+  DBI::dbExecute(f$con, "UPDATE annotate SET missing = NULL WHERE ID = 'C'")
+  expect_equal(annotation_pass(f$con)$reasons, c("missing_genes", "", ""))
+  expect_equal(auto_accept(f$con, f$dir_out, "annotate")$parked$ID, "A")
+})
+
+test_that("waiting units are neither parked nor accepted; held units are parked", {
+  f <- local_project_fixture(ids = c("A", "B"), annotated = TRUE)
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 1 WHERE ID = 'A'")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 0 WHERE ID = 'B'")
+  r <- auto_accept(f$con, f$dir_out, "annotate")
+  expect_equal(nrow(r$accepted), 0)
+  expect_equal(r$parked$ID, "B")
+  s <- project_status(f$con)
+  expect_equal(s$failed_checks, c("", "on_hold"))
+  expect_equal(s$waiting, c(TRUE, FALSE))
+  expect_equal(s$state, c("Ready to run", "On hold"))
+})
+
+test_that("a grouped unit that was unlocked and re-annotated shows its failed checks", {
+  f <- local_export_fixture("g1", "A")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 0, warnings = 2")
+  s <- project_status(f$con)
+  expect_equal(s$stage, "annotate")
+  expect_false(s$locked)
+  expect_equal(s$failed_checks, "warnings")
+  expect_equal(s$export_group, "g1")
+})
+
+test_that("project_status reports checks that only locking finds", {
+  f <- local_project_fixture(ids = c("A", "B"), on_disk = "A", assembled = TRUE)
+  expect_equal(project_status(f$con)$failed_checks, c("", ""))
+  expect_equal(project_status(f$con, f$dir_out)$failed_checks, c("", "output_missing"))
+  expect_equal(project_status(f$con, file.path(f$path, "nope"))$failed_checks, c("output_missing", "output_missing"))
+  u <- data.frame(ID = c("A", "A", "B"), path = c(1, 2, 1), scaffold = 1)
+  g <- local_project_fixture(ids = c("A", "B"), annotate_units = u, annotated = TRUE)
+  expect_equal(project_status(g$con, g$dir_out)$failed_checks, c("multiple_paths", "multiple_paths", ""))
+  DBI::dbExecute(g$con, "UPDATE annotate SET warnings = 1 WHERE ID = 'A' AND path = 2")
+  expect_equal(project_status(g$con, g$dir_out)$failed_checks, c("", "warnings", ""))
+})
+
+test_that("project_status leaves out ignored scaffolds", {
+  u <- data.frame(ID = "A", path = 1, scaffold = c(1, 2))
+  f <- local_project_fixture(ids = "A", annotate_units = u, assembled = TRUE)
+  expect_equal(nrow(project_status(f$con)), 2)
+  DBI::dbExecute(f$con, "UPDATE assemblies SET ignore = 1 WHERE scaffold = 2")
+  s <- project_status(f$con)
+  expect_equal(s$scaffold, 1)
 })
 
 test_that("auto_accept locks nothing when dir_out is missing", {

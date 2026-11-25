@@ -4,6 +4,7 @@ auto_fixture <- function(executor = "local", env = parent.frame()) {
   f <- local_project_fixture(ids = c("A", "B"), on_disk = c("A", "B"), assembled = TRUE, depth = c(80, 2),
     annotate_units = data.frame(ID = c("A", "B"), path = 1, scaffold = 1),
     executor = executor, env = env)
+  testthat::local_mocked_bindings(check_nextflow_version = function(...) invisible(NULL), .env = env)
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 1")
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 1")
   f
@@ -72,6 +73,12 @@ test_that("auto --submit --dry-run prints a job script without --yes", {
   expect_false(any(grepl("--submit", ln, fixed = TRUE)))
 })
 
+clean_fixture <- function(env = parent.frame()) {
+  f <- auto_fixture(env = env)
+  DBI::dbExecute(f$con, "UPDATE assemblies SET depth = '80 80 80 80 80'")
+  f
+}
+
 test_that("auto skips annotate when gene names are unconfirmed but still groups and exports", {
   f <- auto_fixture()
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 2, warnings = 0, problematic = 'no', partial = 'no'")
@@ -83,11 +90,58 @@ test_that("auto skips annotate when gene names are unconfirmed but still groups 
   expect_length(calls$v, 0L); expect_equal(exported, "g1")
 })
 
-clean_fixture <- function(env = parent.frame()) {
-  f <- auto_fixture(env = env)
-  DBI::dbExecute(f$con, "UPDATE assemblies SET depth = '80 80 80 80 80'")
-  f
-}
+test_that("auto exits 2 and says so when annotate was skipped for unconfirmed gene names", {
+  f <- clean_fixture()
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 2")
+  calls <- new.env()
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), annot_import_pending = function(...) TRUE,
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 0L)
+  msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))
+  expect_equal(st, 2L)
+  expect_true(any(grepl("Annotate did not run: imported gene names await confirmation in the app", msgs, fixed = TRUE)))
+  expect_true(any(grepl("0 parked, 2 waiting", msgs, fixed = TRUE)))
+})
+
+test_that("auto exits 2 when an assembly could not be locked because its output is missing", {
+  f <- clean_fixture()
+  unlink(file.path(f$dir_out, "B"), recursive = TRUE)
+  calls <- new.env()
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls),
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 0L)
+  msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))
+  expect_equal(st, 2L)
+  expect_true(any(grepl("output_missing (1)", msgs, fixed = TRUE)))
+})
+
+test_that("a group is exported again when a unit was re-annotated or edited after its export", {
+  f <- local_export_fixture("g1", c("A", "B"))
+  DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = 100")
+  DBI::dbExecute(f$con, "UPDATE annotate SET time_stamp = 90")
+  DBI::dbExecute(f$con, "UPDATE assemblies SET time_stamp = 90")
+  expect_length(cli_groups_needing_export(f$con), 0L)
+  DBI::dbExecute(f$con, "UPDATE annotate SET time_stamp = 150 WHERE ID = 'B'")
+  expect_equal(cli_groups_needing_export(f$con), "g1")
+  DBI::dbExecute(f$con, "UPDATE annotate SET time_stamp = 90")
+  DBI::dbAppendTable(f$con, "annotations", data.frame(ID = "A", path = 1, scaffold = 1, gene = "cox1", pos1 = 1, time_stamp = 150.5))
+  expect_equal(cli_groups_needing_export(f$con), "g1")
+  DBI::dbExecute(f$con, "DELETE FROM annotations")
+  DBI::dbExecute(f$con, "UPDATE assemblies SET time_stamp = 150 WHERE ID = 'A'")
+  expect_equal(cli_groups_needing_export(f$con), "g1")
+})
+
+test_that("units that can never be exported are not grouped and do not trigger an export", {
+  f <- local_project_fixture(ids = c("A", "B"), annotated = TRUE,
+    annotate_units = data.frame(ID = c("A", "A", "B"), path = 1, scaffold = c(1, 2, 1)))
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 1")
+  DBI::dbExecute(f$con, "UPDATE assemblies SET ignore = 1 WHERE ID = 'A' AND scaffold = 2")
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 0 WHERE ID = 'B'")
+  expect_equal(cli_ungrouped_units(f$con)$scaffold, 1)
+  expect_equal(cli_ungrouped_units(f$con)$ID, "A")
+  assign_export_group(f$con, data.frame(ID = "A", path = 1, scaffold = 1), "g1")
+  assign_export_group(f$con, data.frame(ID = c("A", "B"), path = 1, scaffold = c(2, 1)), "g2")
+  DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = 5 WHERE export_group = 'g1'")
+  expect_length(cli_groups_needing_export(f$con), 0L)
+})
 
 test_that("an export that returns 2 gives exit 2 when nothing is parked, 0 otherwise", {
   f <- clean_fixture()

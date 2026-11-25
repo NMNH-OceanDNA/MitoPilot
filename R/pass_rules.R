@@ -12,6 +12,14 @@ parse_stored_depth <- function(x) {
 
 pass_collapse <- function(codes) paste(codes, collapse = ",")
 
+#' Reason codes of one unit; a queued or running unit is only `waiting`
+#' @noRd
+pass_codes <- function(sw, codes) {
+  if (isTRUE(sw %in% c(1, 4))) return("waiting")
+  codes <- c(on_hold = !isTRUE(sw %in% 1:4), failed = isTRUE(sw == 3), codes)
+  pass_collapse(names(codes)[codes])
+}
+
 #' Does each sample's non-ignored assembly units have enough depth?
 #' @noRd
 depth_below <- function(depth, min_depth) {
@@ -35,16 +43,13 @@ assembly_pass <- function(con, ids = NULL, settings = project_settings(con)) {
     i <- match(id, asm$ID)
     u <- units[units$ID == id, , drop = FALSE]
     sw <- asm$assemble_switch[i]
-    codes <- c(
-      not_run = is.na(sw) || !sw %in% c(2, 3),
-      failed = !is.na(sw) && sw == 3,
+    pass_codes(sw, c(
       multiple_paths = length(unique(u$path)) > 1L,
       multiple_scaffolds = length(unique(u$scaffold)) > 1L,
       linear = !isTRUE(settings$accept_linear) && !identical(tolower(asm$topology[i]), "circular"),
       low_coverage = depth_below(u$depth, settings$min_mean_depth),
       poor_reference = isTRUE(asm$poor_blast_ref[i] %in% PASS_ASSEMBLE_POOR_REF)
-    )
-    pass_collapse(names(codes)[codes])
+    ))
   }, character(1))
   data.frame(ID = asm$ID, pass = !nzchar(reasons), reasons = unname(reasons))
 }
@@ -55,7 +60,7 @@ assembly_pass <- function(con, ids = NULL, settings = project_settings(con)) {
 #' @noRd
 annotation_pass <- function(con, units = NULL) {
   an <- DBI::dbGetQuery(con, paste(
-    "SELECT an.ID, an.path, an.scaffold, an.annotate_switch, an.warnings, an.problematic",
+    "SELECT an.ID, an.path, an.scaffold, an.annotate_switch, an.warnings, an.problematic, an.missing",
     "FROM annotate an JOIN assemble a ON a.ID = an.ID",
     "LEFT JOIN assemblies s ON s.ID = an.ID AND s.path = an.path AND s.scaffold = an.scaffold",
     "WHERE a.assemble_lock = 1 AND COALESCE(s.ignore, 0) = 0",
@@ -67,13 +72,12 @@ annotation_pass <- function(con, units = NULL) {
   reasons <- vapply(seq_len(nrow(an)), function(i) {
     sw <- an$annotate_switch[i]
     w <- an$warnings[i]
-    codes <- c(
-      not_run = is.na(sw) || !sw %in% c(2, 3),
-      failed = !is.na(sw) && sw == 3,
+    m <- an$missing[i]
+    pass_codes(sw, c(
       warnings = is.na(w) || w > 0,
-      problematic = identical(an$problematic[i], "yes")
-    )
-    pass_collapse(names(codes)[codes])
+      problematic = identical(an$problematic[i], "yes"),
+      missing_genes = !is.na(m) && nzchar(trimws(m))
+    ))
   }, character(1))
   data.frame(an[UNIT_KEY], pass = !nzchar(reasons), reasons = unname(reasons))
 }
@@ -139,7 +143,7 @@ mark_partial_linear <- function(con, ids) {
 #' @noRd
 lock_units <- function(con, dir_out, stage, units) {
   if (stage == "assemble") {
-    r <- lock_assemblies(con, dir_out, units$ID)
+    r <- if (dir.exists(dir_out)) lock_assemblies(con, dir_out, units$ID) else list(stale = units)
     blocked <- units[units$ID %in% r$stale$ID, , drop = FALSE]
     written <- units[!units$ID %in% r$stale$ID, , drop = FALSE]
     blocked$reasons <- rep("output_missing", nrow(blocked))
@@ -203,14 +207,8 @@ auto_accept <- function(con, dir_out, stage = c("assemble", "annotate")) {
   locked <- stage_locked(con, stage)
   res <- res[!do.call(paste, res[key]) %in% do.call(paste, locked[key]), , drop = FALSE]
   cand <- res[res$pass, key, drop = FALSE]
-  parked <- res[!res$pass, c(key, "reasons"), drop = FALSE]
-  if (stage == "assemble" && !dir.exists(dir_out)) {
-    blocked <- cand
-    blocked$reasons <- rep("output_missing", nrow(blocked))
-    r <- list(written = cand[0, , drop = FALSE], blocked = blocked)
-  } else {
-    r <- lock_and_log(con, dir_out, stage, cand, "auto", partial = isTRUE(settings$accept_linear))
-  }
+  parked <- res[!res$pass & res$reasons != "waiting", c(key, "reasons"), drop = FALSE]
+  r <- lock_and_log(con, dir_out, stage, cand, "auto", partial = isTRUE(settings$accept_linear))
   parked <- rbind(parked, r$blocked[c(key, "reasons")])
   rownames(parked) <- NULL
   list(accepted = r$written, parked = parked)
@@ -246,15 +244,44 @@ override_accept <- function(con, dir_out, stage = c("assemble", "annotate"), uni
   list(accepted = r$written, blocked = blocked)
 }
 
-#' One row per unit with its furthest stage, lock, and who accepted it
+#' Passing, unlocked units that locking would still block
+#'
+#' Assemble: output not on disk (`output_missing`). Annotate: more than one
+#' path of a sample would end up locked (`multiple_paths`).
 #' @noRd
-project_status <- function(con) {
+lock_time_checks <- function(con, dir_out, ap, np, asm, an) {
+  ids <- ap$ID[ap$pass & !ap$ID %in% asm$ID[asm$assemble_lock %in% 1]]
+  if (length(ids) && !is.null(dir_out)) {
+    stale <- if (dir.exists(dir_out)) stale_assemble_dirs(con, dir_out, ids = ids, pending_only = FALSE)$ID else ids
+    ap$reasons[ap$ID %in% stale] <- "output_missing"
+  }
+  lk <- an[an$annotate_lock %in% 1, , drop = FALSE]
+  cand <- np$pass & !do.call(paste, np[UNIT_KEY]) %in% do.call(paste, lk[UNIT_KEY])
+  for (id in unique(np$ID[cand])) {
+    i <- cand & np$ID == id
+    if (length(unique(c(lk$path[lk$ID == id], np$path[i]))) > 1L) np$reasons[i] <- "multiple_paths"
+  }
+  list(ap = ap, np = np)
+}
+
+#' One row per unit with its furthest stage, lock, and who accepted it
+#'
+#' Units of ignored assemblies are left out. A unit that is queued or running
+#' has empty `failed_checks` and `waiting` TRUE.
+#' @param dir_out Output directory; when given, checks that only locking finds
+#'   are reported too.
+#' @noRd
+project_status <- function(con, dir_out = NULL) {
   asm <- DBI::dbGetQuery(con, "SELECT ID, assemble_switch, assemble_lock FROM assemble ORDER BY ID")
-  an <- DBI::dbGetQuery(con, "SELECT ID, path, scaffold, annotate_switch, annotate_lock FROM annotate ORDER BY ID, path, scaffold")
+  an <- DBI::dbGetQuery(con, paste(
+    "SELECT an.ID, an.path, an.scaffold, an.annotate_switch, an.annotate_lock FROM annotate an",
+    "LEFT JOIN assemblies s ON s.ID = an.ID AND s.path = an.path AND s.scaffold = an.scaffold",
+    "WHERE COALESCE(s.ignore, 0) = 0 ORDER BY an.ID, an.path, an.scaffold"))
   ex <- DBI::dbGetQuery(con, "SELECT ID, path, scaffold, export_group FROM export")
   log <- DBI::dbGetQuery(con, "SELECT ID, path, scaffold, stage, action FROM review_log ORDER BY time_stamp, rowid")
-  ap <- assembly_pass(con)
-  np <- annotation_pass(con)
+  chk <- lock_time_checks(con, dir_out, assembly_pass(con), annotation_pass(con), asm, an)
+  ap <- chk$ap
+  np <- chk$np
   label <- function(code) {
     vapply(code, function(k) if (is.na(k)) NA_character_ else MP_STATE_META[[as.character(k)]]$label %||% NA_character_, character(1))
   }
@@ -272,29 +299,27 @@ project_status <- function(con) {
       p <- a$path[j]; s <- a$scaffold[j]
       g <- ex$export_group[ex$ID == id & ex$path %in% p & ex$scaffold %in% s]
       g <- if (length(g) > 0L) g[1] else NA_character_
-      asm_locked <- isTRUE(asm$assemble_lock[i] == 1)
-      stage <- if (!is.na(g)) "export" else if (asm_locked) "annotate" else "assemble"
-      if (stage == "assemble" || is.na(p)) {
-        sw <- asm$assemble_switch[i]; lk <- asm_locked
-        why <- if (lk) "" else ap$reasons[ap$ID == id]
-        who_stage <- "assemble"
+      asm_lk <- isTRUE(asm$assemble_lock[i] == 1)
+      if (!asm_lk || is.na(p)) {
+        stage <- if (asm_lk) "annotate" else "assemble"
+        sw <- asm$assemble_switch[i]; lk <- asm_lk; who <- "assemble"
+        why <- ap$reasons[ap$ID == id]
       } else {
-        sw <- a$annotate_switch[j]; lk <- isTRUE(a$annotate_lock[j] == 1)
-        why <- if (stage == "annotate" && !lk && !is.na(p)) {
-          np$reasons[np$ID == id & np$path == p & np$scaffold == s]
-        } else ""
-        who_stage <- "annotate"
+        sw <- a$annotate_switch[j]; lk <- isTRUE(a$annotate_lock[j] == 1); who <- "annotate"
+        stage <- if (lk && !is.na(g)) "export" else "annotate"
+        why <- np$reasons[np$ID == id & np$path == p & np$scaffold == s]
       }
-      if (length(why) == 0L) why <- ""
+      if (lk || length(why) == 0L) why <- ""
+      waiting <- identical(why, "waiting")
       data.frame(ID = id, path = p, scaffold = s, stage = stage, state = label(sw),
-                 locked = lk, accepted_by = if (lk) accepted_by(who_stage, id, p, s) else NA_character_,
-                 failed_checks = why, export_group = g)
+                 locked = lk, accepted_by = if (lk) accepted_by(who, id, p, s) else NA_character_,
+                 failed_checks = if (waiting) "" else why, waiting = waiting, export_group = g)
     }))
   })
   out <- do.call(rbind, rows)
   if (is.null(out)) out <- data.frame(ID = character(), path = integer(), scaffold = integer(),
     stage = character(), state = character(), locked = logical(), accepted_by = character(),
-    failed_checks = character(), export_group = character())
+    failed_checks = character(), waiting = logical(), export_group = character())
   rownames(out) <- NULL
   out
 }

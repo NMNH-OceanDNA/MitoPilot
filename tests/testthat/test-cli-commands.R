@@ -164,6 +164,8 @@ test_that("run annotate fails while imported gene names are unconfirmed", {
 
 test_that("run exits 1 on a failed run and 2 when units are parked", {
   f <- local_project_fixture(ids = "A")
+  nf <- 0L
+  local_mocked_bindings(check_nextflow_version = function(...) nf <<- nf + 1L)
   local_mocked_bindings(run_pipeline = function(...) list(status = 3L, base = NA_character_, log = "x.log", queued = 1L))
   expect_equal(suppressMessages(cli_cmd_run(c("assemble", "--project", f$path))), 1L)
   local_mocked_bindings(run_pipeline = function(...) {
@@ -172,6 +174,7 @@ test_that("run exits 1 on a failed run and 2 when units are parked", {
   })
   DBI::dbExecute(f$con, "UPDATE assemblies SET depth = '1 1 1'")
   expect_equal(suppressMessages(cli_cmd_run(c("assemble", "--project", f$path))), 2L)
+  expect_equal(nf, 2L)
 })
 
 test_that("rules sets and validates the quality check switches", {
@@ -303,4 +306,44 @@ test_that("init copies the saved submit template for --executor", {
     mitopilot_config_dir = function() prof)
   expect_message(cli_cmd_init(c(proj, "--test", "reads", "--executor", "slurm")), "submit template")
   expect_true(file.exists(submit_template_path(proj)))
+})
+
+test_that("status counts waiting units apart from parked ones and exits 2 only for parked", {
+  f <- local_project_fixture(ids = c("A", "B", "C"), annotated = TRUE)
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 0, annotate_switch = 1")
+  msgs <- testthat::capture_messages(capture.output(st <- cli_cmd_status(c("--project", f$path))))
+  expect_equal(st, 0L)
+  expect_true(any(grepl("3 units: 0 accepted, 0 parked, 3 waiting", msgs, fixed = TRUE)))
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 0 WHERE ID = 'B'")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 1, annotate_switch = 2 WHERE ID = 'C'")
+  msgs <- testthat::capture_messages(capture.output(st <- cli_cmd_status(c("--project", f$path))))
+  expect_equal(st, 2L)
+  expect_true(any(grepl("3 units: 1 accepted, 1 parked, 1 waiting", msgs, fixed = TRUE)))
+  out <- capture.output(suppressMessages(cli_cmd_status(c("--parked", "--project", f$path))))
+  expect_true(any(grepl("on_hold", out))); expect_false(any(grepl("Ready to run", out)))
+})
+
+test_that("accept --all-parked skips waiting units and lists the units before asking", {
+  f <- local_project_fixture(ids = c("A", "B"), annotated = TRUE, warnings = c(0, 3))
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 0")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 1 WHERE ID = 'A'")
+  expect_equal(cli_parked_units(f$con)$ID, "B")
+  withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = textConnection("y"))
+  msgs <- testthat::capture_messages(st <- cli_cmd_accept(c("--all-parked", "--override", "--project", f$path)))
+  expect_equal(st, 0L)
+  expect_true(any(grepl("B:1:1 (warnings)", msgs, fixed = TRUE)))
+  expect_lt(grep("B:1:1 (warnings)", msgs, fixed = TRUE)[1], grep("Accepted", msgs)[1])
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT ID FROM annotate WHERE annotate_lock = 1")$ID, "B")
+})
+
+test_that("requeue of never-run or held units needs no confirmation", {
+  f <- local_project_fixture(ids = c("A", "B"))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 0 WHERE ID = 'B'")
+  withr::local_options(MitoPilot.cli_interactive = FALSE)
+  expect_equal(suppressMessages(cli_main(c("requeue", "A", "B", "--project", f$path))), 0L)
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_switch FROM assemble ORDER BY ID")[[1]], c(1, 1))
+})
+
+test_that("init --help describes --min-depth as read pairs", {
+  expect_message(cli_main(c("init", "--help")), "minimum read pairs after pre-processing")
 })

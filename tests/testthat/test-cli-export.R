@@ -181,3 +181,27 @@ test_that("export has no public --flagged-confirmed option", {
   f <- local_export_fixture(group = "g1", ids = "A")
   expect_error(cli_cmd_export(c("g1", "--flagged-confirmed", "--project", f$path)), class = "mitopilot_cli_error")
 })
+
+test_that("an export that fails after writing still logs the keep override and exits 1", {
+  f <- local_export_fixture(group = "g1", ids = c("A", "B"))
+  local_mocked_bindings(export_flags = flagged_two, export_files = function(...) {
+    DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = ?", params = list(as.integer(Sys.time())))
+    stop("alignment step broke")
+  })
+  msgs <- testthat::capture_messages(st <- cli_cmd_export(c("g1", "--flagged", "keep", "--yes", "--project", f$path)))
+  expect_equal(st, 1L)
+  expect_true(any(grepl("ERROR: export of 'g1' failed after its files were written: alignment step broke", msgs, fixed = TRUE)))
+  lg <- DBI::dbGetQuery(f$con, "SELECT ID, action FROM review_log")
+  expect_equal(c(lg$ID, lg$action), c("B", "override"))
+})
+
+test_that("an export that fails after writing still logs the dropped units", {
+  f <- local_export_fixture(group = "g1", ids = c("A", "B"))
+  local_mocked_bindings(export_flags = flagged_two, export_files = function(...) {
+    DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = ? WHERE ID = 'A'", params = list(as.integer(Sys.time())))
+    stop("alignment step broke")
+  })
+  expect_equal(suppressMessages(cli_cmd_export(c("g1", "--flagged", "drop", "--project", f$path))), 1L)
+  lg <- DBI::dbGetQuery(f$con, "SELECT ID, action FROM review_log")
+  expect_equal(c(lg$ID, lg$action), c("B", "dropped"))
+})

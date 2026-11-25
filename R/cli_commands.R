@@ -34,7 +34,7 @@ cli_cmd_init <- function(args) {
     container = "container image",
     force = "overwrite an existing project",
     "no-metadata" = "skip online metadata fetch",
-    "min-depth" = "minimum read depth",
+    "min-depth" = "minimum read pairs after pre-processing (default 2000000)",
     "genetic-code" = "NCBI genetic code table",
     settings = "reserved"
   )
@@ -102,7 +102,7 @@ cli_cmd_status <- function(args) {
     project = "project directory (default: current directory)",
     json = "print JSON instead of a table",
     stage = "show only this stage (assemble, annotate, export)",
-    parked = "show only units waiting for a decision"
+    parked = "show only parked units (failed a quality check or on hold)"
   )
   p <- cli_parse_cmd(args, "status", desc, flags = c("json", "parked"))
   if (is.null(p)) return(0L)
@@ -113,7 +113,7 @@ cli_cmd_status <- function(args) {
   }
   proj <- open_project(o[["project"]] %||% ".")
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
-  st <- project_status(proj$con)
+  st <- project_status(proj$con, proj$dir_out)
   parked <- !st$locked & nzchar(st$failed_checks)
   keep <- rep(TRUE, nrow(st))
   if (!is.null(o[["stage"]])) keep <- keep & st$stage == o[["stage"]]
@@ -124,7 +124,7 @@ cli_cmd_status <- function(args) {
     cat(jsonlite::toJSON(show, dataframe = "rows", na = "null"), "\n", sep = "")
   } else {
     if (nrow(show)) print(show, row.names = FALSE) else cat("No matching units\n")
-    message(sprintf("%d units: %d locked, %d parked", nrow(st), sum(st$locked), sum(parked)))
+    message(sprintf("%d units: %d accepted, %d parked, %d waiting", nrow(st), sum(st$locked), sum(parked), sum(st$waiting)))
     if (nrow(tally)) {
       message("Warnings: ", paste0(tally$warning, " (", tally$n, ")", collapse = ", "))
     }
@@ -189,9 +189,9 @@ cli_unit_why <- function(u, why = u$reasons) {
   paste0(cli_unit_label(u), " (", why, ")")
 }
 
-cli_parked_units <- function(con, stage = NULL) {
+cli_parked_units <- function(con, stage = NULL, dir_out = NULL) {
   cli_check_stage(stage)
-  st <- project_status(con)
+  st <- project_status(con, dir_out)
   st <- st[!st$locked & nzchar(st$failed_checks), , drop = FALSE]
   if (!is.null(stage)) st <- st[st$stage == stage, , drop = FALSE]
   unique(data.frame(ID = st$ID, path = ifelse(st$stage == "annotate", st$path, NA_integer_),
@@ -235,7 +235,7 @@ cli_cmd_accept <- function(args) {
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   con <- proj$con
   units <- if (isTRUE(o[["all_parked"]])) {
-    u <- cli_parked_units(con, o[["stage"]])
+    u <- cli_parked_units(con, o[["stage"]], proj$dir_out)
     if (nrow(u) == 0L) { message("Nothing parked"); return(0L) }
     u
   } else {
@@ -265,6 +265,8 @@ cli_cmd_accept <- function(args) {
   n_bad <- sum(vapply(plan, function(x) nrow(x$bad), integer(1)))
   go <- TRUE
   if (n_bad > 0L && isTRUE(o[["override"]])) {
+    message("Units failing quality checks:\n  ",
+            paste(unlist(lapply(plan, function(x) cli_unit_why(x$bad))), collapse = "\n  "))
     go <- cli_confirm(sprintf("Override failed quality checks for %d unit(s)?", n_bad), isTRUE(o[["yes"]]))
   }
   refused <- character()
@@ -328,7 +330,7 @@ cli_cmd_requeue <- function(args) {
     s <- cli_unit_state_switch(con, u)
     finished <<- finished + sum(s$sw %in% 2 | s$lk %in% 1)
   })
-  if (!cli_confirm(sprintf("%d finished units will rerun", finished), isTRUE(o[["yes"]]))) {
+  if (finished > 0L && !cli_confirm(sprintf("%d finished units will rerun", finished), isTRUE(o[["yes"]]))) {
     message("Nothing changed")
     return(1L)
   }
@@ -405,7 +407,10 @@ cli_ungrouped_units <- function(con) {
   DBI::dbGetQuery(con, paste(
     "SELECT an.ID, an.path, an.scaffold FROM annotate an",
     "LEFT JOIN export e ON e.ID = an.ID AND e.path = an.path AND e.scaffold = an.scaffold",
-    "WHERE an.annotate_lock = 1 AND e.export_group IS NULL ORDER BY an.ID, an.path, an.scaffold"
+    "LEFT JOIN assemblies asm ON asm.ID = an.ID AND asm.path = an.path AND asm.scaffold = an.scaffold",
+    "LEFT JOIN assemble a ON a.ID = an.ID",
+    "WHERE an.annotate_lock = 1 AND e.export_group IS NULL AND", EXPORT_GROUP_OK,
+    "ORDER BY an.ID, an.path, an.scaffold"
   ))
 }
 
@@ -496,6 +501,7 @@ cli_run_queued <- function(proj, wf, queued, resume) {
     message("Nothing queued for ", wf)
     return(0L)
   }
+  check_nextflow_version(paste("mitopilot", wf))
   message(sprintf("Running %s: %d unit(s) queued", wf, queued))
   res <- run_pipeline(proj$path, wf, resume = resume, user_asmb = proj$user_asmb)
   status <- as.integer(res$status)
@@ -568,7 +574,7 @@ cli_cmd_run <- function(args) {
     r <- auto_accept(con, proj$dir_out, wf)
     message(sprintf("Auto-accepted %d unit(s), parked %d", nrow(r$accepted), nrow(r$parked)))
   }
-  st <- project_status(con)
+  st <- project_status(con, proj$dir_out)
   if (any(st$stage == wf & !st$locked & nzchar(st$failed_checks))) 2L else 0L
 }
 
@@ -710,15 +716,24 @@ cli_export <- function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE)
     file.copy(report, tmp)
     tmp
   }
-  export_files(
-    group = group, IDs = export_ids,
-    fasta_header = opts$fasta_header, fasta_header_gene = opts$fasta_header_gene,
-    out_dir = proj$dir_out, generateAAalignments = opts$aa_alignments, gene_export = opts$gene_export,
-    review = FALSE, start_aa = opts$start_aa, stop_aa = opts$stop_aa, ident_pct = opts$ident_pct
-  )
+  t0 <- as.integer(Sys.time())
+  failed <- tryCatch({
+    export_files(
+      group = group, IDs = export_ids,
+      fasta_header = opts$fasta_header, fasta_header_gene = opts$fasta_header_gene,
+      out_dir = proj$dir_out, generateAAalignments = opts$aa_alignments, gene_export = opts$gene_export,
+      review = FALSE, start_aa = opts$start_aa, stop_aa = opts$stop_aa, ident_pct = opts$ident_pct
+    )
+    NULL
+  }, error = function(e) conditionMessage(e))
   if (!is.null(kept)) {
     if (!file.exists(report)) file.copy(kept, report)
     unlink(kept)
+  }
+  if (!is.null(failed)) {
+    n_stamped <- DBI::dbGetQuery(con, "SELECT COUNT(*) AS n FROM export WHERE export_group = ? AND export_time_stamp >= ?",
+                                 params = list(group, t0))$n
+    if (n_stamped == 0L) stop(failed, call. = FALSE)
   }
   logged <- if (choice == "keep" && nrow(f) > 0L) "override" else if (!is.null(export_ids)) "dropped"
   if (!is.null(logged)) {
@@ -734,23 +749,35 @@ cli_export <- function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE)
       return(1L)
     }
   }
+  if (!is.null(failed)) {
+    message("ERROR: export of '", group, "' failed after its files were written: ", failed,
+            if (!is.null(logged)) paste0("; the ", logged, " was logged"),
+            ". Check ", file.path(proj$dir_out, "export", group), " and run the export again.")
+    return(1L)
+  }
   if (!is.null(export_ids)) message("Note: the alignment report still shows the dropped samples")
   n <- if (is.null(export_ids)) nrow(units) else sum(units$ID %in% export_ids)
   message(sprintf("Exported %d record(s) to %s", n, file.path(proj$dir_out, "export", group)))
   status
 }
 
-#' Groups holding an accepted unit that was never exported and not dropped on purpose
+#' Groups holding an exportable unit that was never exported (and not dropped
+#' on purpose), or whose annotation or assembly changed after its export
 #' @noRd
 cli_groups_needing_export <- function(con) {
-  g <- DBI::dbGetQuery(con, paste(
+  DBI::dbGetQuery(con, paste(
     "SELECT DISTINCT e.export_group FROM export e",
-    "JOIN annotate an ON an.ID = e.ID AND an.path = e.path AND an.scaffold = e.scaffold",
-    "WHERE e.export_group IS NOT NULL AND an.annotate_lock = 1 AND e.export_time_stamp IS NULL",
+    "LEFT JOIN assemblies asm ON asm.ID = e.ID AND asm.path = e.path AND asm.scaffold = e.scaffold",
+    "LEFT JOIN assemble a ON a.ID = e.ID",
+    "LEFT JOIN annotate an ON an.ID = e.ID AND an.path = e.path AND an.scaffold = e.scaffold",
+    "WHERE e.export_group IS NOT NULL AND", EXPORT_GROUP_OK, "AND (",
+    "(e.export_time_stamp IS NULL",
     "AND COALESCE((SELECT l.action FROM review_log l WHERE l.stage = 'export' AND l.ID = e.ID",
-    "AND l.path = e.path AND l.scaffold = e.scaffold ORDER BY l.time_stamp DESC, l.rowid DESC LIMIT 1), '') != 'dropped'",
+    "AND l.path = e.path AND l.scaffold = e.scaffold ORDER BY l.time_stamp DESC, l.rowid DESC LIMIT 1), '') != 'dropped')",
+    "OR COALESCE(an.time_stamp, 0) > e.export_time_stamp OR COALESCE(asm.time_stamp, 0) > e.export_time_stamp",
+    "OR COALESCE((SELECT MAX(x.time_stamp) FROM annotations x WHERE x.ID = e.ID AND x.path = e.path",
+    "AND x.scaffold = e.scaffold), 0) > e.export_time_stamp)",
     "ORDER BY 1"))$export_group
-  g[vapply(g, function(x) nrow(export_group_units(con, x)) > 0L, logical(1))]
 }
 
 #' @noRd
@@ -827,8 +854,10 @@ cli_cmd_auto <- function(args) {
             "the Nextflow head process will run on this node (see --submit)")
   }
   n_acc <- 0L
+  skipped <- FALSE
   for (wf in c("assemble", "annotate")) {
     if (wf == "annotate" && annot_import_pending(con)) {
+      skipped <- TRUE
       message("Skipping annotate: imported gene names are not confirmed yet; confirm them in the app")
     } else {
       n <- length(pipeline_queue(con, wf, proj$user_asmb))
@@ -872,14 +901,15 @@ cli_cmd_auto <- function(args) {
       })
   }
 
-  st <- project_status(con)
+  st <- project_status(con, proj$dir_out)
   parked <- st[!st$locked & nzchar(st$failed_checks), , drop = FALSE]
-  message(sprintf("Summary: %d unit(s) accepted, %d parked, %d group(s) exported, %d group(s) held back",
-                  n_acc, nrow(parked), sum(results == 0L), sum(results != 0L)))
+  message(sprintf("Summary: %d unit(s) accepted, %d parked, %d waiting, %d group(s) exported, %d group(s) held back",
+                  n_acc, nrow(parked), sum(st$waiting), sum(results == 0L), sum(results != 0L)))
+  if (skipped) message("Annotate did not run: imported gene names await confirmation in the app")
   if (nrow(parked)) {
     codes <- table(unlist(strsplit(parked$failed_checks, ",")))
     message("Parked: ", paste0(names(codes), " (", as.integer(codes), ")", collapse = ", "))
     message("Run 'mitopilot status --parked' for details.")
   }
-  if (any(results == 1L)) 1L else if (nrow(parked) || n_held || any(results == 2L)) 2L else 0L
+  if (any(results == 1L)) 1L else if (nrow(parked) || n_held || skipped || any(results == 2L)) 2L else 0L
 }
