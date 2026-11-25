@@ -288,13 +288,13 @@ project_status <- function(con) {
       if (length(why) == 0L) why <- ""
       data.frame(ID = id, path = p, scaffold = s, stage = stage, state = label(sw),
                  locked = lk, accepted_by = if (lk) accepted_by(who_stage, id, p, s) else NA_character_,
-                 reasons = why, export_group = g)
+                 failed_checks = why, export_group = g)
     }))
   })
   out <- do.call(rbind, rows)
   if (is.null(out)) out <- data.frame(ID = character(), path = integer(), scaffold = integer(),
     stage = character(), state = character(), locked = logical(), accepted_by = character(),
-    reasons = character(), export_group = character())
+    failed_checks = character(), export_group = character())
   rownames(out) <- NULL
   out
 }

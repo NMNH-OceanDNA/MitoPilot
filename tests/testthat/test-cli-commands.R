@@ -40,7 +40,7 @@ test_that("status --json emits only JSON and exits 2 when something is parked", 
   f <- local_project_fixture(ids = c("A", "B"), on_disk = c("A", "B"), assembled = TRUE, depth = c(80, 2))
   out <- capture.output(st <- suppressMessages(cli_cmd_status(c("--project", f$path, "--json"))))
   d <- jsonlite::fromJSON(paste(out, collapse = ""))
-  expect_equal(st, 2L); expect_equal(d$reasons[d$ID == "B"], "low_coverage")
+  expect_equal(st, 2L); expect_equal(d$failed_checks[d$ID == "B"], "low_coverage")
 })
 
 test_that("status table, filters, and exit code", {
@@ -174,7 +174,7 @@ test_that("run exits 1 on a failed run and 2 when units are parked", {
   expect_equal(suppressMessages(cli_cmd_run(c("assemble", "--project", f$path))), 2L)
 })
 
-test_that("rules sets and validates the pass-rule switches", {
+test_that("rules sets and validates the quality check switches", {
   f <- local_project_fixture(ids = "A")
   expect_equal(suppressMessages(cli_cmd_rules(c("--min-coverage", "25", "--accept-linear", "--project", f$path))), 0L)
   expect_equal(project_settings(f$con), list(min_mean_depth = 25, accept_linear = TRUE))

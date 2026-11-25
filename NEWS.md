@@ -1,6 +1,6 @@
 # MitoPilot (development version)
 
-- **New: command-line mode.** The `mitopilot` command runs a project without the app: `init`, `auto`, `status`, `run`, `accept`, `hold`, `requeue`, `rules`, `group`, `metadata`, `export`, and `cluster`. Samples that pass the pass rules move on by themselves; the rest are parked with a reason. Overrides and dropped samples are logged. See `vignette("Command-Line")`.
+- **New: command-line mode.** The `mitopilot` command runs a project without the app: `init`, `auto`, `status`, `run`, `accept`, `hold`, `requeue`, `rules`, `group`, `metadata`, `export`, and `cluster`. Samples that pass all quality checks move on by themselves; the rest are parked with a reason. Overrides and dropped samples are logged. See `vignette("Command-Line")`.
 
 - **New: `install_cli()`.** Writes the `mitopilot` command into a folder on your `PATH` (default `~/.local/bin`).
 

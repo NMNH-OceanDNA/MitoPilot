@@ -114,7 +114,7 @@ cli_cmd_status <- function(args) {
   proj <- open_project(o[["project"]] %||% ".")
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   st <- project_status(proj$con)
-  parked <- !st$locked & nzchar(st$reasons)
+  parked <- !st$locked & nzchar(st$failed_checks)
   keep <- rep(TRUE, nrow(st))
   if (!is.null(o[["stage"]])) keep <- keep & st$stage == o[["stage"]]
   if (isTRUE(o[["parked"]])) keep <- keep & parked
@@ -192,7 +192,7 @@ cli_unit_why <- function(u, why = u$reasons) {
 cli_parked_units <- function(con, stage = NULL) {
   cli_check_stage(stage)
   st <- project_status(con)
-  st <- st[!st$locked & nzchar(st$reasons), , drop = FALSE]
+  st <- st[!st$locked & nzchar(st$failed_checks), , drop = FALSE]
   if (!is.null(stage)) st <- st[st$stage == stage, , drop = FALSE]
   unique(data.frame(ID = st$ID, path = ifelse(st$stage == "annotate", st$path, NA_integer_),
                     scaffold = ifelse(st$stage == "annotate", st$scaffold, NA_integer_),
@@ -217,7 +217,7 @@ cli_by_stage <- function(u, fun) {
 #' @noRd
 cli_cmd_accept <- function(args) {
   desc <- c(CLI_DESC_PROJECT, CLI_DESC_STAGE,
-    override = "accept units that fail the pass rules (logged)",
+    override = "accept units that fail quality checks (logged)",
     reason = "note recorded with an override",
     "all-parked" = "every parked unit (needs --override)",
     yes = "do not ask for confirmation")
@@ -265,7 +265,7 @@ cli_cmd_accept <- function(args) {
   n_bad <- sum(vapply(plan, function(x) nrow(x$bad), integer(1)))
   go <- TRUE
   if (n_bad > 0L && isTRUE(o[["override"]])) {
-    go <- cli_confirm(sprintf("Override pass rules for %d unit(s)?", n_bad), isTRUE(o[["yes"]]))
+    go <- cli_confirm(sprintf("Override failed quality checks for %d unit(s)?", n_bad), isTRUE(o[["yes"]]))
   }
   refused <- character()
   declined <- character()
@@ -291,7 +291,7 @@ cli_cmd_accept <- function(args) {
     }
   }
   message(sprintf("Accepted %d unit(s)", n_ok))
-  if (length(refused)) message("Refused, fails pass rules (use --override): ", paste(refused, collapse = ", "))
+  if (length(refused)) message("Refused, failed quality checks (use --override): ", paste(refused, collapse = ", "))
   if (length(declined)) message("Override declined: ", paste(declined, collapse = ", "))
   if (length(blocked)) message("Could not lock: ", paste(blocked, collapse = ", "))
   if (length(refused) || length(declined) || length(blocked)) 2L else 0L
@@ -360,7 +360,7 @@ cli_cmd_rules <- function(args) {
   if (!is.null(cov)) set_project_setting(proj$con, "min_mean_depth", cov)
   if (!is.null(o[["accept_linear"]])) set_project_setting(proj$con, "accept_linear", isTRUE(o[["accept_linear"]]))
   s <- project_settings(proj$con)
-  message("Pass rules:\n  min-coverage: ", s$min_mean_depth,
+  message("Quality checks:\n  min-coverage: ", s$min_mean_depth,
           "\n  accept-linear: ", if (s$accept_linear) "yes" else "no")
   0L
 }
@@ -569,7 +569,7 @@ cli_cmd_run <- function(args) {
     message(sprintf("Auto-accepted %d unit(s), parked %d", nrow(r$accepted), nrow(r$parked)))
   }
   st <- project_status(con)
-  if (any(st$stage == wf & !st$locked & nzchar(st$reasons))) 2L else 0L
+  if (any(st$stage == wf & !st$locked & nzchar(st$failed_checks))) 2L else 0L
 }
 
 #' Protein-gene records the outlier check skips: no translation, or the only
@@ -873,11 +873,11 @@ cli_cmd_auto <- function(args) {
   }
 
   st <- project_status(con)
-  parked <- st[!st$locked & nzchar(st$reasons), , drop = FALSE]
+  parked <- st[!st$locked & nzchar(st$failed_checks), , drop = FALSE]
   message(sprintf("Summary: %d unit(s) accepted, %d parked, %d group(s) exported, %d group(s) held back",
                   n_acc, nrow(parked), sum(results == 0L), sum(results != 0L)))
   if (nrow(parked)) {
-    codes <- table(unlist(strsplit(parked$reasons, ",")))
+    codes <- table(unlist(strsplit(parked$failed_checks, ",")))
     message("Parked: ", paste0(names(codes), " (", as.integer(codes), ")", collapse = ", "))
     message("Run 'mitopilot status --parked' for details.")
   }

@@ -121,7 +121,7 @@ test_that("override reports lock blocks", {
   expect_equal(nrow(DBI::dbGetQuery(f$con, "SELECT * FROM review_log")), 0)
 })
 
-test_that("project_status reports stage, reasons, and manual locks", {
+test_that("project_status reports stage, failed checks, and manual locks", {
   f <- local_project_fixture(ids = c("A", "B", "C"), annotated = TRUE, warnings = c(0, 1, 0))
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 0, assemble_switch = 2 WHERE ID = 'C'")
   DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 1 WHERE ID = 'A'")
@@ -129,7 +129,7 @@ test_that("project_status reports stage, reasons, and manual locks", {
   s <- project_status(f$con)
   expect_equal(s$stage, c("export", "annotate", "assemble"))
   expect_equal(s$accepted_by, c("manual", NA, NA))
-  expect_equal(s$reasons, c("", "warnings", ""))
+  expect_equal(s$failed_checks, c("", "warnings", ""))
   expect_equal(s$export_group, c("g1", NA, NA))
 })
 

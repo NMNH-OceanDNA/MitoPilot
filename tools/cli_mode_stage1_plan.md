@@ -329,7 +329,7 @@ test_that("submit_pipeline refuses the local executor", {
   - `log_review(con, units, stage, action = c("auto", "override"), rules = "", reason = NA)`.
   - `auto_accept(con, dir_out, stage = c("assemble", "annotate")) -> list(accepted = data.frame, parked = data.frame)`. Locks units that pass and are not yet locked, logs them with `action = "auto"`. With `accept_linear`, a passing linear unit also gets `annotate.partial = "yes"` once its annotate row exists. Units held back by the lock functions (`stale`, `multi_path`) are returned as parked with reason `output_missing` or `multiple_paths`.
   - `override_accept(con, dir_out, stage, units, reason = NA) -> list(accepted, blocked)`. Locks regardless of pass rules, logs `action = "override"` with the failing codes. The lock functions' own blocks still apply and come back in `blocked`.
-  - `project_status(con) -> data.frame(ID, path, scaffold, stage, state, locked, accepted_by, reasons, export_group)`; `stage` is the furthest stage reached; `accepted_by` is `"auto"`, `"override"`, `"manual"`, or `NA` (latest `review_log` row for that unit and stage; a lock with no log row is `"manual"`).
+  - `project_status(con) -> data.frame(ID, path, scaffold, stage, state, locked, accepted_by, failed_checks, export_group)`; `stage` is the furthest stage reached; `accepted_by` is `"auto"`, `"override"`, `"manual"`, or `NA` (latest `review_log` row for that unit and stage; a lock with no log row is `"manual"`).
   - `warning_tally(con) -> data.frame(warning, n)` over `annotations.warnings`.
 
 - [ ] **Step 1: Failing tests.** One test per reason code plus:
