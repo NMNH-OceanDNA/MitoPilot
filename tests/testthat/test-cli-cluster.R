@@ -66,12 +66,44 @@ test_that("cluster_check times out when no job log appears", {
                         cluster_config_parses = ok_cfg,
                         run_submit = function(...) list(success = TRUE, command = "sbatch", output = "Submitted batch job 9"))
   cancelled <- NULL
-  local_mocked_bindings(cluster_cancel = function(executor, id) cancelled <<- c(executor, id))
+  local_mocked_bindings(cluster_cancel = function(executor, id) { cancelled <<- c(executor, id); TRUE })
   r <- cluster_check("mycl", wait = 0)
   expect_false(r$ok[3])
-  expect_match(r$detail[3], "timed out after 0 s", fixed = TRUE)
+  expect_match(r$detail[3], "timed out after 0 s; job 9 was cancelled", fixed = TRUE)
   expect_match(r$detail[3], "Submitted batch job 9", fixed = TRUE)
   expect_equal(cancelled, c("slurm", "9"))
+  local_mocked_bindings(cluster_cancel = function(executor, id) FALSE)
+  r <- cluster_check("mycl", wait = 0)
+  expect_match(r$detail[3], "could not cancel job 9", fixed = TRUE)
+  expect_false(grepl("was cancelled", r$detail[3], fixed = TRUE))
+})
+
+test_that("cluster_cancel is quiet and FALSE without the binary, TRUE only on success", {
+  d <- withr::local_tempdir()
+  withr::local_envvar(PATH = d)
+  expect_no_warning(expect_false(cluster_cancel("slurm", "9")))
+  writeLines(c("#!/bin/sh", "exit 1"), file.path(d, "scancel")); Sys.chmod(file.path(d, "scancel"), "0755")
+  expect_false(cluster_cancel("slurm", "9"))
+  writeLines(c("#!/bin/sh", "exit 0"), file.path(d, "scancel"))
+  expect_true(cluster_cancel("slurm", "9"))
+  expect_false(cluster_cancel("slurm", NA_character_))
+})
+
+test_that("the pipeline stage waits 1800 s by default and --wait sets both stages", {
+  local_saved_profile("mycl")
+  got <- list()
+  local_mocked_bindings(cluster_tools_found = ok_tools, cluster_nextflow_version = ok_nf,
+                        cluster_config_parses = ok_cfg,
+                        cluster_submit_job = function(ctx, wait) { got$submit <<- wait; list(ok = TRUE, detail = "ran") },
+                        cluster_pipeline_runs = function(ctx, wait) { got$pipeline <<- wait; list(ok = TRUE, detail = "loads") })
+  cluster_check("mycl")
+  expect_equal(got, list(submit = 300, pipeline = 1800))
+  cluster_check("mycl", wait = 20)
+  expect_equal(got, list(submit = 20, pipeline = 20))
+})
+
+test_that("the check job quotes the nextflow output", {
+  expect_match(cluster_check_command("nextflow"), 'echo "$o" | tail -c 300', fixed = TRUE)
 })
 
 test_that("a template missing a required token fails the submit stage without submitting", {
@@ -171,6 +203,8 @@ test_that("template builder sets time, memory, account, and setup lines per sche
   expect_true(all(c("#$ -pe smp 1", "#$ -l h_rt=10:00:00", "#$ -l h_vmem=8G",
                     'export NXF_OPTS="-Xms256m -Xmx4096m"') %in% s))
   expect_lt(match('export NXF_OPTS="-Xms256m -Xmx4096m"', s), match("<<NEXTFLOW_CMD>>", s))
+  expect_true("#$ -l h_vmem=16G" %in% cluster_build_template("sge", mem = "16GB"))
+  expect_true("#$ -l h_vmem=500M" %in% cluster_build_template("sge", mem = "500mb"))
   s2 <- cluster_build_template("sge", mem = "lots")
   expect_false(any(grepl("h_vmem|NXF_OPTS", s2)))
   l <- cluster_build_template("lsf", time = "10:00:00", mem = "8G")

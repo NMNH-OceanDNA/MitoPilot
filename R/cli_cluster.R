@@ -57,7 +57,8 @@ cluster_build_template <- function(scheduler, queue = NULL, account = NULL, extr
   } else if (scheduler == "sge") {
     s <- sub("^#\\$ -pe mthread 1$", paste0("#$ -pe ", penv, " 1"), s)
     mb <- cluster_mem_mb(mem)
-    add <- c(paste0("#$ -l h_rt=", time), if (!is.na(mb)) paste0("#$ -l h_vmem=", mem),
+    add <- c(paste0("#$ -l h_rt=", time),
+             if (!is.na(mb)) paste0("#$ -l h_vmem=", sub("^([0-9]+)([GgMmTt])[Bb]?$", "\\1\\U\\2", mem, perl = TRUE)),
              if (!is.null(account)) paste0("#$ -P ", account),
              if (!is.null(extra)) paste0("#$ ", extra))
   }
@@ -193,16 +194,16 @@ cluster_check_command <- function(tools) {
     'if [ -n "$m" ]; then echo "MITOPILOT_CHECK missing:$m"; false; ',
     'else o=$(nextflow -version 2>&1); r=$?; ',
     'if [ $r -eq 0 ]; then echo "MITOPILOT_CHECK ok on $(hostname)"; ',
-    'else echo "MITOPILOT_CHECK nextflow -version failed: $(echo $o | tail -c 300)"; false; fi; fi'
+    'else echo "MITOPILOT_CHECK nextflow -version failed: $(echo "$o" | tail -c 300)"; false; fi; fi'
   )
 }
 
 #' @noRd
 cluster_cancel <- function(executor, id) {
   cmd <- switch(tolower(executor), slurm = "scancel", sge = , pbs = , pbspro = "qdel", lsf = "bkill", NULL)
-  if (is.null(cmd) || is.na(id)) return(invisible(FALSE))
-  tryCatch(system2(cmd, id, stdout = FALSE, stderr = FALSE), error = function(e) NULL)
-  invisible(TRUE)
+  if (is.null(cmd) || is.na(id) || !nzchar(Sys.which(cmd))) return(invisible(FALSE))
+  st <- tryCatch(suppressWarnings(system2(cmd, id, stdout = FALSE, stderr = FALSE)), error = function(e) 1L)
+  invisible(identical(as.integer(st), 0L))
 }
 
 #' @noRd
@@ -240,7 +241,10 @@ cluster_submit_job <- function(ctx, wait) {
                                     else paste0(sub("^MITOPILOT_CHECK ", "", hit[1]), "\n", paste(utils::tail(txt, 15), collapse = "\n"))))
     }
     if (Sys.time() > deadline) {
-      return(list(ok = FALSE, detail = paste0("timed out after ", wait, " s; job ", id, " was cancelled; scheduler said: ",
+      finished <- TRUE
+      gone <- if (isTRUE(cluster_cancel(ctx$executor, id))) paste0("job ", id, " was cancelled")
+              else paste0("could not cancel job ", if (is.na(id)) "(id unknown)" else id, "; check your queue and cancel it by hand")
+      return(list(ok = FALSE, detail = paste0("timed out after ", wait, " s; ", gone, "; scheduler said: ",
                                               paste(res$output, collapse = " "))))
     }
     Sys.sleep(2)
@@ -256,7 +260,7 @@ cluster_stop <- function(p) {
 }
 
 #' @noRd
-cluster_pipeline_runs <- function(ctx, wait = 300) {
+cluster_pipeline_runs <- function(ctx, wait = 1800) {
   wd <- file.path(ctx$scratch, "run")
   dir.create(wd, showWarnings = FALSE)
   out <- file.path(wd, "stdout.txt")
@@ -276,7 +280,7 @@ cluster_pipeline_runs <- function(ctx, wait = 300) {
 }
 
 #' @noRd
-cluster_check <- function(name = NULL, project = NULL, wait = 300) {
+cluster_check <- function(name = NULL, project = NULL, wait = NULL) {
   ctx <- cluster_context(name, project)
   on.exit(unlink(ctx$scratch, recursive = TRUE), add = TRUE)
   steps <- list(
@@ -288,8 +292,8 @@ cluster_check <- function(name = NULL, project = NULL, wait = 300) {
       v
     },
     config = function() cluster_config_parses(ctx),
-    submit = function() cluster_submit_job(ctx, wait),
-    pipeline = function() cluster_pipeline_runs(ctx, wait)
+    submit = function() cluster_submit_job(ctx, wait %||% 300),
+    pipeline = function() cluster_pipeline_runs(ctx, wait %||% 1800)
   )
   out <- data.frame(step = character(), ok = logical(), detail = character())
   for (s in names(steps)) {
@@ -341,7 +345,7 @@ cluster_setup <- function(name = NULL) {
                                  native_prefix = if (engine == "none") folder)
   writeLines(tmpl, file.path(dir, paste0(name, ".submit.template")))
   message("Saved submit template to ", file.path(dir, paste0(name, ".submit.template")))
-  if (cli_confirm("Run 'cluster check' now?")) return(cluster_report(name, NULL, 300))
+  if (cli_confirm("Run 'cluster check' now?")) return(cluster_report(name, NULL, NULL))
   0L
 }
 
@@ -368,7 +372,7 @@ cli_cmd_cluster <- function(args) {
     project = "project directory (check, apply)",
     submit = "edit the submit template instead of the config",
     yes = "do not ask for confirmation",
-    wait = "seconds to wait for the test job (default 300)"
+    wait = "seconds to wait for each test job (default 300 for submit, 1800 for pipeline)"
   )
   p <- cli_parse_cmd(args, "cluster setup|list|show NAME|edit NAME|apply NAME|check [NAME]", desc,
                      flags = c("submit", "yes"))
@@ -433,7 +437,7 @@ cli_cmd_cluster <- function(args) {
     check = {
       if (!is.na(nm) && !is.null(o[["project"]])) cli_fail("Give a profile NAME or --project, not both")
       cluster_report(if (is.na(nm)) NULL else nm, o[["project"]],
-                           if (is.null(o[["wait"]])) 300 else cli_num(o[["wait"]], "wait"))
+                           if (is.null(o[["wait"]])) NULL else cli_num(o[["wait"]], "wait"))
     },
     cli_fail("cluster needs one of: setup, list, show, edit, apply, check")
   )
