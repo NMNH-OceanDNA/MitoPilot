@@ -203,3 +203,25 @@ test_that("change and assign run inside a caller's transaction", {
   expect_equal(n, 2L)
   expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_switch FROM assemble")[[1]], c(1, 1))
 })
+
+test_that("assign checks its units and counts the rows it updated", {
+  f <- local_project_fixture(c("A", "B"), annotate_units = data.frame(ID = c("A", "B"), path = 1, scaffold = 1))
+  proj <- open_project(f$path)
+  on.exit(DBI::dbDisconnect(proj$con))
+  before <- db_dump(f$con)
+  expect_error(cli_opts_assign(proj, "annotate", "default", "A"), "path", class = "mitopilot_cli_error")
+  expect_error(cli_opts_assign(proj, "pre", "default", c("A", "Z")), "Z", class = "mitopilot_cli_error")
+  expect_error(cli_opts_assign(proj, "annotate", "default", data.frame(ID = "A", path = 9, scaffold = 1)),
+               "A:9:1", class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+  expect_equal(suppressMessages(cli_opts_assign(proj, "pre", "default", c("A", "A", "B"))), 2L)
+})
+
+test_that("changing the mapper drops the old mapper's default flags", {
+  f <- local_project_fixture("A")
+  opts(f, "set", "assemble", "m2", "--assembler", "MapToRef", "--maptoref-mapper", "bwa-aln")
+  expect_equal(get_opts_set(f$con, "assemble", "m2")$maptoref, "-l 1024 -n 0.01 -o 2")
+  opts(f, "set", "assemble", "m2", "--maptoref", "-n 0.04")
+  opts(f, "set", "assemble", "m2", "--maptoref-mapper", "bowtie2")
+  expect_equal(get_opts_set(f$con, "assemble", "m2")$maptoref, "-n 0.04")
+})

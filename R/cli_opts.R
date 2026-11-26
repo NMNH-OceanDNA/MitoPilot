@@ -315,8 +315,19 @@ cli_opts_assign <- function(proj, stage, name, units, yes = FALSE) {
     message("Active header template: ", name)
     return(invisible(0L))
   }
-  if (is.character(units)) units <- data.frame(ID = units)
-  units <- unique(as.data.frame(units)[if (st$by_unit) UNIT_KEY else "ID"])
+  key <- if (st$by_unit) UNIT_KEY else "ID"
+  if (is.character(units) && !st$by_unit) units <- data.frame(ID = units)
+  if (!is.data.frame(units) || !all(key %in% names(units))) {
+    cli_fail(sprintf("%s settings are assigned to %s", stage, if (st$by_unit) "units (ID, path, scaffold)" else "sample IDs"))
+  }
+  units <- unique(units[key])
+  have <- DBI::dbGetQuery(con, sprintf("SELECT %s FROM %s", paste(.opts_q(con, key), collapse = ", "),
+                                       .opts_q(con, st$sample_table)))
+  miss <- units[!do.call(paste, units) %in% do.call(paste, have), , drop = FALSE]
+  if (nrow(miss)) {
+    cli_fail(paste0("No such ", if (st$by_unit) "unit" else "sample", ": ",
+                    paste(cli_unit_label(miss), collapse = ", "), ". Nothing changed"))
+  }
   if (nrow(units) == 0L) {
     message("Nothing to assign")
     return(invisible(0L))

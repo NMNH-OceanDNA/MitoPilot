@@ -23,7 +23,7 @@ set_unit_state <- function(con, stage = c("assemble", "annotate"), units, state)
 #' UPDATE matching rows of `table` from data frame `upd`, keyed by `by`
 #'
 #' Plain SQL, so it also runs inside a caller's transaction (dbplyr's
-#' `rows_update(copy = TRUE)` opens one of its own).
+#' `rows_update(copy = TRUE)` opens one of its own); opens one when none is open.
 #' @noRd
 update_rows <- function(con, table, upd, by) {
   if (nrow(upd) == 0) return(invisible(0L))
@@ -31,7 +31,8 @@ update_rows <- function(con, table, upd, by) {
   set <- setdiff(names(upd), by)
   sql <- sprintf("UPDATE %s SET %s WHERE %s", q(table), paste0(q(set), " = ?", collapse = ", "),
                  paste0(q(by), " = ?", collapse = " AND "))
-  invisible(DBI::dbExecute(con, sql, params = unname(as.list(upd[c(set, by)]))))
+  run <- function() DBI::dbExecute(con, sql, params = unname(as.list(upd[c(set, by)])))
+  invisible(if (RSQLite::sqliteIsTransacting(con)) run() else DBI::dbWithTransaction(con, run()))
 }
 
 #' Lock or unlock assemble samples

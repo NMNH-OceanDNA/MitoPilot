@@ -85,3 +85,13 @@ test_that("assign_export_group refuses a group vector of the wrong length", {
   expect_error(assign_export_group(f$con, data.frame(ID = "A", path = 1, scaffold = 1:3), c("g1", "g2")))
   expect_equal(DBI::dbGetQuery(f$con, "SELECT COUNT(*) AS n FROM export")$n, 0)
 })
+
+test_that("update_rows writes every row or none", {
+  f <- local_project_fixture(ids = c("A", "B"))
+  DBI::dbExecute(f$con, "CREATE TRIGGER stop_b BEFORE UPDATE ON assemble WHEN NEW.ID = 'B' BEGIN SELECT RAISE(ABORT, 'refused B'); END")
+  expect_error(set_unit_state(f$con, "assemble", data.frame(ID = c("A", "B")), 0), "refused B")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_switch FROM assemble ORDER BY ID")[[1]], c(1, 1))
+  DBI::dbExecute(f$con, "DROP TRIGGER stop_b")
+  DBI::dbWithTransaction(f$con, set_unit_state(f$con, "assemble", data.frame(ID = "A"), 0))
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_switch FROM assemble ORDER BY ID")[[1]], c(0, 1))
+})
