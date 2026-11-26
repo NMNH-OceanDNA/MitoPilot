@@ -14,6 +14,26 @@ local_test_db <- function(env = parent.frame()) {
   con
 }
 
+local_test_db_userasmb <- function(annot = FALSE, env = parent.frame()) {
+  td <- withr::local_tempdir(.local_envir = env)
+  mapping <- file.path(td, "mapping.csv")
+  utils::write.csv(
+    data.frame(ID = "S1", Taxon = "Danio rerio", R1 = "a", R2 = "b",
+               Assembly = "s1.fasta", Topology = "linear"),
+    mapping, row.names = FALSE
+  )
+  db <- file.path(td, ".sqlite")
+  new_db_userAsmb(db_path = db, mapping_fn = mapping,
+                  fetch_geome = FALSE, fetch_gbif = FALSE, fetch_ncbi = FALSE)
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  withr::defer(DBI::dbDisconnect(con), envir = env)
+  if (annot) {
+    DBI::dbExecute(con, "CREATE TABLE gene_name_map (raw_name TEXT NOT NULL, feature_type TEXT NOT NULL DEFAULT '', PRIMARY KEY (raw_name, feature_type))")
+    DBI::dbExecute(con, "UPDATE annotate_opts SET run_tools = 0, coverage_trim = 0, start_gene = NULL WHERE annotate_opts = 'default'")
+  }
+  con
+}
+
 local_project_fixture <- function(ids = "A", on_disk = character(),
                                   annotate_units = NULL, executor = "local",
                                   assembled = FALSE, depth = 80, topology = "circular",
