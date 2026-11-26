@@ -20,7 +20,7 @@ cli_opts_file_build <- function(proj) {
     sets[[s]] <- list()
     for (n in list_opts_sets(con, s, ptype)$set) {
       v <- get_opts_set(con, s, n)
-      cdb <- if (s == "curate" && nzchar(v$custom_db %||% "")) v$custom_db
+      cdb <- if (s == "curate") v$custom_db %||% ""
       v <- v[intersect(r$key, names(v))]
       for (k in intersect(r$key[r$type == "flag"], names(v))) v[[k]] <- .opts_truthy(v[[k]])
       v$custom_db <- cdb
@@ -90,6 +90,7 @@ cli_opts_file_values <- function(raw, r) {
 cli_opts_same <- function(a, b, type) {
   if (!length(type)) return(FALSE)
   if (.opts_blank(a) || .opts_blank(b)) return(.opts_blank(a) && .opts_blank(b))
+  if (!is.null(.opts_check_type(a, type))) return(.opts_same_stored(a, b))
   switch(type,
     int = , num = isTRUE(as.numeric(a) == as.numeric(b)),
     flag = .opts_truthy(a) == .opts_truthy(b),
@@ -98,12 +99,14 @@ cli_opts_same <- function(a, b, type) {
 }
 
 CLI_OPTS_QC_KEYS <- c(min_coverage = "min_mean_depth", accept_linear = "accept_linear")
-CLI_OPTS_EXPORT_SHARED <- c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")
 
 #' Problems in a settings file that need no project, only its type
+#'
+#' Values are checked only with `app = TRUE`; on an existing project the
+#' changes are checked against the stored sets when the file is planned.
 #' @param have named list, stage -> set names the project has
-#' @param app TRUE: also run the settings windows' checks on each set merged
-#'   over the registry defaults (for a project not made yet)
+#' @param app TRUE: also check every value, and run the settings windows'
+#'   checks on each set merged over the registry defaults (for a project not made yet)
 #' @noRd
 cli_opts_file_problems <- function(x, ptype, have, app = FALSE) {
   out <- character()
@@ -139,7 +142,9 @@ cli_opts_file_problems <- function(x, ptype, have, app = FALSE) {
     r <- reg[reg$stage == s, ]
     for (n in names(sets[[s]])) {
       if (!n %in% have[[s]] && length(np <- cli_opts_new_set_problem(s, n, ptype))) {
-        out <- c(out, paste0(s, ": ", np))
+        out <- c(out, paste0(s, ": ", np,
+                             if (valid_opts_set_name(n)) "" else
+                               ". Rename the set in the file, both under \"sets\" and in \"assignments\""))
         next
       }
       raw <- sets[[s]][[n]]
@@ -148,13 +153,13 @@ cli_opts_file_problems <- function(x, ptype, have, app = FALSE) {
         next
       }
       vals <- cli_opts_file_values(raw, r)
-      p <- .opts_registry_checks(s, vals, r)
+      p <- .opts_registry_checks(s, if (app) vals else vals[!names(vals) %in% r$key], r)
       if (app && !length(p)) p <- .opts_app_checks(s, utils::modifyList(stats::setNames(r$default, r$key), vals), NULL, ptype)
       if (length(p)) out <- c(out, paste0("In ", s, " settings set '", n, "': ", p))
       known[[s]] <- union(known[[s]], n)
     }
   }
-  for (k in CLI_OPTS_EXPORT_SHARED) {
+  for (k in OPTS_EXPORT_SHARED) {
     got <- unique(unlist(lapply(sets$export, function(v) if (is.list(v) && !is.null(v[[k]])) as.character(v[[k]]))))
     if (length(got) > 1L) {
       add("export %s is shared by every header template, but the file gives it different values: %s", k, paste(got, collapse = ", "))
@@ -204,8 +209,8 @@ cli_opts_file_plan <- function(proj, x) {
   if (length(probs)) cli_fail(paste(c("The settings file has problems; nothing changed:", probs), collapse = "\n  "))
   cli_opts_idle(proj)
   errs <- character()
-  try_plan <- function(expr) tryCatch(expr, mitopilot_cli_error = function(e) {
-    errs <<- c(errs, conditionMessage(e))
+  try_plan <- function(expr, label = NULL) tryCatch(expr, mitopilot_cli_error = function(e) {
+    errs <<- c(errs, paste0(label, gsub("\n", paste0("\n  ", label), conditionMessage(e))))
     NULL
   })
 
@@ -223,11 +228,7 @@ cli_opts_file_plan <- function(proj, x) {
     r <- reg[reg$stage == s, ]
     for (n in names(x$sets[[s]])) {
       all <- cli_opts_file_values(x$sets[[s]][[n]], r)
-      base <- get_opts_set(con, s, n) %||% get_opts_set(con, s, "default")
-      v <- all[!vapply(names(all), function(k) cli_opts_same(all[[k]], base[[k]], r$type[r$key == k]), NA)]
-      if ("maptoref_mapper" %in% names(v) && "maptoref" %in% names(all)) v["maptoref"] <- all["maptoref"]
-      if (n %in% have[[s]] && !length(v)) next
-      p <- try_plan(cli_opts_change(proj, s, n, v, plan = TRUE))
+      p <- try_plan(cli_opts_change(proj, s, n, all, plan = TRUE), sprintf("In %s settings set '%s': ", s, n))
       if (!is.null(p)) changes[[length(changes) + 1L]] <- p
     }
   }

@@ -35,18 +35,20 @@ opts_stages <- function(project_type) {
   s
 }
 
-.opts_rows <- function(project_type) {
+.opts_rows <- function(project_type, con = NULL) {
   reads <- project_type == "reads"
   annot <- project_type == "userAnnot"
   rows <- list()
   r <- function(stage, key, type, default, help, min = NA_real_, max = NA_real_,
-                choices = NULL, when = NA_character_, column = key, on = TRUE) {
+                choices = NULL, when = NA_character_, column = key, on = TRUE,
+                blank_ok = .opts_blank(default)) {
     if (!on) return(invisible())
     rows[[length(rows) + 1]] <<- list(
       stage = stage, key = key, column = column, type = type, choices = choices,
-      min = min, max = max, when = when, help = help, default = default
+      min = min, max = max, when = when, help = help, default = default, blank_ok = blank_ok
     )
   }
+  ref_dbs <- if (!is.null(con)) DBI::dbGetQuery(con, "SELECT DISTINCT ref_db FROM annotate_opts")$ref_db
   cpu <- function(stage, d) r(stage, "cpus", "int", d, "Number of CPUs for each task.", min = 1)
   mem <- function(stage, d) r(stage, "memory", "int", d, "Memory in GB for each task.", min = 1)
   asm_is <- function(a) paste0("assembler == '", a, "'")
@@ -94,10 +96,10 @@ opts_stages <- function(project_type) {
       choices = .mtr_mappers, when = asm_is("MapToRef"))
     r("assemble", "maptoref", "text", .mtr_default_bowtie2,
       paste0("Mapper flags. Blank uses the mapper's default. No quotes, dollar signs, backticks, or backslashes.",
-             .opts_tool("bowtie2, bwa-mem, or bwa-aln")), when = asm_is("MapToRef"))
+             .opts_tool("bowtie2, bwa-mem, or bwa-aln")), when = asm_is("MapToRef"), blank_ok = TRUE)
     r("assemble", "maptoref_consensus", "text", .mtr_default_consensus,
       paste0("samtools consensus flags. Blank uses the default.", .opts_tool("samtools-consensus")),
-      when = asm_is("MapToRef"))
+      when = asm_is("MapToRef"), blank_ok = TRUE)
     r("assemble", "maptoref_iter", "int", 5L,
       "Maximum number of times reads are re-mapped to the new consensus. Distant reference: try 10 to 25.",
       min = 1, when = asm_is("MapToRef"))
@@ -106,7 +108,7 @@ opts_stages <- function(project_type) {
   r("blast", "run_blast", "flag", TRUE, "Run a BLAST reference search using the assembly as query.")
   r("blast", "entrez_query", "text", .OPTS_ENTREZ_DEFAULT,
     "Entrez query limiting remote BLAST hits. Used only with remote BLAST; blank restores the default.",
-    when = "isTRUE(as.logical(run_blast)) && isTRUE(as.logical(remote_blast))")
+    when = "isTRUE(as.logical(run_blast)) && isTRUE(as.logical(remote_blast))", blank_ok = TRUE)
   r("blast", "taxids", "text", "",
     "Comma-separated numeric NCBI taxon IDs to restrict hits to (e.g. 7711 or 7711,6656). Blank for no restriction.",
     when = "isTRUE(as.logical(run_blast))")
@@ -164,8 +166,9 @@ opts_stages <- function(project_type) {
 
   cpu("annotate", .opts_nd("annotate_cpus"))
   mem("annotate", .opts_nd("annotate_memory"))
-  r("annotate", "ref_db", "text", .opts_nd("annotate_ref_db"),
-    "MITOS2 reference database to annotate against; pick the clade closest to your samples.")
+  r("annotate", "ref_db", "choice", .opts_nd("annotate_ref_db"),
+    "MITOS2 reference database to annotate against; pick the clade closest to your samples.",
+    choices = union(MITOS2_REF_DBS, ref_dbs[!is.na(ref_dbs) & nzchar(ref_dbs)]))
   r("annotate", "use_mitos", "flag", TRUE, "Run MITOS2.")
   r("annotate", "mitos_opts", "text", .opts_nd("mitos_opts"),
     paste0("Extra command-line flags passed to MITOS2.", .opts_tool("mitos")), when = "isTRUE(as.logical(use_mitos))")
@@ -249,20 +252,23 @@ opts_stages <- function(project_type) {
 
 #' One row per setting for a project type
 #' @param project_type "reads", "userAsmb", or "userAnnot"
+#' @param con optional project connection; adds the project's stored MITOS2
+#'   database names to the annotate `ref_db` choices
 #' @noRd
-opts_registry <- function(project_type) {
+opts_registry <- function(project_type, con = NULL) {
   project_type <- match.arg(project_type, c("reads", "userAsmb", "userAnnot"))
-  rows <- .opts_rows(project_type)
+  rows <- .opts_rows(project_type, con)
   chr <- function(f) vapply(rows, function(x) as.character(x[[f]]), "")
   reg <- data.frame(
     stage = chr("stage"), key = chr("key"), column = chr("column"), type = chr("type"),
     min = vapply(rows, function(x) as.numeric(x$min), 0),
     max = vapply(rows, function(x) as.numeric(x$max), 0),
-    when = chr("when"), help = chr("help"), stringsAsFactors = FALSE
+    when = chr("when"), help = chr("help"), blank_ok = vapply(rows, function(x) isTRUE(x$blank_ok), NA),
+    stringsAsFactors = FALSE
   )
   reg$choices <- lapply(rows, function(x) x$choices)
   reg$default <- lapply(rows, function(x) x$default)
-  reg[c("stage", "key", "column", "type", "choices", "min", "max", "when", "help", "default")]
+  reg[c("stage", "key", "column", "type", "choices", "min", "max", "when", "help", "default", "blank_ok")]
 }
 
 #' @param proj list with at least `con`, an open connection to the project database
@@ -283,9 +289,11 @@ opts_project_type <- function(proj) {
 .opts_check_type <- function(v, type) {
   if (length(v) != 1 || is.na(v)) return("must be a single value")
   switch(type,
-    int = if (!(is.numeric(v) && v == round(v))) "must be int (a whole number)",
-    num = if (!is.numeric(v)) "must be num (a number)",
-    flag = if (!(is.logical(v) || (is.numeric(v) && v %in% 0:1))) "must be flag (TRUE/FALSE or 0/1)",
+    int = if (!(is.numeric(v) && is.finite(v) && v == round(v) && abs(v) <= .Machine$integer.max)) {
+      "must be a whole number"
+    },
+    num = if (!(is.numeric(v) && is.finite(v))) "must be a number",
+    flag = if (!(is.logical(v) || (is.numeric(v) && v %in% 0:1))) "must be yes or no",
     text = if (!is.character(v)) "must be text",
     choice = NULL
   )
@@ -321,11 +329,15 @@ opts_project_type <- function(proj) {
 }
 
 # Alert text of the checks the settings windows run today. Cross-field checks
-# read only `values`, so callers pass the full merged set of values.
-.opts_app_checks <- function(stage, values, proj, project_type) {
+# read only `values`, so callers pass the full merged set of values; a missing
+# assembler counts as MapToRef. With `changed`, only the checks that read one
+# of those keys run.
+.opts_app_checks <- function(stage, values, proj, project_type, changed = NULL) {
   txt <- function(k) if (.opts_blank(values[[k]])) "" else as.character(values[[k]])
+  use <- function(...) is.null(changed) || any(c(...) %in% changed)
   switch(stage,
-    assemble = if (!identical(values$assembler %||% "MapToRef", "MapToRef") ||
+    assemble = if (!use("assembler", "maptoref", "maptoref_consensus") ||
+                   !identical(values[["assembler"]] %||% "MapToRef", "MapToRef") ||
                    !grepl(.mtr_bad_chars_re, paste(txt("maptoref"), txt("maptoref_consensus")))) {
       character()
     } else {
@@ -335,7 +347,7 @@ opts_project_type <- function(proj) {
     },
     blast = {
       taxids <- paste(trimws(strsplit(trimws(txt("taxids")), ",")[[1]]), collapse = ",")
-      if (nzchar(taxids) && !grepl("^[0-9]+(,[0-9]+)*$", taxids)) {
+      if (use("taxids") && nzchar(taxids) && !grepl("^[0-9]+(,[0-9]+)*$", taxids)) {
         paste0(
           "Enter comma-separated numeric NCBI taxon IDs (e.g. 7711 or ",
           "7711,6656), or leave the field blank. Look up IDs at ",
@@ -344,17 +356,17 @@ opts_project_type <- function(proj) {
       }
     },
     curate = c(
-      if (!is.null(values$target) && !isTRUE(values$target %in% names(RULESET_MAP))) {
+      if (use("target") && !is.null(values[["target"]]) && !isTRUE(values[["target"]] %in% names(RULESET_MAP))) {
         "Select a curation ruleset before saving these options."
       },
       # NA: custom database chosen, no path given
-      if (isTRUE(is.na(values$custom_db)) || !.opts_blank(values$custom_db)) {
-        curate_db_fields(TRUE, values$custom_db %|NA|% "", "")$error
+      if (use("custom_db") && (isTRUE(is.na(values[["custom_db"]])) || !.opts_blank(values[["custom_db"]]))) {
+        curate_db_fields(TRUE, values[["custom_db"]] %|NA|% "", "")$error
       }
     ),
     `find-mito` = {
       db <- trimws(txt("mitofinder_db"))
-      if (.opts_truthy(values$attempt) && (!nzchar(db) || !file.exists(db))) {
+      if (use("attempt", "mitofinder_db") && .opts_truthy(values[["attempt"]]) && (!nzchar(db) || !file.exists(db))) {
         paste0(
           "The mitogenome search confirms candidates with MitoFinder, which needs ",
           "a GenBank reference database. Build one for your clade with ",
@@ -363,7 +375,7 @@ opts_project_type <- function(proj) {
         )
       }
     },
-    annotate = if (project_type == "userAnnot" && .opts_truthy(values$run_tools) &&
+    annotate = if (use("run_tools", ANNOTATE_TOOL_COLS) && project_type == "userAnnot" && .opts_truthy(values[["run_tools"]]) &&
                    !any(vapply(ANNOTATE_TOOL_COLS, function(x) .opts_truthy(values[[x]]), logical(1)))) {
       "Turn on at least one tool, or switch off Run annotation tools."
     }
@@ -374,22 +386,51 @@ opts_project_type <- function(proj) {
 #'
 #' With `strict = FALSE` only the checks the settings windows run today.
 #' @param proj list with at least `con`, an open connection to the project database
+#' @param changed NULL, or the keys a partial edit changes: only the cross-field
+#'   checks that read one of them run
 #' @return character vector of problems, empty when valid
 #' @noRd
-opts_check <- function(stage, values, proj, strict = TRUE) {
-  reg <- opts_registry(opts_project_type(proj))
+opts_check <- function(stage, values, proj, strict = TRUE, changed = NULL) {
+  reg <- opts_registry(opts_project_type(proj), proj$con)
   reg <- reg[reg$stage == stage, ]
   if (nrow(reg) == 0) {
     return(sprintf("Unknown settings stage '%s' for this project.", stage))
   }
-  problems <- as.character(.opts_app_checks(stage, values, proj, opts_project_type(proj)))
+  problems <- as.character(.opts_app_checks(stage, values, proj, opts_project_type(proj), changed))
   if (strict) problems <- c(problems, .opts_registry_checks(stage, values, reg))
   problems
+}
+
+#' Values of a set after a partial edit, both lists keyed by registry key
+#'
+#' `values` win over `base`. The fastp text decides dedup unless dedup itself is
+#' given, and a new mapper replaces the old mapper's default flags unless flags
+#' are given.
+#' @noRd
+opts_merge <- function(stage, base, values) {
+  m <- base
+  for (k in names(values)) if (!is.null(values[[k]])) m[k] <- list(values[[k]])
+  if (stage == "pre") {
+    dedup <- .opts_truthy(values[["dedup"]] %||% grepl("(^|\\s)--dedup(\\s|$)", m[["fastp"]]))
+    m$fastp <- .fastp_set_dedup(m[["fastp"]], dedup)
+    m$dedup <- dedup
+  }
+  if (stage == "assemble" && is.null(values[["maptoref"]]) && !is.null(values[["maptoref_mapper"]])) {
+    was <- base[["maptoref_mapper"]]
+    now <- m[["maptoref_mapper"]]
+    if (length(was) == 1 && !is.na(was) && !identical(was, now) && isTRUE(now %in% names(.mtr_mapper_defaults)) &&
+        isTRUE(trimws(m[["maptoref"]]) %in% .mtr_mapper_defaults)) {
+      m$maptoref <- .mtr_mapper_defaults[[now]]
+    }
+  }
+  m
 }
 
 #' Database column values for a settings set, with every save-time rewrite applied
 #'
 #' Keys absent from `values` take `current` (the stored row), else the default.
+#' A curation set keeps its stored custom database, unchecked, unless `values`
+#' gives a different `custom_db`.
 #' @param current NULL, a list, or a one-row data frame
 #' @param proj list with at least `con`, an open connection to the project database
 #' @return named list of column values ready to write
@@ -398,29 +439,22 @@ opts_derive <- function(stage, values, proj, current = NULL) {
   ptype <- opts_project_type(proj)
   reg <- opts_registry(ptype)
   reg <- reg[reg$stage == stage, ]
-  v <- list()
+  base <- list()
   for (i in seq_len(nrow(reg))) {
-    k <- reg$key[i]
-    v[[k]] <- values[[k]] %||% (if (!is.na(reg$column[i])) current[[reg$column[i]]]) %||% reg$default[[i]]
+    base[reg$key[i]] <- list((if (!is.na(reg$column[i])) current[[reg$column[i]]]) %||% reg$default[[i]])
   }
+  v <- opts_merge(stage, base, values[intersect(names(values), reg$key)])
   for (k in names(v)) {
     t <- reg$type[reg$key == k]
     v[[k]] <- switch(t,
-      int = as.integer(v[[k]]), num = as.numeric(v[[k]]),
+      int = suppressWarnings(as.integer(floor(as.numeric(v[[k]]) + 0.5))), num = as.numeric(v[[k]]),
       flag = as.integer(.opts_truthy(v[[k]])), as.character(v[[k]])
     )
   }
   out <- v
-  if (stage == "pre") {
-    dedup <- values$dedup %||% grepl("(^|\\s)--dedup(\\s|$)", v$fastp)
-    out$fastp <- .fastp_set_dedup(v$fastp, .opts_truthy(dedup))
-    out$dedup <- NULL
-  }
+  if (stage == "pre") out$dedup <- NULL
   if (stage == "assemble" && ptype == "reads") {
-    was <- current[["maptoref_mapper"]]
-    swap <- is.null(values$maptoref) && length(was) == 1 && !is.na(was) && was != v$maptoref_mapper &&
-      trimws(v$maptoref) %in% .mtr_mapper_defaults
-    if (.opts_blank(v$maptoref) || swap) out$maptoref <- .mtr_mapper_defaults[[v$maptoref_mapper]]
+    if (.opts_blank(v$maptoref)) out$maptoref <- .mtr_mapper_defaults[[v$maptoref_mapper]]
     if (.opts_blank(v$maptoref_consensus)) out$maptoref_consensus <- .mtr_default_consensus
     if (is.na(v$maptoref_iter)) out$maptoref_iter <- 5L
     out$maptoref_ref <- NA_character_
@@ -432,14 +466,14 @@ opts_derive <- function(stage, values, proj, current = NULL) {
   if (stage == "blast") {
     out$taxids <- paste(trimws(strsplit(trimws(v$taxids), ",")[[1]]), collapse = ",")
   }
-  if (stage == "find-mito" && !is.null(values$mitofinder_db) && !is.na(values$mitofinder_db[1])) {
-    out$mitofinder_db <- trimws(as.character(values$mitofinder_db))
+  if (stage == "find-mito" && !is.null(values[["mitofinder_db"]]) && !is.na(values[["mitofinder_db"]][1])) {
+    out$mitofinder_db <- trimws(as.character(values[["mitofinder_db"]]))
   }
   if (stage == "annotate") {
     if (.opts_blank(v$mitofinder_db)) out$mitofinder_db <- NA_character_
     if (.opts_blank(v$start_gene)) out$start_gene <- NA_character_
     if (ptype != "userAnnot") out$run_tools <- 1L
-    out$ref_dir <- values$ref_dir %||% current[["ref_dir"]] %||% DBI::dbGetQuery(
+    out$ref_dir <- values[["ref_dir"]] %||% current[["ref_dir"]] %||% DBI::dbGetQuery(
       proj$con, "SELECT ref_dir FROM annotate_opts WHERE annotate_opts = 'default'")$ref_dir[1]
   }
   if (stage == "curate") {
@@ -449,18 +483,25 @@ opts_derive <- function(stage, values, proj, current = NULL) {
       out$genetic_code <- as.integer(v$genetic_code)
     }
     cur_custom <- !is.null(current) && curate_db_is_custom(current[["ref_db"]])
-    custom <- values$custom_db %||% (if (cur_custom) file.path(current[["ref_dir"]], current[["ref_db"]]) else "")
-    bundled <- if (!is.null(values$ref_dir)) {
-      values$ref_dir
-    } else if (!is.null(current) && !cur_custom) {
-      current[["ref_dir"]]
+    given <- values[["custom_db"]]
+    if (cur_custom && (is.null(given) || identical(sub("/+$", "", trimws(given)),
+                                                   file.path(current[["ref_dir"]], current[["ref_db"]])))) {
+      out$ref_dir <- current[["ref_dir"]]
+      out$ref_db <- current[["ref_db"]]
     } else {
-      DBI::dbGetQuery(proj$con, "SELECT ref_dir FROM annotate_opts LIMIT 1")$ref_dir[1]
+      custom <- values[["custom_db"]] %||% ""
+      bundled <- if (!is.null(values[["ref_dir"]])) {
+        values[["ref_dir"]]
+      } else if (!is.null(current) && !cur_custom) {
+        current[["ref_dir"]]
+      } else {
+        DBI::dbGetQuery(proj$con, "SELECT ref_dir FROM annotate_opts ORDER BY rowid LIMIT 1")$ref_dir[1]
+      }
+      ref <- curate_db_fields(!.opts_blank(custom), custom, bundled_dir = bundled)
+      if (!is.null(ref$error)) stop(ref$error, call. = FALSE)
+      out$ref_dir <- ref$ref_dir
+      out$ref_db <- ref$ref_db
     }
-    ref <- curate_db_fields(!.opts_blank(custom), custom, bundled_dir = bundled)
-    if (!is.null(ref$error)) stop(ref$error, call. = FALSE)
-    out$ref_dir <- ref$ref_dir
-    out$ref_db <- ref$ref_db
     out$custom_db <- NULL
   }
   out

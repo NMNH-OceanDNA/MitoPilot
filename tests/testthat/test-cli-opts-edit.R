@@ -1,8 +1,3 @@
-db_dump <- function(con) {
-  tb <- setdiff(DBI::dbListTables(con), "sqlite_sequence")
-  lapply(stats::setNames(nm = tb), function(t) DBI::dbReadTable(con, t))
-}
-
 # Runs `opts edit` with a scripted conversation (a function answer runs at that prompt);
 # returns status, messages, and prompts
 edit_run <- function(f, input, ..., tty = TRUE) {
@@ -235,4 +230,20 @@ test_that("dedup row follows a pending fastp text", {
   lists <- grep("1) cpus", r$msg, fixed = TRUE, value = TRUE)
   expect_match(lists[1], "dedup +no")
   expect_match(lists[2], "dedup +yes")
+})
+
+test_that("a new mapper shows its default flags as pending", {
+  f <- local_project_fixture("A")
+  opts(f, "set", "assemble", "m", "--assembler", "MapToRef")
+  reg <- cli_opts_reg(list(con = f$con), "assemble")
+  v <- get_opts_set(f$con, "assemble", "m")
+  vis <- reg$key[vapply(reg$when, cli_opts_applies, NA, values = v)]
+  r <- edit_run(f, c("2", as.character(match("maptoref_mapper", vis)), "bwa-mem", "s", "y"), "assemble")
+  expect_equal(r$status, 0L)
+  lists <- grep("1) cpus", r$msg, fixed = TRUE, value = TRUE)
+  rows <- strsplit(lists[length(lists)], "\n")[[1]]
+  expect_match(grep(") maptoref ", rows, fixed = TRUE, value = TRUE), "(empty).*\\* changed")
+  expect_match(grep(") maptoref_mapper ", rows, fixed = TRUE, value = TRUE), "bwa-mem.*\\* changed")
+  expect_match(r$out, "maptoref: --very-sensitive-local -> (empty)", fixed = TRUE)
+  expect_equal(get_opts_set(f$con, "assemble", "m")$maptoref, .mtr_default_bwa)
 })

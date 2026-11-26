@@ -78,18 +78,18 @@ cli_opts_edit_pick <- function(proj, st) {
   }
 }
 
-cli_opts_edit_list <- function(stage, name, from, reg, vis, v, pending) {
+cli_opts_edit_list <- function(stage, name, from, reg, vis, v, marked) {
   val <- vapply(vis, function(j) cli_opts_fmt(v[[reg$key[j]]], reg$type[j]), "")
   def <- vapply(vis, function(j) cli_opts_fmt(reg$default[[j]], reg$type[j]), "")
   shown <- function(x) ifelse(nzchar(x), x, "(empty)")
-  off <- setdiff(names(pending), reg$key[vis])
+  off <- setdiff(marked, reg$key[vis])
   message(paste(c(
     "",
     sprintf("%s settings set '%s'%s", stage, name, if (is.null(from)) "" else sprintf(" (new, copied from '%s')", from)),
     "Type a setting's number to see what it does and change it.",
     paste0(format(paste0(seq_along(vis), ")"), justify = "right"), " ", format(reg$key[vis]), "  ", shown(val),
            ifelse(val == def, "  (default)", paste0("  (default: ", shown(def), ")")),
-           ifelse(reg$key[vis] %in% names(pending), "  * changed", "")),
+           ifelse(reg$key[vis] %in% marked, "  * changed", "")),
     if (length(off)) paste0("Also changed, but no effect with the choices above: ", paste(off, collapse = ", ")),
     if (stage == "export") {
       paste("fasta_header and fasta_header_gene belong to this template. The other export settings",
@@ -104,7 +104,7 @@ cli_opts_edit_value <- function(stage, reg, j, cur, v) {
   ch <- row$choices[[1]]
   numbered <- !is.null(ch) && !any(grepl("^[0-9]+$", ch))
   shown <- function(x) ifelse(nzchar(x), x, "(blank)")
-  blank <- grepl("blank", row$help, ignore.case = TRUE) || .opts_blank(row$default[[1]])
+  blank <- row$blank_ok
   tool <- regmatches(row$help, regexpr("(?<=mitopilot opts help )[^`]+", row$help, perl = TRUE))
   tools <- unlist(strsplit(tool, ",?\\s+or\\s+|,\\s*"))
   if (length(tools) > 1L && length(intersect(tools, unlist(v)))) tools <- intersect(tools, unlist(v))
@@ -183,16 +183,10 @@ cli_opts_edit_loop <- function(proj, st, name, from, project_arg) {
   base$ref_dir <- NULL
   pending <- list()
   repeat {
-    v <- utils::modifyList(base, pending)
-    if (stage == "pre") {
-      # show what saving stores: the fastp text decides dedup unless dedup itself was changed
-      m <- v
-      if (!is.null(pending[["fastp"]]) && is.null(pending[["dedup"]])) m$dedup <- NULL
-      v$fastp <- opts_derive("pre", m, proj)$fastp
-      v$dedup <- identical(v$fastp, opts_derive("pre", list(fastp = v$fastp, dedup = TRUE), proj)$fastp)
-    }
+    v <- opts_merge(stage, base, pending)
+    marked <- union(names(pending), if (length(pending)) names(v)[!vapply(names(v), function(k) identical(v[[k]], base[[k]]), NA)])
     vis <- which(vapply(reg$when, cli_opts_applies, NA, values = v))
-    cli_opts_edit_list(stage, name, from, reg, vis, v, pending)
+    cli_opts_edit_list(stage, name, from, reg, vis, v, marked)
     a <- tolower(trimws(cli_readline(sprintf(
       "Type a number (1-%d), s to save, b to go back to the list of sets, or q to quit: ", length(vis)))))
     if (a == "b") {

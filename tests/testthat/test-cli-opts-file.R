@@ -25,7 +25,7 @@ test_that("export then apply on the same project is a no-op", {
   expect_equal(x$project_type, "reads")
   expect_equal(x$sets$pre$fast$cpus, 8)
   expect_null(x$sets$pre$default$dedup)
-  expect_null(x$sets$curate$default$custom_db)
+  expect_identical(x$sets$curate$default$custom_db, "")
   expect_null(x$sets$annotate$default$ref_dir)
   expect_equal(x$assignments[[1]]$pre, "fast")
   before <- db_dump(f$con)
@@ -125,7 +125,7 @@ test_that("custom curation databases and mapper flags survive the round trip", {
   expect_equal(get_opts_set(a$con, "assemble", "m2")$maptoref, "--very-sensitive-local")
   fa <- read_file(export_file(a))
   expect_equal(fa$sets$curate$c2$custom_db, db)
-  expect_null(fa$sets$curate$default$custom_db)
+  expect_identical(fa$sets$curate$default$custom_db, "")
   b <- units_fixture("A")
   expect_equal(opts(b, "apply", export_file(a), "--yes"), 0L)
   q <- "SELECT ref_dir, ref_db FROM curate_opts WHERE curate_opts = 'c2'"
@@ -254,4 +254,62 @@ test_that("mapping column assigns a set", {
   utils::write.csv(m, file.path(td, "m2.csv"), row.names = FALSE)
   expect_error(init(file.path(td, "p2"), file.path(td, "m2.csv")), "ghost", class = "mitopilot_cli_error")
   expect_false(dir.exists(file.path(td, "p2")))
+})
+
+test_that("a project's own file applies even with values the app stored outside the limits", {
+  f <- units_fixture(c("A", "B"))
+  DBI::dbExecute(f$con, "UPDATE blast_opts SET max_target_seqs = 100")
+  DBI::dbExecute(f$con, "UPDATE pre_opts SET cpus = 6.5")
+  fn <- export_file(f)
+  before <- db_dump(f$con)
+  expect_equal(opts(f, "apply", fn, "--yes"), 0L)
+  expect_equal(db_dump(f$con), before)
+  x <- read_file(fn)
+  x$sets$blast$default$max_target_seqs <- 60
+  e <- expect_error(opts(f, "apply", write_file(x), "--yes"), class = "mitopilot_cli_error")
+  expect_match(conditionMessage(e), "In blast settings set 'default': blast max_target_seqs: 60 is out of range", fixed = TRUE)
+  expect_false(grepl("cpus", conditionMessage(e)))
+  expect_equal(db_dump(f$con), before)
+})
+
+test_that("init refuses such a file, naming the set and the setting", {
+  local_mocked_bindings(check_nextflow_version = function(...) invisible(NULL))
+  f <- units_fixture("A")
+  DBI::dbExecute(f$con, "UPDATE blast_opts SET max_target_seqs = 100")
+  proj <- file.path(withr::local_tempdir(), "p")
+  e <- expect_error(cli_cmd_init(c(proj, "--test", "reads", "--n", "1", "--no-metadata", "--settings", export_file(f))),
+                    class = "mitopilot_cli_error")
+  expect_match(conditionMessage(e), "Fix them in the settings file and run init again", fixed = TRUE)
+  expect_match(conditionMessage(e), "In blast settings set 'default': blast max_target_seqs: 100 is out of range", fixed = TRUE)
+  expect_false(dir.exists(proj))
+})
+
+test_that("a set name the app allows is refused in a file with a rename hint", {
+  f <- units_fixture("A")
+  x <- read_file(export_file(f))
+  x$sets$pre[["low mem"]] <- list(cpus = 2)
+  g <- units_fixture("A")
+  e <- expect_error(opts(g, "apply", write_file(x), "--yes"), class = "mitopilot_cli_error")
+  expect_match(conditionMessage(e), "Rename the set in the file, both under \"sets\" and in \"assignments\"", fixed = TRUE)
+})
+
+test_that("a curation set on the bundled database switches a custom one back", {
+  db <- file.path(withr::local_tempdir(), "mydb")
+  dir.create(file.path(db, "featureProt"), recursive = TRUE)
+  a <- units_fixture("A")
+  b <- units_fixture("A")
+  opts(b, "set", "curate", "default", "--custom-db", db)
+  expect_equal(opts(b, "apply", export_file(a), "--yes"), 0L)
+  expect_equal(DBI::dbGetQuery(b$con, "SELECT ref_db FROM curate_opts")$ref_db, CURATE_BUNDLED_DB)
+})
+
+test_that("init reports the project when applying fails with a plain error", {
+  local_mocked_bindings(check_nextflow_version = function(...) invisible(NULL),
+                        cli_opts_file_plan = function(...) stop("database is locked"))
+  fn <- settings_for_init()
+  proj <- file.path(withr::local_tempdir(), "p")
+  err <- tryCatch(suppressMessages(cli_cmd_init(c(proj, "--test", "reads", "--n", "1", "--no-metadata", "--settings", fn))),
+                  mitopilot_cli_error = function(e) conditionMessage(e))
+  expect_match(err, "project was made")
+  expect_match(err, "database is locked")
 })

@@ -10,6 +10,9 @@
 
 .opts_q <- function(con, x) as.character(DBI::dbQuoteIdentifier(con, x))
 
+# Export settings shared by every header template, stored on the 'default' row
+OPTS_EXPORT_SHARED <- c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")
+
 #' @noRd
 valid_opts_set_name <- function(x) {
   is.character(x) && length(x) == 1 && !is.na(x) && grepl("^[A-Za-z0-9._-]+$", x)
@@ -44,7 +47,7 @@ get_opts_set <- function(con, stage, name) {
     h <- get_export_opts(con, name)
     o <- get_export_opts(con, "default")
     return(c(h[c("fasta_header", "fasta_header_gene")],
-             o[c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")]))
+             o[OPTS_EXPORT_SHARED]))
   }
   row <- DBI::dbGetQuery(con, sprintf("SELECT * FROM %s WHERE %s = ?", .opts_q(con, st$table), .opts_q(con, st$table)),
                          params = list(name))
@@ -95,6 +98,13 @@ opts_set_users <- function(con, stage, name) {
   DBI::dbExecute(con, sql, params = c(list(name), unname(cols)))
 }
 
+# TRUE when a curation set's stored thresholds are those of rule set `target`
+.opts_params_current <- function(params, target) {
+  if (!isTRUE(target %in% names(RULESET_MAP))) return(TRUE)
+  p <- do.call(paste0("params_", target), list())
+  isTRUE(params %in% c(as.character(jsonlite::toJSON(p)), as.character(jsonlite::toJSON(p, auto_unbox = TRUE))))
+}
+
 #' Save a set; `cols` is the output of `opts_derive()`. Returns the stored row.
 #' @noRd
 save_opts_set <- function(con, stage, name, cols) {
@@ -102,7 +112,7 @@ save_opts_set <- function(con, stage, name, cols) {
   if (stage == "export") {
     .opts_upsert(con, "export_opts", name, cols[c("fasta_header", "fasta_header_gene")])
     .opts_upsert(con, "export_opts", "default",
-                 cols[c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")])
+                 cols[OPTS_EXPORT_SHARED])
     row <- DBI::dbGetQuery(con, "SELECT * FROM export_opts WHERE export_opts = ?", params = list(name))
     if (nrow(row) == 0) stop("Could not save export settings.", call. = FALSE)
     return(row)

@@ -39,7 +39,7 @@ test_that("values the window would block are refused with the allowed range", {
   before <- db_dump(f$con)
   expect_error(opts(f, "set", "blast", "default", "--max-target-seqs", "500"), "1 to 50", class = "mitopilot_cli_error")
   expect_error(opts(f, "set", "pre", "default", "--cpus", "0"), "at least 1", class = "mitopilot_cli_error")
-  expect_error(opts(f, "set", "pre", "new", "--cpus", "many"), "int", class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "pre", "new", "--cpus", "many"), "a whole number", class = "mitopilot_cli_error")
   expect_error(opts(f, "set", "blast", "default", "--taxids", "7711;x"), "taxon", class = "mitopilot_cli_error")
   expect_equal(db_dump(f$con), before)
   a <- local_userasmb_project()
@@ -71,10 +71,11 @@ test_that("locked samples block edits and assigns, nothing written", {
   opts(f, "set", "pre", "p2", "--cpus", "2")
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'A'")
   before <- db_dump(f$con)
-  expect_error(opts(f, "set", "pre", "default", "--cpus", "8", "--yes"), "A", class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "pre", "default", "--cpus", "8", "--yes"), "used by accepted samples: A\\. Nothing changed",
+               class = "mitopilot_cli_error")
   e <- expect_error(opts(f, "assign", "pre", "p2", "--samples", "A,B", "--yes"), class = "mitopilot_cli_error")
-  expect_match(conditionMessage(e), "A")
-  expect_match(conditionMessage(e), "requeue")
+  expect_match(conditionMessage(e), "Accepted samples cannot change settings: A\\. ")
+  expect_match(conditionMessage(e), "mitopilot requeue A'", fixed = TRUE)
   expect_equal(db_dump(f$con), before)
 })
 
@@ -171,8 +172,8 @@ test_that("list and show print sets, values, and defaults", {
 
 test_that("curation target refresh is reported", {
   f <- local_project_fixture("A")
-  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "c2", "--target", "fish_mito", "--project", f$path)))
-  expect_true(any(grepl("thresholds", msg)))
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "c2", "--target", "bird_mito", "--project", f$path)))
+  expect_true(any(grepl("thresholds refreshed from rule set 'bird_mito'", msg)))
 })
 
 test_that("help TOOL prints bundled help", {
@@ -219,4 +220,157 @@ test_that("changing the mapper drops the old mapper's default flags", {
   opts(f, "set", "assemble", "m2", "--maptoref", "-n 0.04")
   opts(f, "set", "assemble", "m2", "--maptoref-mapper", "bowtie2")
   expect_equal(get_opts_set(f$con, "assemble", "m2")$maptoref, "-n 0.04")
+})
+
+test_that("values the app stored outside the limits do not block other changes", {
+  f <- local_project_fixture("A")
+  DBI::dbExecute(f$con, "UPDATE blast_opts SET max_target_seqs = 100")
+  DBI::dbExecute(f$con, "UPDATE pre_opts SET cpus = 6.5")
+  before <- db_dump(f$con)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "blast", "default", "--max-target-seqs", "100", "--project", f$path)))
+  expect_match(msg, "No changes", all = FALSE)
+  expect_error(opts(f, "set", "blast", "default", "--max-target-seqs", "60"), "1 to 50", class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "pre", "default", "--memory", "20", "--project", f$path)))
+  expect_true(any(grepl("cpus: 6.5 -> 7", msg, fixed = TRUE)))
+  expect_true(any(grepl("memory: 16 -> 20", msg, fixed = TRUE)))
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT cpus, memory FROM pre_opts")[1, ], data.frame(cpus = 7, memory = 20))
+  opts(f, "set", "blast", "default", "--no-remote-fallback")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT max_target_seqs FROM blast_opts")$max_target_seqs, 100)
+})
+
+test_that("a curation set whose custom database moved can still be edited", {
+  td <- withr::local_tempdir()
+  mk <- function(n) {
+    d <- file.path(td, n)
+    dir.create(file.path(d, "featureProt"), recursive = TRUE)
+    d
+  }
+  old <- mk("mydb")
+  f <- local_project_fixture("A")
+  opts(f, "set", "curate", "default", "--custom-db", old)
+  unlink(old, recursive = TRUE)
+  q <- function(n) DBI::dbGetQuery(f$con, "SELECT cpus, ref_dir, ref_db FROM curate_opts WHERE curate_opts = ?", params = list(n))
+  expect_equal(opts(f, "set", "curate", "default", "--cpus", "2"), 0L)
+  expect_equal(q("default"), data.frame(cpus = 2L, ref_dir = td, ref_db = "mydb"))
+  expect_equal(opts(f, "set", "curate", "copy", "--from", "default"), 0L)
+  expect_equal(q("copy")[-1], q("default")[-1])
+  expect_equal(opts(f, "set", "curate", "default", "--custom-db", old, "--cpus", "3"), 0L)
+  expect_equal(q("default")$ref_db, "mydb")
+  new <- mk("newdb")
+  expect_equal(opts(f, "set", "curate", "c2", "--from", "default", "--custom-db", new), 0L)
+  expect_equal(q("c2")$ref_db, "newdb")
+  expect_equal(opts(f, "set", "curate", "default", "--custom-db", new), 0L)
+  expect_equal(q("default")$ref_db, "newdb")
+  unlink(new, recursive = TRUE)
+  expect_equal(opts(f, "set", "curate", "c2", "--custom-db="), 0L)
+  expect_equal(q("c2")$ref_db, CURATE_BUNDLED_DB)
+  before <- db_dump(f$con)
+  expect_error(opts(f, "set", "curate", "default", "--custom-db", file.path(td, "nope")), "not a curation database",
+               class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+})
+
+test_that("the MITOS2 database is one of the window's choices or a stored one", {
+  f <- local_project_fixture("A")
+  before <- db_dump(f$con)
+  expect_error(opts(f, "set", "annotate", "a1", "--ref-db", "Metazoa_Refseq89"), "Metazoa_RefSeq89", class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+  opts(f, "set", "annotate", "a1", "--ref-db", "Metazoa_RefSeq89")
+  expect_equal(get_opts_set(f$con, "annotate", "a1")$ref_db, "Metazoa_RefSeq89")
+  DBI::dbExecute(f$con, "UPDATE annotate_opts SET ref_db = 'Metazoa' WHERE annotate_opts = 'a1'")
+  opts(f, "set", "annotate", "default", "--ref-db", "Metazoa")
+  expect_equal(get_opts_set(f$con, "annotate", "default")$ref_db, "Metazoa")
+})
+
+test_that("yes/no settings: separate value refused plainly, change list says yes and no", {
+  f <- local_project_fixture("A")
+  expect_error(opts(f, "set", "blast", "default", "--remote-blast", "no"), "use --remote-blast=no or --no-remote-blast",
+               fixed = TRUE, class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "blast", "default", "--remote-blast", "yes"), "use --remote-blast=yes or --remote-blast",
+               fixed = TRUE, class = "mitopilot_cli_error")
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "blast", "b1", "--no-run-blast", "--project", f$path)))
+  expect_true(any(grepl("run_blast: yes -> no", msg, fixed = TRUE)))
+})
+
+test_that("whole numbers are rounded and impossible numbers refused", {
+  f <- local_project_fixture("A")
+  before <- db_dump(f$con)
+  expect_error(opts(f, "set", "pre", "p1", "--memory", "Inf"), "whole number", class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "pre", "p1", "--memory", "1e10"), "whole number", class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "pre", "p1", "--memory", "0"), "at least 1", class = "mitopilot_cli_error")
+  expect_error(opts(f, "set", "orf", "o1", "--orf-max-overlap", "NaN"), class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+  p <- list(con = f$con)
+  expect_identical(opts_derive("pre", list(memory = 1.9, cpus = 0.5), p)[c("memory", "cpus")], list(memory = 2L, cpus = 1L))
+  expect_identical(opts_derive("pre", list(memory = 2.5), p)$memory, 3L)
+})
+
+test_that("an unchanged curation target is no change unless the thresholds are stale", {
+  f <- local_project_fixture("A")
+  before <- db_dump(f$con)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "default", "--target", "fish_mito", "--project", f$path)))
+  expect_match(msg, "No changes", all = FALSE)
+  expect_equal(db_dump(f$con), before)
+  opts(f, "set", "curate", "default", "--target", "bird_mito")
+  DBI::dbExecute(f$con, "UPDATE curate_opts SET params = '{}'")
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "default", "--target", "bird_mito", "--project", f$path)))
+  expect_true(any(grepl("thresholds refreshed from rule set 'bird_mito'", msg)))
+  expect_true(.opts_params_current(DBI::dbGetQuery(f$con, "SELECT params FROM curate_opts")$params, "bird_mito"))
+})
+
+test_that("user-assembly 'user' set locked: no copy suggested", {
+  a <- local_userasmb_project()
+  DBI::dbExecute(a$con, "UPDATE assemble SET assemble_lock = 1")
+  e <- expect_error(opts(a, "set", "assemble", "user", "--min-assembly-length", "900", "--yes"), class = "mitopilot_cli_error")
+  expect_match(conditionMessage(e), "Unlock them first with 'mitopilot requeue S1'", fixed = TRUE)
+  expect_false(grepl("--from", conditionMessage(e), fixed = TRUE))
+})
+
+test_that("a shared export setting changed on one template says it applies to all", {
+  f <- local_project_fixture("A")
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "export", "lab", "--start-aa", "7", "--project", f$path)))
+  expect_true(any(grepl("start_aa applies to every export header template", msg)))
+  expect_equal(get_opts_set(f$con, "export", "default")$start_aa, 7)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "export", "lab", "--fasta-header", "{seqid}", "--project", f$path)))
+  expect_false(any(grepl("every export header template", msg)))
+})
+
+test_that("set takes --project anywhere", {
+  f <- local_project_fixture("A")
+  expect_equal(suppressMessages(cli_cmd_opts(c("set", "--project", f$path, "pre", "default", "--cpus", "2"))), 0L)
+  expect_equal(suppressMessages(cli_cmd_opts(c("set", paste0("--project=", f$path), "pre", "default", "--cpus", "3"))), 0L)
+  expect_equal(get_opts_set(f$con, "pre", "default")$cpus, 3)
+})
+
+test_that("assign works for blast and the user-assembly stages", {
+  f <- local_project_fixture(c("A", "B"))
+  opts(f, "set", "blast", "b2", "--no-run-blast")
+  opts(f, "assign", "blast", "b2", "--samples", "B")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT ID, blast_opts FROM assemble ORDER BY ID")$blast_opts, c("default", "b2"))
+  a <- local_userasmb_project()
+  for (s in c("circularize", "find-mito", "blast", "pre")) {
+    opts(a, "set", s, "x2", if (s == "pre") c("--cpus", "2") else if (s == "blast") "--no-run-blast" else "--cpus=2")
+    opts(a, "assign", s, "x2", "--all")
+    tb <- opts_stages("userAsmb")
+    row <- tb[tb$stage == s, ]
+    got <- DBI::dbGetQuery(a$con, sprintf("SELECT %s AS v, ID FROM %s", row$table, row$sample_table))
+    expect_equal(got$v, "x2", label = s)
+  }
+  expect_equal(DBI::dbGetQuery(a$con, "SELECT assemble_switch FROM assemble")$assemble_switch, 1)
+})
+
+test_that("find-mito search needs its database to exist first", {
+  a <- local_userasmb_project()
+  gb <- file.path(a$path, "later.gb")
+  before <- db_dump(a$con)
+  expect_error(opts(a, "set", "find-mito", "default", "--attempt", "--mitofinder-db", gb), "GenBank", class = "mitopilot_cli_error")
+  expect_equal(db_dump(a$con), before)
+  file.create(gb)
+  expect_equal(opts(a, "set", "find-mito", "default", "--attempt", "--mitofinder-db", gb), 0L)
+  expect_equal(get_opts_set(a$con, "find-mito", "default")$mitofinder_db, gb)
+  unlink(gb)
+  expect_equal(opts(a, "set", "find-mito", "default", "--cpus", "2"), 0L)
+  expect_error(opts(a, "set", "find-mito", "default", "--mitofinder-db", file.path(a$path, "other.gb")), "GenBank",
+               class = "mitopilot_cli_error")
 })

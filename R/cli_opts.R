@@ -57,7 +57,7 @@ cli_opts_stage <- function(proj, stage) {
 }
 
 cli_opts_reg <- function(proj, stage) {
-  reg <- opts_registry(opts_project_type(proj))
+  reg <- opts_registry(opts_project_type(proj), proj$con)
   reg[reg$stage == stage, , drop = FALSE]
 }
 
@@ -145,7 +145,8 @@ cli_opts_show <- function(args) {
   }
   v <- cli_opts_get(proj, stage, name)
   if (isTRUE(p$opts$json)) {
-    r <- opts_registry(opts_project_type(proj)); for (k in intersect(r$key[r$stage == stage & r$type == "flag"], names(v))) v[[k]] <- .opts_truthy(v[[k]])
+    r <- cli_opts_reg(proj, stage)
+    for (k in intersect(r$key[r$type == "flag"], names(v))) v[[k]] <- .opts_truthy(v[[k]])
     cat(jsonlite::toJSON(v, auto_unbox = TRUE, pretty = TRUE, na = "null", null = "null", digits = NA), "\n", sep = "")
   } else {
     cli_opts_print(proj, stage, name, v)
@@ -178,6 +179,12 @@ cli_opts_flags <- function(args, stage, reg) {
     if (!base %in% c(lk, "from", "project", "yes")) {
       cli_fail(sprintf("%s: unknown setting '%s'. Valid settings: %s", stage, orig, paste(reg$key, collapse = ", ")))
     }
+    if (base %in% fl && !grepl("=", norm[i], fixed = TRUE) && i < length(args) &&
+        tolower(args[i + 1L]) %in% c("yes", "no", "true", "false", "0", "1")) {
+      yes <- tolower(args[i + 1L]) %in% c("yes", "true", "1")
+      cli_fail(sprintf("A yes/no setting takes no separate value: use %s=%s or %s",
+                       orig, args[i + 1L], if (yes) orig else paste0("--no-", sub("^--", "", orig))))
+    }
     if (base %in% vals && !grepl("=", norm[i], fixed = TRUE) &&
         (i == length(args) || startsWith(args[i + 1L], "--"))) {
       cli_fail(sprintf("Option %s needs a value. A value that starts with dashes needs the = form: %s=\"%s\"",
@@ -204,10 +211,13 @@ cli_opts_set <- function(args) {
     message(CLI_OPTS_USAGE)
     return(0L)
   }
+  pj <- cli_opts_project_arg(args)
+  i <- which(args == "--project")[1]
+  args <- args[!grepl("^--project=", args) & !seq_along(args) %in% c(i, i + 1L)]
   if (length(args) < 2L || any(startsWith(args[1:2], "--"))) {
     cli_fail("Usage: mitopilot opts set STAGE SET [--from SET] [--KEY VALUE ...] [--yes]")
   }
-  proj <- open_project(cli_opts_project_arg(args))
+  proj <- open_project(pj)
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   stage <- args[1]
   name <- args[2]
@@ -223,7 +233,8 @@ cli_opts_set <- function(args) {
 
 #' Create or edit a settings set and requeue the units that use it
 #'
-#' All checks (stage, keys, values, run in progress, locks, confirmation) run
+#' Only values that differ from the stored set are checked and written. All
+#' checks (stage, keys, values, run in progress, locks, confirmation) run
 #' before the first write. Writes run in one transaction, or inside the
 #' caller's when one is already open.
 #' @param values named list keyed by registry key; absent keys keep the stored
@@ -253,32 +264,34 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   }
   src <- if (is.null(cur)) from else name
   base <- if (is.null(cur)) cli_opts_get(proj, stage, src) else cur
+  base$ref_dir <- NULL
   row <- if (stage != "export") {
     DBI::dbGetQuery(con, sprintf("SELECT * FROM %1$s WHERE %1$s = ?", .opts_q(con, st$table)), params = list(src))
   }
-  base$ref_dir <- NULL
-  derive <- function(v) {
-    tryCatch(opts_derive(stage, v, proj, current = row), error = function(e) cli_fail(conditionMessage(e)))
+  types <- stats::setNames(reg$type, reg$key)
+  given <- values
+  asked_target <- !is.null(given[["target"]])
+  values <- given[!vapply(names(given), function(k) cli_opts_same(given[[k]], base[[k]], types[[k]]), NA)]
+  merged <- opts_merge(stage, base, given)
+  stale <- stage == "curate" && !.opts_params_current(row$params, merged$target)
+  none <- function() {
+    if (!plan) message(sprintf("No changes to %s settings set '%s'", stage, name))
+    if (plan) NULL else invisible(0L)
   }
-  old <- derive(base)
-  if ("fastp" %in% names(values) && !"dedup" %in% names(values)) base$dedup <- NULL
-  if ("maptoref_mapper" %in% names(values) && !"maptoref" %in% names(values)) base$maptoref <- NULL
-  merged <- utils::modifyList(base, values)
-  problems <- c(.opts_registry_checks(stage, values, reg), opts_check(stage, merged, proj, strict = FALSE))
+  if (!is.null(cur) && !length(values) && !(asked_target && stale)) return(none())
+  problems <- c(.opts_registry_checks(stage, values, reg),
+                opts_check(stage, merged, proj, strict = FALSE, changed = names(values)))
   if (length(problems)) cli_fail(paste(problems, collapse = "\n"))
-  cols <- derive(merged)
-  changed <- names(cols)[!vapply(names(cols), function(k) identical(old[[k]], cols[[k]]), NA)]
-  refresh <- stage == "curate" && "target" %in% names(values)
-  if (!is.null(cur) && !length(changed) && !refresh) {
-    if (plan) return(NULL)
-    message(sprintf("No changes to %s settings set '%s'", stage, name))
-    return(invisible(0L))
-  }
+  cols <- tryCatch(opts_derive(stage, given, proj, current = if (stage == "export") base else row),
+                   error = function(e) cli_fail(conditionMessage(e)))
+  stored <- if (stage == "export") base else as.list(row)
+  changed <- names(cols)[!vapply(names(cols), function(k) .opts_same_stored(stored[[k]], cols[[k]]), NA)]
+  if (!is.null(cur) && !length(changed) && !(asked_target && stale)) return(none())
   users <- cli_opts_unlocked(con, stage, name)
   off <- names(values)[!vapply(reg$when[match(names(values), reg$key)], cli_opts_applies, NA, values = merged)]
-  p <- list(stage = stage, name = name, new = is.null(cur), from = from, values = values, old = old,
-            cols = cols, changed = changed, refresh = refresh, off = off, when = reg$when[match(off, reg$key)],
-            users = users)
+  p <- list(stage = stage, name = name, new = is.null(cur), from = from, values = given, old = stored,
+            cols = cols, changed = changed, refresh = stale, off = off, when = reg$when[match(off, reg$key)],
+            users = users, types = types)
   if (plan) return(p)
   n_fin <- sum(users$finished)
   if (n_fin > 0L && !cli_confirm(sprintf("%d finished unit(s) will rerun", n_fin), yes)) {
@@ -296,6 +309,13 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   invisible(nrow(users))
 }
 
+.opts_same_stored <- function(a, b) {
+  if (.opts_blank(a) || .opts_blank(b)) return(.opts_blank(a) && .opts_blank(b))
+  num <- function(x) is.numeric(x) || is.logical(x)
+  if (num(a) && num(b)) return(isTRUE(as.numeric(a) == as.numeric(b)))
+  identical(as.character(a), as.character(b))
+}
+
 # Why a new set cannot be made under this name, or NULL
 cli_opts_new_set_problem <- function(stage, name, ptype) {
   if (stage == "assemble" && ptype != "reads") {
@@ -309,6 +329,11 @@ cli_opts_new_set_problem <- function(stage, name, ptype) {
 cli_opts_unlocked <- function(con, stage, name) {
   users <- opts_set_users(con, stage, name)
   locked <- users[users$locked, , drop = FALSE]
+  if (nrow(locked) && stage == "assemble" && opts_project_type(list(con = con)) != "reads") {
+    lab <- cli_unit_label(locked)
+    cli_fail(sprintf("Settings set '%s' is used by accepted samples: %s. Nothing changed. Unlock them first with 'mitopilot requeue %s'",
+                     name, paste(lab, collapse = ", "), paste(lab, collapse = " ")))
+  }
   if (nrow(locked)) {
     cli_fail(sprintf(paste0(
       "Settings set '%1$s' is used by accepted samples: %2$s. Nothing changed. Make a copy and assign it instead: ",
@@ -319,9 +344,17 @@ cli_opts_unlocked <- function(con, stage, name) {
 }
 
 cli_opts_change_lines <- function(p) {
-  fmt <- function(x) vapply(x, function(v) if (nzchar(v <- cli_opts_fmt(v))) v else "(empty)", "")
-  c(sprintf("  %s: %s -> %s", p$changed, fmt(p$old[p$changed]), fmt(p$cols[p$changed])),
+  fmt <- function(x, k) {
+    v <- cli_opts_fmt(x, if (k %in% names(p$types)) p$types[[k]] else "text")
+    if (nzchar(v)) v else if (k == "genetic_code") "auto" else "(empty)"
+  }
+  shared <- intersect(p$changed, OPTS_EXPORT_SHARED)
+  c(vapply(p$changed, function(k) sprintf("  %s: %s -> %s", k, fmt(p$old[[k]], k), fmt(p$cols[[k]], k)), "", USE.NAMES = FALSE),
     if (p$refresh) paste0("Curation thresholds refreshed from rule set '", p$cols$target, "'"),
+    if (p$stage == "export" && length(shared)) {
+      paste0("Note: ", paste(shared, collapse = ", "), if (length(shared) == 1L) " applies" else " apply",
+             " to every export header template, not only '", p$name, "' (saved on 'default')")
+    },
     sprintf("Note: %s is saved but has no effect now (it applies when %s)", p$off, p$when))
 }
 

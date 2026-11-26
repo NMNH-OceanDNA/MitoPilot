@@ -73,7 +73,11 @@ cli_cmd_init <- function(args) {
     base <- stats::setNames(as.list(ifelse(st$stage == "assemble" & ptype != "reads", "user", "default")), st$stage)
     probs <- cli_opts_file_problems(sf, ptype, base, app = TRUE)
     what <- if (is.null(o[["settings"]])) "The settings columns of the mapping file have" else "The settings file has"
-    if (length(probs)) cli_fail(paste(c(paste(what, "problems; no project was made:"), probs), collapse = "\n  "))
+    if (length(probs)) {
+      fix <- if (is.null(o[["settings"]])) "the mapping file" else "the settings file"
+      cli_fail(paste(c(paste0(what, " problems; no project was made. Fix them in ", fix, " and run init again:"), probs),
+                     collapse = "\n  "))
+    }
   }
 
   a <- list()
@@ -108,7 +112,7 @@ cli_cmd_init <- function(args) {
     path <- normalizePath(a$path %||% ".")
     proj <- open_project(path)
     on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
-    tryCatch(cli_opts_file_apply(proj, sf, yes = TRUE, fresh = TRUE), mitopilot_cli_error = function(e) {
+    tryCatch(cli_opts_file_apply(proj, sf, yes = TRUE, fresh = TRUE), error = function(e) {
       cli_fail(paste0(
         "The project was made at ", path, ", but its settings were not applied; it has the default settings.\n",
         conditionMessage(e), "\n",
