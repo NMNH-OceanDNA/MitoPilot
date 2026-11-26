@@ -747,18 +747,13 @@ assemble_server_userAsmb <- function(id) {
     })
     observeEvent(input$update_pre_opts, ignoreInit = T, {
       if (input$edit_pre_opts) {
-        dplyr::tbl(session$userData$con, "pre_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              pre_opts = req(input$pre_opts),
-              cpus = req(input$pre_opts_cpus),
-              memory = req(input$pre_opts_memory),
-              fastp = .fastp_set_dedup(req(input$fastp), isTRUE(input$dedup))
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "pre_opts"
-          )
+        name <- req(input$pre_opts)
+        .ua_save_opts(session, "pre", name, list(
+          cpus = req(input$pre_opts_cpus),
+          memory = req(input$pre_opts_memory),
+          fastp = req(input$fastp),
+          dedup = isTRUE(input$dedup)
+        ))
         rv$pre_opts <- dplyr::tbl(session$userData$con, "pre_opts") |>
           dplyr::collect()
       }
@@ -768,22 +763,7 @@ assemble_server_userAsmb <- function(id) {
         pre_opts = input$pre_opts,
         assemble_switch = 1
       )
-      dplyr::tbl(session$userData$con, "preprocess") |>
-        dplyr::rows_update(
-          update[, c("ID", "pre_opts")],
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(
-          update[, c("ID", "assemble_switch")],
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
+      assign_opts_set(session$userData$con, "pre", input$pre_opts, update$ID)
       rv$data <- rv$data |>
         dplyr::rows_update(
           update,
@@ -815,41 +795,18 @@ assemble_server_userAsmb <- function(id) {
       label = "mitogenome search options",
       modal = find_mito_opts_modal,
       save = function() {
-        # A search with no reference database can never confirm anything, so
-        # refuse to save that combination rather than fail mid-run.
-        db_path <- trimws(input$find_mitofinder_db %||% "")
-        if (isTRUE(input$find_mitogenome) && (!nzchar(db_path) || !file.exists(db_path))) {
-          mp_alert(
-            title = "MitoFinder database not found",
-            text = paste0(
-              "The mitogenome search confirms candidates with MitoFinder, which needs ",
-              "a GenBank reference database. Build one for your clade with ",
-              "custom_assembly_db(db_type = \"mitofinder\") and enter the path to its ",
-              ".gb file."
-            ),
-            type = "error"
-          )
-          req(F)
-        }
-        dplyr::tbl(session$userData$con, "find_mito_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              find_mito_opts       = req(input$find_mito_opts),
-              attempt              = as.integer(isTRUE(input$find_mitogenome)),
-              mitofinder_db        = db_path,
-              min_contig_length    = as.integer(input$find_min_contig_length %||% 500L),
-              min_identity         = as.numeric(input$find_min_identity %||% 70),
-              min_aligned_length   = as.integer(input$find_min_aligned_length %||% 300L),
-              min_aligned_fraction = as.numeric(input$find_min_aligned_fraction %||% 0.5),
-              max_candidates       = as.integer(input$find_max_candidates %||% 20L),
-              min_genes            = as.integer(input$find_min_genes %||% 3L),
-              cpus                 = as.integer(input$find_opts_cpus %||% 4L),
-              memory               = as.integer(input$find_opts_memory %||% 8L)
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "find_mito_opts"
-          )
+        .ua_save_opts(session, "find-mito", input$find_mito_opts, list(
+          attempt              = isTRUE(input$find_mitogenome),
+          mitofinder_db        = input$find_mitofinder_db %||% "",
+          min_contig_length    = input$find_min_contig_length,
+          min_identity         = input$find_min_identity,
+          min_aligned_length   = input$find_min_aligned_length,
+          min_aligned_fraction = input$find_min_aligned_fraction,
+          max_candidates       = input$find_max_candidates,
+          min_genes            = input$find_min_genes,
+          cpus                 = input$find_opts_cpus,
+          memory               = input$find_opts_memory
+        ), title = "MitoFinder database not found")
         rv$find_mito_opts <- dplyr::tbl(session$userData$con, "find_mito_opts") |>
           dplyr::collect()
       },
@@ -984,26 +941,15 @@ assemble_server_userAsmb <- function(id) {
         cur <- rv$circularize_opts[
           rv$circularize_opts$circularize_opts == input$circularize_opts,
         ]
-        dplyr::tbl(session$userData$con, "circularize_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              circularize_opts   = req(input$circularize_opts),
-              attempt            = as.integer(isTRUE(input$attempt_circularization)),
-              min_overlap        = as.integer(input$circ_min_overlap %||% 220L),
-              min_identity       = as.numeric(input$circ_min_identity %||% 99),
-              min_junction_reads = as.integer(
-                input$circ_min_junction_reads %||% cur$min_junction_reads %||% 5L
-              ),
-              min_overhang       = as.integer(
-                input$circ_min_overhang %||% cur$min_overhang %||% 30L
-              ),
-              cpus               = as.integer(input$circ_opts_cpus %||% 4L),
-              memory             = as.integer(input$circ_opts_memory %||% 8L)
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "circularize_opts"
-          )
+        .ua_save_opts(session, "circularize", input$circularize_opts, list(
+          attempt            = isTRUE(input$attempt_circularization),
+          min_overlap        = input$circ_min_overlap,
+          min_identity       = input$circ_min_identity,
+          min_junction_reads = input$circ_min_junction_reads,
+          min_overhang       = input$circ_min_overhang,
+          cpus               = input$circ_opts_cpus,
+          memory             = input$circ_opts_memory
+        ), current = cur)
         rv$circularize_opts <- dplyr::tbl(session$userData$con, "circularize_opts") |>
           dplyr::collect()
       },
@@ -1121,54 +1067,15 @@ assemble_server_userAsmb <- function(id) {
       label = "BLAST options",
       modal = blast_opts_modal,
       save = function() {
-        # Numeric NCBI taxon IDs only; validated here, with no network lookup, so
-        # the save path keeps working offline.
-        taxids <- paste(
-          trimws(strsplit(trimws(input$taxids %||% ""), ",")[[1]]),
-          collapse = ","
-        )
-        if (nzchar(taxids) && !grepl("^[0-9]+(,[0-9]+)*$", taxids)) {
-          mp_alert(
-            title = "Invalid taxon restriction",
-            text = paste0(
-              "Enter comma-separated numeric NCBI taxon IDs (e.g. 7711 or ",
-              "7711,6656), or leave the field blank. Look up IDs at ",
-              "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi"
-            ),
-            type = "error"
-          )
-          req(F)
-        }
-        dplyr::tbl(session$userData$con, "blast_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              blast_opts      = req(input$blast_opts),
-              run_blast       = as.integer(isTRUE(input$run_blast)),
-              # An emptied field is stored as the historical default rather than
-              # "": that is a no-op for the local search (so emptying the field is
-              # the documented way out of a blocked legacy query) and it keeps a
-              # remote search mitochondrion-restricted instead of hitting all of
-              # core_nt, where a nuclear or NUMT record could win rank 1.
-              # Forced to the default whenever Remote BLAST is off. The field is
-              # hidden in that state, so a value left over from a previous remote
-              # setup would otherwise be saved unseen and then fail every sample
-              # at the local search, with the field needed to fix it invisible.
-              entrez_query    = if (isTRUE(input$remote_blast) &&
-                                    nzchar(trimws(input$entrez_query %||% ""))) {
-                input$entrez_query
-              } else {
-                "mitochondrion[Location]"
-              },
-              taxids          = taxids,
-              remote_blast    = as.integer(isTRUE(input$remote_blast)),
-              remote_fallback = as.integer(input$remote_fallback %||% TRUE),
-              max_target_seqs = as.integer(input$max_target_seqs %||% 5L),
-              extra_opts      = input$extra_opts %||% ""
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "blast_opts"
-          )
+        .ua_save_opts(session, "blast", input$blast_opts, list(
+          run_blast       = isTRUE(input$run_blast),
+          entrez_query    = input$entrez_query,
+          taxids          = input$taxids,
+          remote_blast    = isTRUE(input$remote_blast),
+          remote_fallback = input$remote_fallback,
+          max_target_seqs = input$max_target_seqs,
+          extra_opts      = input$extra_opts
+        ), title = "Invalid taxon restriction")
         rv$blast_opts <- dplyr::tbl(session$userData$con, "blast_opts") |>
           dplyr::collect()
       },

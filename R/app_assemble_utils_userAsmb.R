@@ -138,6 +138,18 @@ fetch_assemble_data_userAsmb <- function(session = getDefaultReactiveDomain()) {
     dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon)
 }
 
+# Check and save one settings set from a window's values; a failed check shows
+# an alert and aborts the observer.
+.ua_save_opts <- function(session, stage, name, values, title = NULL, current = NULL) {
+  proj <- list(con = session$userData$con)
+  err <- opts_check(stage, values, proj, strict = FALSE)
+  if (length(err)) {
+    mp_alert(title = title, text = err[1], type = "error")
+    req(F)
+  }
+  save_opts_set(proj$con, stage, req(name), opts_derive(stage, values, proj, current))
+}
+
 #' Wire up the shared behaviour of an Assemble options modal
 #'
 #' Every options column in the Assemble table (mitogenome search, circularization,
@@ -231,14 +243,8 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
       assemble_switch = 1L
     )
     update[[name]] <- input[[name]]
-    dplyr::tbl(session$userData$con, "assemble") |>
-      dplyr::rows_update(
-        update,
-        unmatched = "ignore",
-        in_place = TRUE,
-        copy = TRUE,
-        by = "ID"
-      )
+    stage <- with(opts_stages("userAsmb"), stage[table == name])
+    assign_opts_set(session$userData$con, stage, input[[name]], update$ID)
     rv$data <- rv$data |>
       dplyr::rows_update(update, by = "ID")
     rv$updating <- rv$updating_indirect <- NULL
