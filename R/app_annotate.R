@@ -1195,51 +1195,31 @@ annotate_server <- function(id) {
     ## Save Changes ----
     observeEvent(input$update_annotate_opts, {
       ## Add to params table if new or editing ----
+      con <- session$userData$con
       if (input$edit_annotate_opts) {
-        user_annot <- isTRUE(session$userData$user_annot)
-        if (user_annot && isTRUE(input$run_tools) &&
-            !any(vapply(ANNOTATE_TOOL_COLS,
-                        function(x) isTRUE(input[[x]]), logical(1)))) {
-          mp_alert("No annotation tool selected",
-                   "Turn on at least one tool, or switch off Run annotation tools.",
-                   type = "warning")
+        reg <- opts_registry(opts_project_type(list(con = con)))
+        flags <- reg$key[reg$stage == "annotate" & reg$type == "flag"]
+        vals <- c(
+          list(
+            cpus = input$annotate_opts_cpus, memory = input$annotate_opts_memory,
+            mitos_opts = input$mitos_opts, ref_dir = input$mitos_ref_dir, ref_db = input$mitos_ref_db,
+            trnaScan_opts = input$trnaScan_opts, arwen_opts = input$arwen_opts,
+            aragorn_opts = input$aragorn_opts, mitofinder_db = input$mitofinder_db %||% "",
+            mitofinder_opts = input$mitofinder_opts %||% "", start_gene = input$start_gene %||% ""
+          ),
+          sapply(flags, function(x) isTRUE(input[[x]]), simplify = FALSE)
+        )
+        bad <- opts_check("annotate", vals, list(con = con), strict = FALSE)
+        if (length(bad)) {
+          mp_alert("No annotation tool selected", bad[1], type = "warning")
           return()
         }
-        dplyr::tbl(session$userData$con, "annotate_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              annotate_opts = req(input$annotate_opts),
-              cpus = req(input$annotate_opts_cpus),
-              memory = req(input$annotate_opts_memory),
-              use_mitos = as.integer(isTRUE(input$use_mitos)),
-              mitos_opts = req(input$mitos_opts),
-              use_mitos_best = as.integer(isTRUE(input$use_mitos_best)),
-              rescue_no_trna = as.integer(isTRUE(input$rescue_no_trna)),
-              ref_dir = req(input$mitos_ref_dir),
-              ref_db = req(input$mitos_ref_db),
-              use_trnaScan = as.integer(isTRUE(input$use_trnaScan)),
-              trnaScan_opts = req(input$trnaScan_opts),
-              arwen_opts = req(input$arwen_opts),
-              use_arwen = as.integer(isTRUE(input$use_arwen)),
-              aragorn_opts = req(input$aragorn_opts),
-              use_aragorn = as.integer(isTRUE(input$use_aragorn)),
-              use_mitofinder = as.integer(isTRUE(input$use_mitofinder)),
-              mitofinder_db = if (nzchar(input$mitofinder_db %||% "")) input$mitofinder_db else NA_character_,
-              mitofinder_new_genes = as.integer(isTRUE(input$mitofinder_new_genes)),
-              mitofinder_allow_introns = as.integer(isTRUE(input$mitofinder_allow_introns)),
-              mitofinder_opts = input$mitofinder_opts %||% "",
-              start_gene = if (length(input$start_gene) && nzchar(input$start_gene)) input$start_gene else NA_character_,
-              coverage_trim = as.integer(isTRUE(input$coverage_trim)),
-              feature_trim = as.integer(isTRUE(input$feature_trim)),
-              ref_based_rc = as.integer(isTRUE(input$ref_based_rc)),
-              retain_low_conf_trna = as.integer(isTRUE(input$retain_low_conf_trna)),
-              run_tools = if (user_annot) as.integer(isTRUE(input$run_tools)) else 1L
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "annotate_opts"
-          )
-        rv$annotate_opts <- dplyr::tbl(session$userData$con, "annotate_opts") |>
+        req(input$annotate_opts, vals$cpus, vals$memory, vals$mitos_opts, vals$ref_dir, vals$ref_db,
+            vals$trnaScan_opts, vals$arwen_opts, vals$aragorn_opts)
+        cur <- rv$annotate_opts[rv$annotate_opts$annotate_opts == input$annotate_opts, ]
+        save_opts_set(con, "annotate", input$annotate_opts,
+                      opts_derive("annotate", vals, list(con = con), current = if (nrow(cur) == 1) cur))
+        rv$annotate_opts <- dplyr::tbl(con, "annotate_opts") |>
           dplyr::collect()
       }
       ## Update Annotate Table ----
@@ -1248,16 +1228,9 @@ annotate_server <- function(id) {
         rv$updating[, c("ID", "path", "scaffold")],
         rv$updating_indirect[, c("ID", "path", "scaffold")]
       )
+      assign_opts_set(con, "annotate", input$annotate_opts, update)
       update$annotate_opts <- input$annotate_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
       rv$data <- filtered_data() |>
         dplyr::rows_update(
           update,
@@ -1434,64 +1407,30 @@ annotate_server <- function(id) {
     ## Save Changes ----
     observeEvent(input$update_curate_opts, {
       ## Add to params table if new or editing ----
+      con <- session$userData$con
       if (input$edit_curate_opts) {
-        # Target must be a known ruleset (dispatches to params_<target>); block
-        # save on a cleared/invalid selection rather than erroring.
-        if (!isTRUE(input$target %in% names(RULESET_MAP))) {
+        vals <- list(
+          cpus = input$curate_opts_cpus, memory = input$curate_opts_memory,
+          max_blast_hits = input$max_blast_hits,
+          custom_db = if (isTRUE(input$curate_custom_db)) input$curate_custom_db_path %||% "" else "",
+          target = input$target %||% "", genetic_code = input$genetic_code %||% "",
+          linear_complete = isTRUE(input$linear_complete)
+        )
+        bad <- opts_check("curate", vals, list(con = con), strict = FALSE)
+        if (length(bad)) {
+          no_target <- length(opts_check("curate", vals["target"], list(con = con), strict = FALSE)) > 0
           mp_alert(
-            title = "No curation ruleset chosen",
-            text = "Select a curation ruleset before saving these options.",
+            title = if (no_target) "No curation ruleset chosen" else "Custom curation database not found",
+            text = bad[1],
             type = "error"
           )
           return()
         }
-        # Bundled database: keep this set's folder if it is already bundled,
-        # else use the folder the project's MITOS2 databases come from.
+        req(input$curate_opts, vals$cpus, vals$memory, vals$max_blast_hits)
         cur <- rv$curate_opts[rv$curate_opts$curate_opts == input$curate_opts, ]
-        ref <- curate_db_fields(
-          input$curate_custom_db, input$curate_custom_db_path,
-          bundled_dir = if (nrow(cur) == 1 && !curate_db_is_custom(cur$ref_db)) {
-            cur$ref_dir
-          } else {
-            rv$annotate_opts$ref_dir[1]
-          }
-        )
-        if (!is.null(ref$error)) {
-          mp_alert(title = "Custom curation database not found", text = ref$error, type = "error")
-          return()
-        }
-        params <- do.call(paste0("params_", input$target), list()) |>
-          jsonlite::toJSON(auto_unbox = TRUE)
-        dplyr::tbl(session$userData$con, "curate_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              curate_opts = req(input$curate_opts),
-              cpus = req(input$curate_opts_cpus),
-              memory = req(input$curate_opts_memory),
-              max_blast_hits = req(input$max_blast_hits),
-              ref_dir = ref$ref_dir,
-              ref_db = ref$ref_db,
-              target = req(input$target),
-              linear_complete = as.integer(isTRUE(input$linear_complete)),
-              # "auto" (or empty) = auto-from-ruleset (NA); a number is an override.
-              genetic_code = if (is.null(input$genetic_code) ||
-                                 input$genetic_code %in% c("", "auto")) {
-                NA_integer_
-              } else {
-                as.integer(input$genetic_code)
-              }
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "curate_opts"
-          )
-        DBI::dbExecute(
-          session$userData$con,
-          stringr::str_glue(
-            "UPDATE curate_opts SET params = '{params}' WHERE curate_opts = '{input$curate_opts}'"
-          )
-        )
-        rv$curate_opts <- dplyr::tbl(session$userData$con, "curate_opts") |>
+        save_opts_set(con, "curate", input$curate_opts,
+                      opts_derive("curate", vals, list(con = con), current = if (nrow(cur) == 1) cur))
+        rv$curate_opts <- dplyr::tbl(con, "curate_opts") |>
           dplyr::collect()
       }
       ## Update Annotate Table ----
@@ -1499,25 +1438,14 @@ annotate_server <- function(id) {
         rv$updating[, c("ID", "path", "scaffold")],
         rv$updating_indirect[, c("ID", "path", "scaffold")]
       )
+      assign_opts_set(con, "curate", input$curate_opts, update)
       update$curate_opts <- input$curate_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
       rv$data <- filtered_data() |>
         dplyr::rows_update(
           update,
           by = c("ID", "path", "scaffold")
         )
-      # Genetic code follows the curation ruleset: recompute the per-sample
-      # samples.genetic_code cache for the samples whose curate_opts (target or
-      # override) may have changed.
-      .sync_sample_genetic_codes(session$userData$con, ids = update$ID)
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_annotate_table")
@@ -1610,40 +1538,29 @@ annotate_server <- function(id) {
     })
     ## Save Changes ----
     observeEvent(input$update_orf_opts, {
+      con <- session$userData$con
       if (input$edit_orf_opts) {
-        dplyr::tbl(session$userData$con, "orf_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              orf_opts = req(input$orf_opts),
-              use_orffinder = as.integer(isTRUE(input$use_orffinder)),
-              cpus = req(input$orf_opts_cpus),
-              memory = req(input$orf_opts_memory),
-              orffinder_opts = input$orffinder_opts %||% "",
-              orf_min_len = req(input$orf_min_len),
-              orf_max_overlap = req(input$orf_max_overlap),
-              orf_nested = as.integer(isTRUE(input$orf_nested))
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "orf_opts"
-          )
-        rv$orf_opts <- dplyr::tbl(session$userData$con, "orf_opts") |>
+        vals <- list(
+          use_orffinder = isTRUE(input$use_orffinder),
+          cpus = req(input$orf_opts_cpus), memory = req(input$orf_opts_memory),
+          orffinder_opts = input$orffinder_opts %||% "",
+          orf_min_len = req(input$orf_min_len), orf_max_overlap = req(input$orf_max_overlap),
+          orf_nested = isTRUE(input$orf_nested)
+        )
+        req(input$orf_opts)
+        cur <- rv$orf_opts[rv$orf_opts$orf_opts == input$orf_opts, ]
+        save_opts_set(con, "orf", input$orf_opts,
+                      opts_derive("orf", vals, list(con = con), current = if (nrow(cur) == 1) cur))
+        rv$orf_opts <- dplyr::tbl(con, "orf_opts") |>
           dplyr::collect()
       }
       update <- dplyr::bind_rows(
         rv$updating[, c("ID", "path", "scaffold")],
         rv$updating_indirect[, c("ID", "path", "scaffold")]
       )
+      assign_opts_set(con, "orf", input$orf_opts, update)
       update$orf_opts <- input$orf_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
       rv$data <- filtered_data() |>
         dplyr::rows_update(update, by = c("ID", "path", "scaffold"))
       rv$updating <- rv$updating_indirect <- NULL
