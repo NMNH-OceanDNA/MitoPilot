@@ -90,6 +90,12 @@ test_that("app checks verbatim", {
   expect_match(opts_check("curate", list(custom_db = "/no/such/db"), proj, strict = FALSE),
                "not a curation database folder")
   expect_length(opts_check("pre", list(cpus = 0), proj, strict = FALSE), 0)
+  expect_identical(opts_check("curate", list(custom_db = NA_character_), proj, strict = FALSE),
+                   "'' is not a curation database folder (no featureProt folder found).")
+  expect_length(opts_check("curate", list(custom_db = ""), proj, strict = FALSE), 0)
+  na <- opts_derive("curate", list(custom_db = NA_character_), proj)
+  expect_identical(na$ref_db, "Metazoa_RefSeq235")
+  expect_false("custom_db" %in% names(na))
 })
 
 test_that("find-mito and user-annotation checks", {

@@ -347,7 +347,10 @@ opts_project_type <- function(proj) {
       if (!is.null(values$target) && !isTRUE(values$target %in% names(RULESET_MAP))) {
         "Select a curation ruleset before saving these options."
       },
-      if (!.opts_blank(values$custom_db)) curate_db_fields(TRUE, values$custom_db, "")$error
+      # NA: custom database chosen, no path given
+      if (isTRUE(is.na(values$custom_db)) || !.opts_blank(values$custom_db)) {
+        curate_db_fields(TRUE, values$custom_db %|NA|% "", "")$error
+      }
     ),
     `find-mito` = {
       db <- trimws(txt("mitofinder_db"))
