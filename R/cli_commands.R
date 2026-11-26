@@ -151,11 +151,7 @@ cli_check_stage <- function(stage) {
 cli_resolve_units <- function(con, names, stage = NULL) {
   cli_check_stage(stage)
   asm <- DBI::dbGetQuery(con, "SELECT ID, assemble_lock FROM assemble")
-  an <- DBI::dbGetQuery(con, paste(
-    "SELECT an.ID, an.path, an.scaffold FROM annotate an",
-    "LEFT JOIN assemblies s ON s.ID = an.ID AND s.path = an.path AND s.scaffold = an.scaffold",
-    "WHERE COALESCE(s.ignore, 0) = 0 ORDER BY an.ID, an.path, an.scaffold"
-  ))
+  an <- cli_live_units(con)
   out <- lapply(unique(names), function(nm) {
     parts <- strsplit(nm, ":", fixed = TRUE)[[1]]
     id <- parts[1]
@@ -177,6 +173,16 @@ cli_resolve_units <- function(con, names, stage = NULL) {
     data.frame(u, stage = "annotate", named = FALSE)
   })
   do.call(rbind, out)
+}
+
+#' Annotate units whose assembly is not ignored
+#' @noRd
+cli_live_units <- function(con) {
+  DBI::dbGetQuery(con, paste(
+    "SELECT an.ID, an.path, an.scaffold FROM annotate an",
+    "LEFT JOIN assemblies s ON s.ID = an.ID AND s.path = an.path AND s.scaffold = an.scaffold",
+    "WHERE COALESCE(s.ignore, 0) = 0 ORDER BY an.ID, an.path, an.scaffold"
+  ))
 }
 
 cli_unit_label <- function(u) {

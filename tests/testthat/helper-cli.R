@@ -34,6 +34,13 @@ local_test_db_userasmb <- function(annot = FALSE, env = parent.frame()) {
   con
 }
 
+local_userasmb_project <- function(annot = FALSE, env = parent.frame()) {
+  con <- local_test_db_userasmb(annot, env)
+  path <- dirname(con@dbname)
+  writeLines(readLines(app_sys("config.local")), file.path(path, ".config"))
+  list(con = con, path = path, dir_out = file.path(path, "out"))
+}
+
 local_project_fixture <- function(ids = "A", on_disk = character(),
                                   annotate_units = NULL, executor = "local",
                                   assembled = FALSE, depth = 80, topology = "circular",

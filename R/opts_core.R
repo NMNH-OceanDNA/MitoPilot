@@ -100,9 +100,9 @@ opts_set_users <- function(con, stage, name) {
 save_opts_set <- function(con, stage, name, cols) {
   st <- .opts_stage_row(con, stage)
   if (stage == "export") {
-    set_export_opts(con, cols$fasta_header, cols$fasta_header_gene, name = name)
-    set_export_opts(con, start_aa = cols$start_aa, stop_aa = cols$stop_aa, ident_pct = cols$ident_pct,
-                    aa_alignments = cols$aa_alignments, gene_export = cols$gene_export)
+    .opts_upsert(con, "export_opts", name, cols[c("fasta_header", "fasta_header_gene")])
+    .opts_upsert(con, "export_opts", "default",
+                 cols[c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")])
     row <- DBI::dbGetQuery(con, "SELECT * FROM export_opts WHERE export_opts = ?", params = list(name))
     if (nrow(row) == 0) stop("Could not save export settings.", call. = FALSE)
     return(row)
@@ -144,8 +144,7 @@ assign_opts_set <- function(con, stage, name, units, dir_out = NULL) {
   }
   upd <- units
   upd[[st$table]] <- name
-  dplyr::tbl(con, st$sample_table) |>
-    dplyr::rows_update(upd, unmatched = "ignore", in_place = TRUE, copy = TRUE, by = key)
+  update_rows(con, st$sample_table, upd, key)
   set_unit_state(con, st$switch_stage, units, 1)
   if (stage == "curate") .sync_sample_genetic_codes(con, ids = units$ID)
   if (!is.null(prior) && length(dir_out) == 1L && !is.na(dir_out) && nzchar(dir_out)) {

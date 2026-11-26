@@ -16,9 +16,22 @@ set_unit_state <- function(con, stage = c("assemble", "annotate"), units, state)
   by <- if (stage == "assemble") "ID" else UNIT_KEY
   upd <- units[by]
   upd[[paste0(stage, "_switch")]] <- rep(as.numeric(state), nrow(upd))
-  dplyr::tbl(con, stage) |>
-    dplyr::rows_update(upd, unmatched = "ignore", in_place = TRUE, copy = TRUE, by = by)
+  update_rows(con, stage, upd, by)
   upd
+}
+
+#' UPDATE matching rows of `table` from data frame `upd`, keyed by `by`
+#'
+#' Plain SQL, so it also runs inside a caller's transaction (dbplyr's
+#' `rows_update(copy = TRUE)` opens one of its own).
+#' @noRd
+update_rows <- function(con, table, upd, by) {
+  if (nrow(upd) == 0) return(invisible(0L))
+  q <- function(x) as.character(DBI::dbQuoteIdentifier(con, x))
+  set <- setdiff(names(upd), by)
+  sql <- sprintf("UPDATE %s SET %s WHERE %s", q(table), paste0(q(set), " = ?", collapse = ", "),
+                 paste0(q(by), " = ?", collapse = " AND "))
+  invisible(DBI::dbExecute(con, sql, params = unname(as.list(upd[c(set, by)]))))
 }
 
 #' Lock or unlock assemble samples

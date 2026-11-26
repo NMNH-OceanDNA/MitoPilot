@@ -82,13 +82,6 @@ gcode_choices <- function(target = "fish_mito") {
     ID = merged$ID,
     genetic_code = as.integer(merged$genetic_code)
   )
-  dplyr::tbl(con, "samples") |>
-    dplyr::rows_update(
-      update,
-      unmatched = "ignore",
-      in_place = TRUE,
-      copy = TRUE,
-      by = "ID"
-    )
+  update_rows(con, "samples", update, "ID")
   invisible(update)
 }
