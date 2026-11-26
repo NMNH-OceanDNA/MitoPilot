@@ -998,7 +998,7 @@ annotate_server <- function(id) {
           inputId = "mitos_ref_db",
           selected = cur$ref_db,
           # choices = unique(rv$annotate_opts$ref_db),
-          choices = c("Metazoa_RefSeq89", "Chordata"),
+          choices = MITOS2_REF_DBS,
           options = list(
             create = TRUE,
             maxItems = 1

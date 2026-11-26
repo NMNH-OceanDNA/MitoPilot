@@ -440,7 +440,7 @@ annotate_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
                 ns("mitos_ref_db"),
                 label = "MITOS2 reference database:",
                 # choices = unique(rv$annotate_opts$ref_db),
-                choices = c("Metazoa_RefSeq89", "Chordata"),
+                choices = MITOS2_REF_DBS,
                 selected = current$ref_db %||% character(0),
                 width = "100%",
                 options = list(

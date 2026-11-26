@@ -17,6 +17,9 @@ MITO_RRNA_GENES <- c("rrnL", "rrnS")
 #' @noRd
 ANNOTATE_TOOL_COLS <- c("use_mitos", "use_trnaScan", "use_arwen", "use_aragorn", "use_mitofinder")
 
+# MITOS2 reference databases offered by the annotation settings window
+MITOS2_REF_DBS <- c("Metazoa_RefSeq89", "Chordata")
+
 # Feature-type colours; mirrors --mp-type-* in custom.css
 MITO_TYPE_COLORS <- c(ctrl = "#FAA34A", PCG = "#60BD68", rRNA = "#5DA5DA", tRNA = "#F17CB0", ORF = "#4D4D4D")
 
