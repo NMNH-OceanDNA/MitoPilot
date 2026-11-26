@@ -26,11 +26,10 @@ list_opts_sets <- function(con, stage, project_type) {
     sets <- list_export_templates(con)
     return(data.frame(set = sets, active = sets == export_last_template(con), stringsAsFactors = FALSE))
   }
-  t <- .opts_q(con, st$table)
-  s <- .opts_q(con, st$sample_table)
+  key <- .opts_q(con, st$table)
   DBI::dbGetQuery(con, sprintf(
     "SELECT t.%1$s AS \"set\", COUNT(s.ID) AS n_samples FROM %2$s t LEFT JOIN %3$s s ON s.%1$s = t.%1$s GROUP BY t.%1$s ORDER BY t.%1$s",
-    t, .opts_q(con, st$table), s
+    key, key, .opts_q(con, st$sample_table)
   ))
 }
 
@@ -55,6 +54,7 @@ get_opts_set <- function(con, stage, name) {
     k <- reg$key[i]
     if (!is.na(reg$column[i])) out[k] <- list(row[[reg$column[i]]])
   }
+  if (stage %in% c("annotate", "curate")) out$ref_dir <- row$ref_dir
   if (stage == "pre") out$dedup <- grepl("(^|\\s)--dedup(\\s|$)", row$fastp)
   if (stage == "curate") {
     out$genetic_code <- if (is.na(row$genetic_code)) "auto" else as.character(row$genetic_code)
@@ -103,7 +103,9 @@ save_opts_set <- function(con, stage, name, cols) {
     set_export_opts(con, cols$fasta_header, cols$fasta_header_gene, name = name)
     set_export_opts(con, start_aa = cols$start_aa, stop_aa = cols$stop_aa, ident_pct = cols$ident_pct,
                     aa_alignments = cols$aa_alignments, gene_export = cols$gene_export)
-    return(DBI::dbGetQuery(con, "SELECT * FROM export_opts WHERE export_opts = ?", params = list(name)))
+    row <- DBI::dbGetQuery(con, "SELECT * FROM export_opts WHERE export_opts = ?", params = list(name))
+    if (nrow(row) == 0) stop("Could not save export settings.", call. = FALSE)
+    return(row)
   }
   cols <- cols[names(cols) != st$table]
   .opts_upsert(con, st$table, name, cols)
@@ -128,14 +130,17 @@ assign_opts_set <- function(con, stage, name, units, dir_out = NULL) {
     export_set_last_template(con, name)
     return(list(assigned = data.frame(ID = character()), no_output = character()))
   }
-  if (is.character(units)) units <- data.frame(ID = units, stringsAsFactors = FALSE)
+  if (is.character(units)) {
+    if (st$by_unit) stop("Annotate-side stages need units with ID, path, and scaffold.", call. = FALSE)
+    units <- data.frame(ID = units, stringsAsFactors = FALSE)
+  }
   key <- if (st$by_unit) UNIT_KEY else "ID"
   units <- unique(as.data.frame(units)[key])
   none <- list(assigned = units, no_output = character())
   if (nrow(units) == 0) return(none)
   prior <- if (stage == "assemble") {
-    DBI::dbGetQuery(con, sprintf("SELECT ID, assemble_opts FROM assemble WHERE ID IN (%s)",
-                                 paste(rep("?", nrow(units)), collapse = ",")), params = as.list(units$ID))
+    p <- DBI::dbGetQuery(con, "SELECT ID, assemble_opts FROM assemble")
+    p[p$ID %in% units$ID, , drop = FALSE]
   }
   upd <- units
   upd[[st$table]] <- name
@@ -144,7 +149,7 @@ assign_opts_set <- function(con, stage, name, units, dir_out = NULL) {
   set_unit_state(con, st$switch_stage, units, 1)
   if (stage == "curate") .sync_sample_genetic_codes(con, ids = units$ID)
   if (!is.null(prior) && length(dir_out) == 1L && !is.na(dir_out) && nzchar(dir_out)) {
-    miss <- prior$assemble_opts != name & !dir.exists(assemble_out_dir(dir_out, prior$ID, name))
+    miss <- !is.na(prior$assemble_opts) & prior$assemble_opts != name & !dir.exists(assemble_out_dir(dir_out, prior$ID, name))
     none$no_output <- prior$ID[miss]
   }
   none

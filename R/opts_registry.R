@@ -293,7 +293,7 @@ opts_project_type <- function(proj) {
 
 .opts_registry_checks <- function(stage, values, reg) {
   out <- character()
-  for (k in names(values)) {
+  for (k in setdiff(names(values), if (stage %in% c("annotate", "curate")) "ref_dir")) {
     row <- reg[reg$key == k, ]
     if (nrow(row) == 0) {
       out <- c(out, sprintf("%s: unknown setting '%s'. Valid settings: %s",
@@ -423,11 +423,17 @@ opts_derive <- function(stage, values, proj, current = NULL) {
   if (stage == "blast" && !(.opts_truthy(v$remote_blast) && !.opts_blank(v$entrez_query))) {
     out$entrez_query <- .OPTS_ENTREZ_DEFAULT
   }
+  if (stage == "blast") {
+    out$taxids <- paste(trimws(strsplit(trimws(v$taxids), ",")[[1]]), collapse = ",")
+  }
+  if (stage == "find-mito" && !is.null(values$mitofinder_db) && !is.na(values$mitofinder_db[1])) {
+    out$mitofinder_db <- trimws(as.character(values$mitofinder_db))
+  }
   if (stage == "annotate") {
     if (.opts_blank(v$mitofinder_db)) out$mitofinder_db <- NA_character_
     if (.opts_blank(v$start_gene)) out$start_gene <- NA_character_
     if (ptype != "userAnnot") out$run_tools <- 1L
-    out$ref_dir <- current[["ref_dir"]] %||% DBI::dbGetQuery(
+    out$ref_dir <- values$ref_dir %||% current[["ref_dir"]] %||% DBI::dbGetQuery(
       proj$con, "SELECT ref_dir FROM annotate_opts WHERE annotate_opts = 'default'")$ref_dir[1]
   }
   if (stage == "curate") {
@@ -438,7 +444,9 @@ opts_derive <- function(stage, values, proj, current = NULL) {
     }
     cur_custom <- !is.null(current) && curate_db_is_custom(current[["ref_db"]])
     custom <- values$custom_db %||% (if (cur_custom) file.path(current[["ref_dir"]], current[["ref_db"]]) else "")
-    bundled <- if (!is.null(current) && !cur_custom) {
+    bundled <- if (!is.null(values$ref_dir)) {
+      values$ref_dir
+    } else if (!is.null(current) && !cur_custom) {
       current[["ref_dir"]]
     } else {
       DBI::dbGetQuery(proj$con, "SELECT ref_dir FROM annotate_opts LIMIT 1")$ref_dir[1]

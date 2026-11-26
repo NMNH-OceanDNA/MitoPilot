@@ -104,3 +104,46 @@ test_that("valid_opts_set_name", {
   expect_false(valid_opts_set_name("o'b"))
   expect_true(valid_opts_set_name("fast_v2.1"))
 })
+
+test_that("blast taxids are normalised and find-mito blank db stored as empty", {
+  con <- local_test_db()
+  d <- opts_derive("blast", list(taxids = "7711, 6656 "), proj_of(con))
+  expect_identical(d$taxids, "7711,6656")
+  con2 <- local_test_db_userasmb()
+  p2 <- proj_of(con2)
+  expect_identical(opts_derive("find-mito", list(mitofinder_db = "  "), p2)$mitofinder_db, "")
+  expect_true(is.na(opts_derive("find-mito", list(), p2)$mitofinder_db))
+})
+
+test_that("round trip keeps non-default ref_dir and ref_db", {
+  con <- local_test_db()
+  p <- proj_of(con)
+  save_opts_set(con, "annotate", "a2", opts_derive("annotate", list(ref_db = "Metazoa_RefSeq89"), p))
+  DBI::dbExecute(con, "UPDATE annotate_opts SET ref_dir = '/elsewhere' WHERE annotate_opts = 'a2'")
+  got <- get_opts_set(con, "annotate", "a2")
+  expect_equal(opts_derive("annotate", got, p)$ref_dir, "/elsewhere")
+  expect_equal(opts_derive("annotate", got, p)$ref_db, "Metazoa_RefSeq89")
+
+  save_opts_set(con, "curate", "c2", opts_derive("curate", list(), p))
+  DBI::dbExecute(con, "UPDATE curate_opts SET ref_dir = '/bundled2' WHERE curate_opts = 'c2'")
+  got <- get_opts_set(con, "curate", "c2")
+  expect_equal(opts_derive("curate", got, p)$ref_dir, "/bundled2")
+
+  db <- file.path(withr::local_tempdir(), "mydb")
+  dir.create(file.path(db, "featureProt"), recursive = TRUE)
+  save_opts_set(con, "curate", "c3", opts_derive("curate", list(custom_db = db), p))
+  got <- get_opts_set(con, "curate", "c3")
+  expect_equal(got$custom_db, db)
+  r <- opts_derive("curate", got, p)
+  expect_equal(r$ref_dir, dirname(db))
+  expect_equal(r$ref_db, "mydb")
+})
+
+test_that("assign no_output ignores NA sets and works for many IDs", {
+  f <- local_project_fixture(c("A", "B"))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_opts = NULL WHERE ID = 'A'")
+  save_opts_set(f$con, "assemble", "a2", opts_derive("assemble", list(), proj_of(f$con)))
+  r <- assign_opts_set(f$con, "assemble", "a2", c("A", "B"), dir_out = f$dir_out)
+  expect_identical(r$no_output, "B")
+  expect_error(assign_opts_set(f$con, "orf", "default", "A"), "path")
+})
