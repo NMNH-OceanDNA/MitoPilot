@@ -115,3 +115,21 @@ db_dump <- function(con) {
 }
 
 opts <- function(f, ...) invisible(suppressMessages(cli_cmd_opts(c(..., "--project", f$path))))
+
+# A project whose settings tables predate most of today's columns, brought up to date by backwards_compatibility()
+local_old_project <- function(env = parent.frame()) {
+  f <- local_project_fixture("A", annotate_units = data.frame(ID = "A", path = 1, scaffold = 1), env = env)
+  keep <- list(
+    assemble_opts = c("assemble_opts", "params", "cpus", "memory", "getOrganelle", "seeds_db", "labels_db",
+                      "assembler", "mitofinder_db", "mitofinder"),
+    annotate_opts = c("annotate_opts", "params", "cpus", "memory", "mitos_opts", "ref_db", "ref_dir", "use_mitos",
+                      "use_trnaScan", "trnaScan_opts", "use_arwen", "arwen_opts", "start_gene"),
+    curate_opts = c("curate_opts", "params", "cpus", "memory", "max_blast_hits", "ref_db", "ref_dir", "target")
+  )
+  for (t in names(keep)) {
+    for (c in setdiff(DBI::dbListFields(f$con, t), keep[[t]])) DBI::dbExecute(f$con, sprintf("ALTER TABLE %s DROP COLUMN %s", t, c))
+  }
+  for (t in c("blast_opts", "orf_opts")) DBI::dbExecute(f$con, paste("DROP TABLE", t))
+  suppressMessages(backwards_compatibility(f$path, executor = "local", update_config = FALSE))
+  f
+}

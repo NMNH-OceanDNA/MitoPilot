@@ -147,3 +147,53 @@ test_that("assign no_output ignores NA sets and works for many IDs", {
   expect_identical(r$no_output, "B")
   expect_error(assign_opts_set(f$con, "orf", "default", "A"), "path")
 })
+
+# The calls each settings window's save observer makes, on what get_opts_set() returns
+app_resave <- function(proj, stage, name) {
+  con <- proj$con
+  st <- .opts_stage_row(con, stage)
+  reg <- opts_registry(opts_project_type(proj))
+  keys <- c(reg$key[reg$stage == stage], if (stage == "annotate") "ref_dir")
+  vals <- get_opts_set(con, stage, name)[keys]
+  row <- DBI::dbGetQuery(con, sprintf("SELECT * FROM %s WHERE %s = ?", st$table, st$table), params = list(name))
+  current <- if (stage %in% c("annotate", "curate", "orf", "circularize")) row
+  expect_length(opts_check(stage, vals, list(con = con), strict = FALSE), 0)
+  save_opts_set(con, stage, name, opts_derive(stage, vals, list(con = con), current))
+  row
+}
+
+test_that("sets written from the command line survive an unchanged save in the app", {
+  td <- withr::local_tempdir()
+  cdb <- file.path(td, "cdb")
+  dir.create(file.path(cdb, "featureProt"), recursive = TRUE)
+  gb <- file.path(td, "ref.gb")
+  file.create(gb)
+  common <- list(
+    pre = c("--cpus", "7", "--memory", "30", "--fastp=--trim_poly_g --dedup"),
+    blast = c("--remote-blast", "--entrez-query", "Fish[Organism]", "--taxids", "7711, 6656", "--max-target-seqs", "9",
+              "--no-remote-fallback", "--extra-opts=-evalue 1e-5"),
+    annotate = c("--ref-db", "Metazoa_RefSeq89", "--start-gene=", "--use-mitofinder", "--mitofinder-db", gb,
+                 "--use-arwen", "--cpus", "3", "--mitos-opts=--intron 0"),
+    curate = c("--target", "bird_mito", "--genetic-code", "2", "--max-blast-hits", "20", "--linear-complete",
+               "--custom-db", cdb),
+    orf = c("--use-orffinder", "--orf-min-len", "120", "--orf-max-overlap", "0.2", "--orf-nested")
+  )
+  extra <- list(
+    reads = list(assemble = c("--assembler", "MapToRef", "--maptoref-mapper", "bwa-mem", "--maptoref-iter", "9",
+                              "--max-paths", "3", "--join-scaffolds", "--cpus", "3")),
+    userAsmb = list(circularize = c("--attempt", "--min-overlap", "100", "--min-identity", "98.5"),
+                    `find-mito` = c("--attempt", "--mitofinder-db", gb, "--min-identity", "75", "--cpus", "2")),
+    userAnnot = list(annotate = c("--run-tools", "--use-trnascan", "--no-use-mitos", "--start-gene", "cox1"))
+  )
+  for (pt in names(extra)) {
+    f <- if (pt == "reads") local_project_fixture("A") else local_userasmb_project(annot = pt == "userAnnot")
+    if (pt != "reads") dir.create(f$dir_out, showWarnings = FALSE)
+    sets <- utils::modifyList(common, extra[[pt]])
+    for (s in names(sets)) {
+      expect_equal(opts(f, "set", s, "cli", sets[[s]]), 0L, label = paste(pt, s))
+      before <- app_resave(f, s, "cli")
+      after <- DBI::dbGetQuery(f$con, sprintf("SELECT * FROM %1$s WHERE %1$s = 'cli'", .opts_stage_row(f$con, s)$table))
+      expect_equal(after, before, label = paste(pt, s))
+    }
+  }
+})
