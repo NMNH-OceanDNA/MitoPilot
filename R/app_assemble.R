@@ -722,19 +722,15 @@ assemble_server <- function(id) {
       }
     })
     observeEvent(input$update_pre_opts, ignoreInit = T, {
+      con <- session$userData$con
       if (input$edit_pre_opts) {
-        dplyr::tbl(session$userData$con, "pre_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              pre_opts = req(input$pre_opts),
-              cpus = req(input$pre_opts_cpus),
-              memory = req(input$pre_opts_memory),
-              fastp = .fastp_set_dedup(req(input$fastp), isTRUE(input$dedup))
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "pre_opts"
-          )
+        vals <- list(
+          cpus = req(input$pre_opts_cpus),
+          memory = req(input$pre_opts_memory),
+          fastp = req(input$fastp),
+          dedup = isTRUE(input$dedup)
+        )
+        save_opts_set(con, "pre", req(input$pre_opts), opts_derive("pre", vals, list(con = con)))
         rv$pre_opts <- dplyr::tbl(session$userData$con, "pre_opts") |>
           dplyr::collect()
       }
@@ -744,22 +740,7 @@ assemble_server <- function(id) {
         pre_opts = input$pre_opts,
         assemble_switch = 1
       )
-      dplyr::tbl(session$userData$con, "preprocess") |>
-        dplyr::rows_update(
-          update[, c("ID", "pre_opts")],
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(
-          update[, c("ID", "assemble_switch")],
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
+      assign_opts_set(con, "pre", input$pre_opts, update$ID)
       rv$data <- rv$data |>
         dplyr::rows_update(
           update,
@@ -1029,55 +1010,41 @@ assemble_server <- function(id) {
     })
     ## Save Changes ----
     observeEvent(input$update_assemble_opts, ignoreInit = T, {
+      con <- session$userData$con
       ## Add to params table if new or editing ----
       if (input$edit_assemble_opts) {
-        if (identical(input$assembler, "MapToRef") &&
-            grepl(.mtr_bad_chars_re, paste(input$maptoref %||% "",
-                                           input$maptoref_consensus %||% ""))) {
+        vals <- list(
+          cpus = input$assemble_opts_cpus,
+          memory = input$assemble_opts_memory,
+          getOrganelle = input$getOrganelle,
+          seeds_db = input$seeds_db,
+          labels_db = input$labels_db,
+          assembler = input$assembler,
+          mitofinder_db = input$mf_db,
+          mitofinder = input$mitofinder,
+          max_paths = input$max_paths,
+          max_scaffolds = input$max_scaffolds,
+          min_assembly_length = input$min_assembly_length,
+          join_scaffolds = isTRUE(input$join_scaffolds),
+          maptoref_mapper = input$maptoref_mapper,
+          maptoref = input$maptoref,
+          maptoref_consensus = input$maptoref_consensus,
+          maptoref_iter = input$maptoref_iter
+        )
+        problems <- opts_check("assemble", vals, list(con = con), strict = FALSE)
+        if (length(problems)) {
           mp_alert(
             title = "Invalid characters in MapToRef options",
-            text = paste("The mapper and samtools consensus values",
-                         "are passed through a shell call, so they cannot",
-                         "contain a quote, dollar sign, backtick, or backslash."),
+            text = paste(problems, collapse = " "),
             type = "error"
           )
           return()
         }
-        dplyr::tbl(session$userData$con, "assemble_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              assemble_opts = req(input$assemble_opts),
-              cpus = req(input$assemble_opts_cpus),
-              memory = req(input$assemble_opts_memory),
-              getOrganelle = req(input$getOrganelle),
-              seeds_db = req(input$seeds_db),
-              labels_db = req(input$labels_db),
-              assembler = req(input$assembler),
-              mitofinder_db = req(input$mf_db),
-              mitofinder = req(input$mitofinder),
-              max_paths = as.integer(req(input$max_paths)),
-              max_scaffolds = as.integer(req(input$max_scaffolds)),
-              min_assembly_length = as.integer(req(input$min_assembly_length)),
-              join_scaffolds = as.integer(isTRUE(input$join_scaffolds)),
-              maptoref_ref = NA_character_,
-              maptoref_mapper = input$maptoref_mapper %||% "bowtie2",
-              maptoref = if (nzchar(trimws(input$maptoref %||% ""))) {
-                input$maptoref
-              } else {
-                .mtr_mapper_defaults[[input$maptoref_mapper %||% "bowtie2"]]
-              },
-              maptoref_consensus = if (nzchar(trimws(input$maptoref_consensus %||% ""))) {
-                input$maptoref_consensus
-              } else {
-                .mtr_default_consensus
-              },
-              maptoref_iter = as.integer(input$maptoref_iter %||% 5L) %|NA|% 5L,
-              maptoref_topology = NA_character_
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "assemble_opts"
-          )
+        req(input$assemble_opts, vals$cpus, vals$memory, vals$getOrganelle, vals$seeds_db,
+            vals$labels_db, vals$assembler, vals$mitofinder_db, vals$mitofinder,
+            vals$max_paths, vals$max_scaffolds, vals$min_assembly_length)
+        save_opts_set(con, "assemble", input$assemble_opts,
+                      opts_derive("assemble", vals, list(con = con)))
         rv$assemble_opts <- dplyr::tbl(session$userData$con, "assemble_opts") |>
           dplyr::collect()
       }
@@ -1090,28 +1057,13 @@ assemble_server <- function(id) {
         assemble_opts = input$assemble_opts,
         assemble_switch = 1
       )
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
+      res <- assign_opts_set(con, "assemble", input$assemble_opts, update$ID,
+                             dir_out = session$userData$dir_out)
       # Re-read rather than patch: the set's assembler and the MapToRef ref
       # cell both depend on the new assignment.
       rv$data <- fetch_data()
       ## Flag samples with no output under the new parameter set ----
-      dir_out <- session$userData$dir_out
-      unpublished <- prior |> dplyr::slice(0)
-      if (nrow(prior) > 0L && "assemble_opts" %in% names(prior) &&
-          length(dir_out) == 1L && !is.na(dir_out) && nzchar(dir_out)) {
-        unpublished <- prior |>
-          dplyr::filter(
-            assemble_opts != input$assemble_opts,
-            !dir.exists(assemble_out_dir(dir_out, ID, input$assemble_opts))
-          )
-      }
+      unpublished <- prior |> dplyr::filter(ID %in% res$no_output)
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_assemble_table")
@@ -1278,55 +1230,28 @@ assemble_server <- function(id) {
       )
     })
     observeEvent(input$update_blast_opts, ignoreInit = T, {
+      con <- session$userData$con
       if (input$edit_blast_opts) {
-        # Numeric NCBI taxon IDs only; validated here, with no network lookup, so
-        # the save path keeps working offline.
-        taxids <- paste(
-          trimws(strsplit(trimws(input$taxids %||% ""), ",")[[1]]),
-          collapse = ","
+        vals <- list(
+          run_blast = isTRUE(input$run_blast),
+          entrez_query = input$entrez_query,
+          taxids = input$taxids,
+          remote_blast = isTRUE(input$remote_blast),
+          remote_fallback = input$remote_fallback %||% TRUE,
+          extra_opts = input$extra_opts,
+          max_target_seqs = input$max_target_seqs
         )
-        if (nzchar(taxids) && !grepl("^[0-9]+(,[0-9]+)*$", taxids)) {
+        problems <- opts_check("blast", vals, list(con = con), strict = FALSE)
+        if (length(problems)) {
           mp_alert(
             title = "Invalid taxon restriction",
-            text = paste0(
-              "Enter comma-separated numeric NCBI taxon IDs (e.g. 7711 or ",
-              "7711,6656), or leave the field blank. Look up IDs at ",
-              "https://www.ncbi.nlm.nih.gov/Taxonomy/Browser/wwwtax.cgi"
-            ),
+            text = paste(problems, collapse = " "),
             type = "error"
           )
           req(F)
         }
-        dplyr::tbl(session$userData$con, "blast_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              blast_opts      = req(input$blast_opts),
-              run_blast       = as.integer(isTRUE(input$run_blast)),
-              # An emptied field is stored as the historical default rather than
-              # "": that is a no-op for the local search (so emptying the field is
-              # the documented way out of a blocked legacy query) and it keeps a
-              # remote search mitochondrion-restricted instead of hitting all of
-              # core_nt, where a nuclear or NUMT record could win rank 1.
-              # Forced to the default whenever Remote BLAST is off. The field is
-              # hidden in that state, so a value left over from a previous remote
-              # setup would otherwise be saved unseen and then fail every sample
-              # at the local search, with the field needed to fix it invisible.
-              entrez_query    = if (isTRUE(input$remote_blast) &&
-                                    nzchar(trimws(input$entrez_query %||% ""))) {
-                input$entrez_query
-              } else {
-                "mitochondrion[Location]"
-              },
-              taxids          = taxids,
-              remote_blast    = as.integer(isTRUE(input$remote_blast)),
-              remote_fallback = as.integer(input$remote_fallback %||% TRUE),
-              max_target_seqs = as.integer(input$max_target_seqs %||% 5L),
-              extra_opts      = input$extra_opts %||% ""
-            ),
-            in_place = TRUE,
-            copy = TRUE,
-            by = "blast_opts"
-          )
+        save_opts_set(con, "blast", req(input$blast_opts),
+                      opts_derive("blast", vals, list(con = con)))
         rv$blast_opts <- dplyr::tbl(session$userData$con, "blast_opts") |>
           dplyr::collect()
       }
@@ -1335,14 +1260,7 @@ assemble_server <- function(id) {
         blast_opts = input$blast_opts,
         assemble_switch = 1L
       )
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
+      assign_opts_set(con, "blast", input$blast_opts, update$ID)
       rv$data <- rv$data |>
         dplyr::rows_update(update, by = "ID")
       rv$updating <- rv$updating_indirect <- NULL
