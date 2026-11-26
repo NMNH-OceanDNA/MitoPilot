@@ -145,6 +145,7 @@ cli_opts_show <- function(args) {
   }
   v <- cli_opts_get(proj, stage, name)
   if (isTRUE(p$opts$json)) {
+    r <- opts_registry(opts_project_type(proj)); for (k in intersect(r$key[r$stage == stage & r$type == "flag"], names(v))) v[[k]] <- .opts_truthy(v[[k]])
     cat(jsonlite::toJSON(v, auto_unbox = TRUE, pretty = TRUE, na = "null", null = "null", digits = NA), "\n", sep = "")
   } else {
     cli_opts_print(proj, stage, name, v)

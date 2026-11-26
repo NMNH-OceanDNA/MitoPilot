@@ -155,6 +155,8 @@ test_that("show --json output parses", {
   j <- jsonlite::fromJSON(paste(out, collapse = "\n"))
   expect_equal(j$cpus, 4)
   expect_false(j$dedup)
+  j <- jsonlite::fromJSON(paste(capture.output(opts(f, "show", "blast", "default", "--json")), collapse = "\n"))
+  expect_identical(j$run_blast, TRUE)
 })
 
 test_that("list and show print sets, values, and defaults", {
