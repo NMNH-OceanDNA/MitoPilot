@@ -1412,7 +1412,13 @@ annotate_server <- function(id) {
         vals <- list(
           cpus = input$curate_opts_cpus, memory = input$curate_opts_memory,
           max_blast_hits = input$max_blast_hits,
-          custom_db = if (isTRUE(input$curate_custom_db)) input$curate_custom_db_path %||% "" else "",
+          custom_db = if (!isTRUE(input$curate_custom_db)) {
+            ""
+          } else if (.opts_blank(input$curate_custom_db_path)) {
+            NA_character_
+          } else {
+            input$curate_custom_db_path
+          },
           target = input$target %||% "", genetic_code = input$genetic_code %||% "",
           linear_complete = isTRUE(input$linear_complete)
         )
