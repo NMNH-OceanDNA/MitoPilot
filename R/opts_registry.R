@@ -418,7 +418,7 @@ opts_derive <- function(stage, values, proj, current = NULL) {
   }
   if (stage == "assemble" && ptype == "reads") {
     was <- current[["maptoref_mapper"]]
-    swap <- length(was) == 1 && !is.na(was) && was != v$maptoref_mapper &&
+    swap <- is.null(values$maptoref) && length(was) == 1 && !is.na(was) && was != v$maptoref_mapper &&
       trimws(v$maptoref) %in% .mtr_mapper_defaults
     if (.opts_blank(v$maptoref) || swap) out$maptoref <- .mtr_mapper_defaults[[v$maptoref_mapper]]
     if (.opts_blank(v$maptoref_consensus)) out$maptoref_consensus <- .mtr_default_consensus

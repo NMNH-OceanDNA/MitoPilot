@@ -67,6 +67,14 @@ project_settings <- function(con) {
        accept_linear = identical(as.character(v$accept_linear), "1"))
 }
 
+# Why a quality-check value is not allowed, or NULL
+project_setting_problem <- function(key, value) {
+  switch(key,
+    min_mean_depth = if (!(is.numeric(value) && length(value) == 1L && isTRUE(value >= 0))) "must be a number, 0 or more",
+    accept_linear = if (!(is.logical(value) && length(value) == 1L && !is.na(value))) "must be true or false"
+  )
+}
+
 #' @noRd
 set_project_setting <- function(con, key, value) {
   if (!key %in% names(CLI_SETTING_DEFAULTS)) {

@@ -71,7 +71,7 @@ cli_cmd_init <- function(args) {
   if (!is.null(sf)) {
     st <- opts_stages(ptype)
     base <- stats::setNames(as.list(ifelse(st$stage == "assemble" & ptype != "reads", "user", "default")), st$stage)
-    probs <- cli_opts_file_problems(sf, ptype, base)
+    probs <- cli_opts_file_problems(sf, ptype, base, app = TRUE)
     what <- if (is.null(o[["settings"]])) "The settings columns of the mapping file have" else "The settings file has"
     if (length(probs)) cli_fail(paste(c(paste(what, "problems; no project was made:"), probs), collapse = "\n  "))
   }
@@ -102,11 +102,19 @@ cli_cmd_init <- function(args) {
   if (length(bad)) {
     cli_fail(paste0("'", fn, "' does not accept: ", paste0("--", gsub("_", "-", bad), collapse = ", ")))
   }
+  if (!is.null(ms)) on.exit(unlink(ms$mapping), add = TRUE)
   do.call(fun, a)
   if (!is.null(sf)) {
-    proj <- open_project(a$path %||% ".")
+    path <- normalizePath(a$path %||% ".")
+    proj <- open_project(path)
     on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
-    cli_opts_file_apply(proj, sf, yes = TRUE, fresh = TRUE)
+    tryCatch(cli_opts_file_apply(proj, sf, yes = TRUE, fresh = TRUE), mitopilot_cli_error = function(e) {
+      cli_fail(paste0(
+        "The project was made at ", path, ", but its settings were not applied; it has the default settings.\n",
+        conditionMessage(e), "\n",
+        if (!is.null(o[["settings"]])) paste0("Fix the file, then run: mitopilot opts apply ", o[["settings"]], " --project ", path)
+        else "Assign the sets with 'mitopilot opts assign'."))
+    })
   }
   if (!is.null(a$executor) && cluster_copy_submit_template(a$executor, a$path %||% ".")) {
     message("Copied the saved '", a$executor, "' submit template into the project")
@@ -117,7 +125,8 @@ cli_cmd_init <- function(args) {
 # Settings-set columns of a mapping file: assignment rows, and a copy of the file without them
 cli_init_mapping_sets <- function(fn, ptype) {
   if (!file.exists(fn)) return(NULL)
-  m <- tryCatch(utils::read.csv(fn, check.names = FALSE, colClasses = "character"), error = function(e) NULL)
+  m <- tryCatch(utils::read.csv(fn, check.names = FALSE, colClasses = "character", na.strings = character()),
+                error = function(e) NULL)
   tabs <- setdiff(opts_stages("userAsmb")$table, "export_opts")
   cols <- intersect(names(m), tabs)
   if (!length(cols) || !"ID" %in% names(m)) return(NULL)
@@ -400,7 +409,7 @@ cli_cmd_rules <- function(args) {
   o <- p$opts
   if (length(p$pos)) cli_fail("rules takes no arguments")
   cov <- if (!is.null(o[["min_coverage"]])) cli_num(o[["min_coverage"]], "min-coverage")
-  if (!is.null(cov) && cov < 0) cli_fail("--min-coverage must not be negative")
+  if (!is.null(cov) && !is.null(err <- project_setting_problem("min_mean_depth", cov))) cli_fail(paste("--min-coverage", err))
   proj <- open_project(o[["project"]] %||% ".")
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   if (!is.null(cov)) set_project_setting(proj$con, "min_mean_depth", cov)

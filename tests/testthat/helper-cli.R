@@ -108,3 +108,10 @@ local_export_fixture <- function(group = "g1", ids = "A", ..., env = parent.fram
   assign_export_group(f$con, DBI::dbGetQuery(f$con, "SELECT ID, path, scaffold FROM annotate"), group)
   f
 }
+
+db_dump <- function(con) {
+  tb <- setdiff(DBI::dbListTables(con), "sqlite_sequence")
+  lapply(stats::setNames(nm = tb), function(t) DBI::dbReadTable(con, t))
+}
+
+opts <- function(f, ...) invisible(suppressMessages(cli_cmd_opts(c(..., "--project", f$path))))

@@ -125,12 +125,14 @@ test_that("derive", {
   expect_identical(a$maptoref_consensus, "-d 3 --min-BQ 20")
   expect_true(is.na(a$maptoref_ref))
   cur <- list(maptoref_mapper = "bowtie2", maptoref = "--very-sensitive-local")
-  mtr <- function(mapper, flags, current = cur) {
+  mtr <- function(mapper, flags = NULL, current = cur) {
     opts_derive("assemble", list(maptoref_mapper = mapper, maptoref = flags), proj, current)$maptoref
   }
-  expect_identical(mtr("bwa-aln", "--very-sensitive-local"), "-l 1024 -n 0.01 -o 2")
-  expect_identical(mtr("bwa-aln", "-k 19"), "-k 19")
-  expect_identical(mtr("bowtie2", "-l 1024 -n 0.01 -o 2"), "-l 1024 -n 0.01 -o 2")
+  expect_identical(mtr("bwa-aln"), "-l 1024 -n 0.01 -o 2")
+  expect_identical(mtr("bwa-aln", current = list(maptoref_mapper = "bowtie2", maptoref = "-k 19")), "-k 19")
+  expect_identical(mtr("bwa-aln", "--very-sensitive-local"), "--very-sensitive-local")
+  expect_identical(mtr("bowtie2", current = list(maptoref_mapper = "bowtie2", maptoref = "-l 1024 -n 0.01 -o 2")),
+                   "-l 1024 -n 0.01 -o 2")
   expect_identical(mtr("bwa-aln", "--very-sensitive-local", NULL), "--very-sensitive-local")
   an <- opts_derive("annotate", list(start_gene = "", mitofinder_db = "", use_mitos = TRUE), proj)
   expect_true(is.na(an$start_gene) && is.na(an$mitofinder_db))

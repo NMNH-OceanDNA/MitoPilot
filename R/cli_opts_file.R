@@ -20,8 +20,10 @@ cli_opts_file_build <- function(proj) {
     sets[[s]] <- list()
     for (n in list_opts_sets(con, s, ptype)$set) {
       v <- get_opts_set(con, s, n)
+      cdb <- if (s == "curate" && nzchar(v$custom_db %||% "")) v$custom_db
       v <- v[intersect(r$key, names(v))]
       for (k in intersect(r$key[r$type == "flag"], names(v))) v[[k]] <- .opts_truthy(v[[k]])
+      v$custom_db <- cdb
       sets[[s]][[n]] <- v
     }
   }
@@ -95,10 +97,15 @@ cli_opts_same <- function(a, b, type) {
   )
 }
 
+CLI_OPTS_QC_KEYS <- c(min_coverage = "min_mean_depth", accept_linear = "accept_linear")
+CLI_OPTS_EXPORT_SHARED <- c("start_aa", "stop_aa", "ident_pct", "aa_alignments", "gene_export")
+
 #' Problems in a settings file that need no project, only its type
 #' @param have named list, stage -> set names the project has
+#' @param app TRUE: also run the settings windows' checks on each set merged
+#'   over the registry defaults (for a project not made yet)
 #' @noRd
-cli_opts_file_problems <- function(x, ptype, have) {
+cli_opts_file_problems <- function(x, ptype, have, app = FALSE) {
   out <- character()
   add <- function(...) out <<- c(out, sprintf(...))
   if (!is.null(x$project_type) && !identical(x$project_type, ptype)) {
@@ -109,13 +116,13 @@ cli_opts_file_problems <- function(x, ptype, have) {
     add("quality_checks: must be an object with min_coverage and accept_linear")
     qc <- NULL
   }
-  for (k in setdiff(names(qc), c("min_coverage", "accept_linear"))) {
-    add("quality_checks: unknown entry '%s'. Entries: min_coverage, accept_linear", k)
+  for (k in names(qc)) {
+    if (!k %in% names(CLI_OPTS_QC_KEYS)) {
+      add("quality_checks: unknown entry '%s'. Entries: %s", k, paste(names(CLI_OPTS_QC_KEYS), collapse = ", "))
+    } else if (!is.null(err <- project_setting_problem(CLI_OPTS_QC_KEYS[[k]], qc[[k]]))) {
+      add("quality_checks %s: %s", k, err)
+    }
   }
-  mc <- qc$min_coverage
-  if (!is.null(mc) && !(is.numeric(mc) && length(mc) == 1L && isTRUE(mc >= 0))) add("quality_checks min_coverage: must be a number, 0 or more")
-  al <- qc$accept_linear
-  if (!is.null(al) && !(is.logical(al) && length(al) == 1L && !is.na(al))) add("quality_checks accept_linear: must be true or false")
   st <- opts_stages(ptype)
   reg <- opts_registry(ptype)
   sets <- x$sets
@@ -131,21 +138,26 @@ cli_opts_file_problems <- function(x, ptype, have) {
     }
     r <- reg[reg$stage == s, ]
     for (n in names(sets[[s]])) {
-      if (!valid_opts_set_name(n)) {
-        add("%s settings set name '%s' may use only letters, numbers, dots, hyphens, and underscores", s, n)
+      if (!n %in% have[[s]] && length(np <- cli_opts_new_set_problem(s, n, ptype))) {
+        out <- c(out, paste0(s, ": ", np))
         next
-      }
-      if (s == "assemble" && ptype != "reads" && !n %in% have$assemble) {
-        add("New assembly settings sets cannot be made in a user-assembly project: '%s'; edit the 'user' set", n)
       }
       raw <- sets[[s]][[n]]
       if (!is.list(raw) || (length(raw) && is.null(names(raw)))) {
         add("%s settings set '%s': must be an object of settings", s, n)
         next
       }
-      p <- .opts_registry_checks(s, cli_opts_file_values(raw, r), r)
+      vals <- cli_opts_file_values(raw, r)
+      p <- .opts_registry_checks(s, vals, r)
+      if (app && !length(p)) p <- .opts_app_checks(s, utils::modifyList(stats::setNames(r$default, r$key), vals), NULL, ptype)
       if (length(p)) out <- c(out, paste0("In ", s, " settings set '", n, "': ", p))
       known[[s]] <- union(known[[s]], n)
+    }
+  }
+  for (k in CLI_OPTS_EXPORT_SHARED) {
+    got <- unique(unlist(lapply(sets$export, function(v) if (is.list(v) && !is.null(v[[k]])) as.character(v[[k]]))))
+    if (length(got) > 1L) {
+      add("export %s is shared by every header template, but the file gives it different values: %s", k, paste(got, collapse = ", "))
     }
   }
   et <- x$export_template
@@ -168,7 +180,8 @@ cli_opts_file_problems <- function(x, ptype, have) {
     for (s in intersect(names(a), stages)) {
       nm <- a[[s]]
       if (!(is.character(nm) && length(nm) == 1L && nm %in% known[[s]])) {
-        add("assignments %s: %s settings set '%s' is not in the file or the project", id, s, paste(nm, collapse = ","))
+        add("assignments %s: %s settings set '%s' is not in the file or the project. Sets: %s", id, s,
+            paste(nm, collapse = ","), paste(known[[s]], collapse = ", "))
       } else if (is.null(a$path)) {
         k <- paste(s, id)
         if (!is.null(seen[[k]]) && seen[[k]] != nm) add("assignments %s: two different %s settings sets ('%s' and '%s')", id, s, seen[[k]], nm)
@@ -209,9 +222,10 @@ cli_opts_file_plan <- function(proj, x) {
   for (s in names(x$sets)) {
     r <- reg[reg$stage == s, ]
     for (n in names(x$sets[[s]])) {
-      v <- cli_opts_file_values(x$sets[[s]][[n]], r)
+      all <- cli_opts_file_values(x$sets[[s]][[n]], r)
       base <- get_opts_set(con, s, n) %||% get_opts_set(con, s, "default")
-      v <- v[!vapply(names(v), function(k) cli_opts_same(v[[k]], base[[k]], r$type[r$key == k]), NA)]
+      v <- all[!vapply(names(all), function(k) cli_opts_same(all[[k]], base[[k]], r$type[r$key == k]), NA)]
+      if ("maptoref_mapper" %in% names(v) && "maptoref" %in% names(all)) v["maptoref"] <- all["maptoref"]
       if (n %in% have[[s]] && !length(v)) next
       p <- try_plan(cli_opts_change(proj, s, n, v, plan = TRUE))
       if (!is.null(p)) changes[[length(changes) + 1L]] <- p
@@ -222,6 +236,7 @@ cli_opts_file_plan <- function(proj, x) {
   ids <- DBI::dbGetQuery(con, "SELECT ID FROM assemble")$ID
   aid <- vapply(asg, function(a) a$ID, "")
   skipped <- unique(setdiff(aid, ids))
+  skipped_units <- character()
   moves <- list()
   for (j in which(st$stage != "export")) {
     s <- st$stage[j]
@@ -242,7 +257,11 @@ cli_opts_file_plan <- function(proj, x) {
     wk <- do.call(paste, want[key])
     ck <- do.call(paste, cur[key])
     miss <- !wk %in% ck
-    skipped <- union(skipped, cli_unit_label(want[miss, key, drop = FALSE]))
+    if (st$by_unit[j]) {
+      skipped_units <- union(skipped_units, cli_unit_label(want[miss, key, drop = FALSE]))
+    } else {
+      skipped <- union(skipped, want$ID[miss])
+    }
     want <- want[!miss, , drop = FALSE]
     wk <- wk[!miss]
     dup <- unique(wk[duplicated(wk)])
@@ -269,7 +288,7 @@ cli_opts_file_plan <- function(proj, x) {
   ))
   if (is.null(rq)) rq <- data.frame(stage = character(), unit = character(), finished = logical())
   fin <- tapply(rq$finished, paste(rq$stage, rq$unit), any)
-  list(qc = qc, template = tmpl, changes = changes, moves = moves, skipped = skipped,
+  list(qc = qc, template = tmpl, changes = changes, moves = moves, skipped = skipped, skipped_units = skipped_units,
        n_requeue = length(fin), n_finished = sum(fin))
 }
 
@@ -292,6 +311,9 @@ cli_opts_file_print <- function(pl, con) {
   if (!length(lines)) lines <- "No changes"
   if (pl$n_requeue) lines <- c(lines, sprintf("%d unit(s) will be requeued (%d finished, will rerun)", pl$n_requeue, pl$n_finished))
   if (length(pl$skipped)) lines <- c(lines, paste0("Samples in the file that are not in the project (skipped): ", cli_opts_few(pl$skipped)))
+  if (length(pl$skipped_units)) {
+    lines <- c(lines, paste0("Units in the file that are not in the project (skipped): ", cli_opts_few(pl$skipped_units)))
+  }
   for (l in lines) message(l)
 }
 
@@ -327,7 +349,11 @@ cli_opts_export <- function(args) {
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   txt <- jsonlite::toJSON(cli_opts_file_build(proj), auto_unbox = TRUE, pretty = TRUE, na = "null", null = "null", digits = NA)
   if (length(p$pos)) {
-    writeLines(txt, p$pos[1])
+    ok <- tryCatch({
+      writeLines(txt, p$pos[1])
+      TRUE
+    }, warning = function(e) FALSE, error = function(e) FALSE)
+    if (!ok) cli_fail(paste0("Could not write settings file ", p$pos[1], " (does its folder exist?)"))
     message("Wrote settings file: ", p$pos[1])
   } else {
     cat(txt, "\n", sep = "")

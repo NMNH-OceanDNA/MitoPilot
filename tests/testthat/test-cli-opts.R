@@ -1,10 +1,3 @@
-db_dump <- function(con) {
-  tb <- setdiff(DBI::dbListTables(con), "sqlite_sequence")
-  lapply(stats::setNames(nm = tb), function(t) DBI::dbReadTable(con, t))
-}
-
-opts <- function(f, ...) invisible(suppressMessages(cli_cmd_opts(c(..., "--project", f$path))))
-
 test_that("set creates a copy of default with one change", {
   f <- local_project_fixture(c("A", "B"))
   expect_equal(opts(f, "set", "pre", "lowmem", "--memory", "8"), 0L)

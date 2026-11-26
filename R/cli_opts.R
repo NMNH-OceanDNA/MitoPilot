@@ -243,12 +243,9 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   }
   cli_opts_idle(proj)
   cur <- get_opts_set(con, stage, name)
-  user_asm <- stage == "assemble" && ptype != "reads"
   if (is.null(cur)) {
-    if (user_asm) cli_fail("New assembly settings sets cannot be made in a user-assembly project; edit the 'user' set")
-    if (!valid_opts_set_name(name)) {
-      cli_fail(paste0("Settings set name '", name, "' may use only letters, numbers, dots, hyphens, and underscores"))
-    }
+    bad_new <- cli_opts_new_set_problem(stage, name, ptype)
+    if (length(bad_new)) cli_fail(bad_new)
     from <- from %||% "default"
   } else if (!is.null(from)) {
     cli_fail(sprintf("Settings set '%s' already exists; --from is only for new sets", name))
@@ -264,6 +261,7 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   }
   old <- derive(base)
   if ("fastp" %in% names(values) && !"dedup" %in% names(values)) base$dedup <- NULL
+  if ("maptoref_mapper" %in% names(values) && !"maptoref" %in% names(values)) base$maptoref <- NULL
   merged <- utils::modifyList(base, values)
   problems <- c(.opts_registry_checks(stage, values, reg), opts_check(stage, merged, proj, strict = FALSE))
   if (length(problems)) cli_fail(paste(problems, collapse = "\n"))
@@ -295,6 +293,16 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   for (l in cli_opts_change_lines(p)) message(l)
   if (nrow(users)) message(sprintf("Requeued %d unit(s) that use '%s' (%d finished, will rerun)", nrow(users), name, n_fin))
   invisible(nrow(users))
+}
+
+# Why a new set cannot be made under this name, or NULL
+cli_opts_new_set_problem <- function(stage, name, ptype) {
+  if (stage == "assemble" && ptype != "reads") {
+    return(paste0("New assembly settings sets cannot be made in a user-assembly project ('", name, "'); edit the 'user' set"))
+  }
+  if (!valid_opts_set_name(name)) {
+    paste0("Settings set name '", name, "' may use only letters, numbers, dots, hyphens, and underscores")
+  }
 }
 
 cli_opts_unlocked <- function(con, stage, name) {

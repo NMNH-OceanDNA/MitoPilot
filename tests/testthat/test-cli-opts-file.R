@@ -1,10 +1,3 @@
-db_dump <- function(con) {
-  tb <- setdiff(DBI::dbListTables(con), "sqlite_sequence")
-  lapply(stats::setNames(nm = tb), function(t) DBI::dbReadTable(con, t))
-}
-
-opts <- function(f, ...) invisible(suppressMessages(cli_cmd_opts(c(..., "--project", f$path))))
-
 units_fixture <- function(ids, ...) {
   local_project_fixture(ids, annotate_units = data.frame(ID = ids, path = 1, scaffold = 1), ..., env = parent.frame())
 }
@@ -85,8 +78,76 @@ test_that("bad items fail by name and leave the database unchanged", {
   expect_error(apply_x(y), "orf_min_len", class = "mitopilot_cli_error")
   y <- x
   y$assignments[[1]]$pre <- "nope"
-  expect_error(apply_x(y), "nope", class = "mitopilot_cli_error")
+  expect_error(apply_x(y), "nope.*Sets: default", class = "mitopilot_cli_error")
+  y <- x
+  y$sets$export$t2 <- utils::modifyList(y$sets$export$default, list(start_aa = 12))
+  expect_error(apply_x(y), "start_aa", class = "mitopilot_cli_error")
   expect_equal(db_dump(f$con), before)
+})
+
+test_that("a set that fails a project check leaves the earlier sets unwritten", {
+  f <- units_fixture(c("A", "B"))
+  x <- read_file(export_file(f))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'A'")
+  x$quality_checks$min_coverage <- 3
+  x$sets$pre <- list(p2 = list(cpus = 2), default = list(cpus = 8))
+  before <- db_dump(f$con)
+  expect_error(cli_cmd_opts(c("apply", write_file(x), "--yes", "--project", f$path)), "accepted",
+               class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+})
+
+test_that("interactive apply asks once for the whole file", {
+  withr::local_options(MitoPilot.cli_interactive = TRUE)
+  n <- 0L
+  local_mocked_bindings(cli_readline = function(prompt) {
+    n <<- n + 1L
+    "y"
+  })
+  f <- units_fixture(c("A", "B"), assembled = TRUE)
+  x <- read_file(export_file(f))
+  x$sets$pre$default$cpus <- 8
+  x$sets$assemble$a2 <- list(cpus = 2)
+  x$assignments[[1]]$assemble <- "a2"
+  suppressMessages(st <- cli_cmd_opts(c("apply", write_file(x), "--project", f$path)))
+  expect_equal(st, 0L)
+  expect_equal(n, 1L)
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_opts FROM assemble ORDER BY ID")[[1]], c("a2", "default"))
+})
+
+test_that("custom curation databases and mapper flags survive the round trip", {
+  db <- file.path(withr::local_tempdir(), "mydb")
+  dir.create(file.path(db, "featureProt"), recursive = TRUE)
+  a <- units_fixture("A")
+  opts(a, "set", "curate", "c2", "--custom-db", db)
+  opts(a, "set", "assemble", "m2", "--assembler", "MapToRef", "--maptoref-mapper", "bwa-mem",
+       "--maptoref=--very-sensitive-local")
+  expect_equal(get_opts_set(a$con, "assemble", "m2")$maptoref, "--very-sensitive-local")
+  fa <- read_file(export_file(a))
+  expect_equal(fa$sets$curate$c2$custom_db, db)
+  expect_null(fa$sets$curate$default$custom_db)
+  b <- units_fixture("A")
+  expect_equal(opts(b, "apply", export_file(a), "--yes"), 0L)
+  q <- "SELECT ref_dir, ref_db FROM curate_opts WHERE curate_opts = 'c2'"
+  expect_equal(DBI::dbGetQuery(b$con, q), DBI::dbGetQuery(a$con, q))
+  expect_equal(read_file(export_file(b))$sets, fa$sets)
+  before <- db_dump(b$con)
+  expect_equal(opts(b, "apply", export_file(b), "--yes"), 0L)
+  expect_equal(db_dump(b$con), before)
+})
+
+test_that("units not in the project are listed as units", {
+  f <- units_fixture("A")
+  x <- read_file(export_file(f))
+  x$assignments <- list(list(ID = "A", path = 2L, scaffold = 1L, annotate = "default"))
+  msg <- testthat::capture_messages(cli_cmd_opts(c("apply", write_file(x), "--dry-run", "--project", f$path)))
+  expect_true(any(grepl("Units in the file that are not in the project (skipped): A:2:1", msg, fixed = TRUE)))
+  expect_false(any(grepl("Samples in the file", msg)))
+})
+
+test_that("export into a missing folder fails plainly", {
+  f <- units_fixture("A")
+  expect_error(opts(f, "export", file.path(f$path, "nope", "s.json")), "folder", class = "mitopilot_cli_error")
 })
 
 test_that("--dry-run prints the change list and writes nothing", {
@@ -147,6 +208,24 @@ test_that("init --test reads --settings creates the project with the file's sets
   expect_error(cli_cmd_init(c(proj2, "--test", "reads", "--n", "2", "--no-metadata", "--settings", write_file(bad))),
                "at least 1", class = "mitopilot_cli_error")
   expect_false(dir.exists(proj2))
+  bad <- read_file(fn)
+  bad$sets$curate$cx <- list(custom_db = "/no/such/db")
+  expect_error(cli_cmd_init(c(proj2, "--test", "reads", "--n", "2", "--no-metadata", "--settings", write_file(bad))),
+               "not a curation database", class = "mitopilot_cli_error")
+  expect_false(dir.exists(proj2))
+})
+
+test_that("init says plainly when the project was made but the settings were not applied", {
+  local_mocked_bindings(check_nextflow_version = function(...) invisible(NULL),
+                        cli_opts_file_plan = function(...) cli_fail("late problem"))
+  fn <- settings_for_init()
+  proj <- file.path(withr::local_tempdir(), "p")
+  err <- tryCatch(suppressMessages(cli_cmd_init(c(proj, "--test", "reads", "--n", "1", "--no-metadata", "--settings", fn))),
+                  mitopilot_cli_error = function(e) conditionMessage(e))
+  expect_match(err, "project was made")
+  expect_match(err, "late problem")
+  expect_match(err, paste0("mitopilot opts apply ", fn), fixed = TRUE)
+  expect_true(file.exists(file.path(proj, ".sqlite")))
 })
 
 test_that("mapping column assigns a set", {
@@ -157,8 +236,10 @@ test_that("mapping column assigns a set", {
   m <- utils::read.csv(app_sys("test_data", "mapping_test.csv"))[1:2, c("ID", "Taxon", "R1", "R2")]
   file.copy(app_sys("test_data", c(m$R1, m$R2)), file.path(td, "reads"))
   m$assemble_opts <- c("fast", "")
+  m$Notes <- c("NA", "")
   utils::write.csv(m, file.path(td, "m.csv"), row.names = FALSE)
   proj <- file.path(td, "p")
+  tmp_before <- list.files(tempdir(), pattern = "\\.csv$")
   init <- function(p, map) {
     cli_cmd_init(c(p, "--mapping", map, "--data", file.path(td, "reads"), "--no-metadata", "--settings", fn))
   }
@@ -167,6 +248,8 @@ test_that("mapping column assigns a set", {
   withr::defer(DBI::dbDisconnect(p$con))
   expect_equal(DBI::dbGetQuery(p$con, "SELECT assemble_opts FROM assemble ORDER BY ID")[[1]], c("fast", "default"))
   expect_false("assemble_opts" %in% DBI::dbListFields(p$con, "samples"))
+  expect_equal(utils::read.csv(file.path(proj, "mapping.csv"), na.strings = character())$Notes, c("NA", ""))
+  expect_length(setdiff(list.files(tempdir(), pattern = "\\.csv$"), tmp_before), 0)
   m$assemble_opts[2] <- "ghost"
   utils::write.csv(m, file.path(td, "m2.csv"), row.names = FALSE)
   expect_error(init(file.path(td, "p2"), file.path(td, "m2.csv")), "ghost", class = "mitopilot_cli_error")
