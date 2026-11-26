@@ -26,9 +26,12 @@ cli_opts_edit <- function(args) {
     if (stage == " quit") return(0L)
   }
   st <- cli_opts_stage(proj, stage)
-  pick <- cli_opts_edit_pick(proj, st)
-  if (is.null(pick)) return(0L)
-  cli_opts_edit_loop(proj, st, pick$name, pick$from, p$opts[["project"]])
+  repeat {
+    pick <- cli_opts_edit_pick(proj, st)
+    if (is.null(pick)) return(0L)
+    r <- cli_opts_edit_loop(proj, st, pick$name, pick$from, p$opts[["project"]])
+    if (!identical(r, "back")) return(r)
+  }
 }
 
 cli_opts_edit_pick <- function(proj, st) {
@@ -57,7 +60,8 @@ cli_opts_edit_pick <- function(proj, st) {
       next
     }
     repeat {
-      new <- trimws(cli_readline("Name for the new set (letters, numbers, dots, hyphens, underscores): "))
+      new <- trimws(cli_readline("Name for the new set (letters, numbers, dots, hyphens, underscores; Enter to go back): "))
+      if (!nzchar(new)) break
       if (new %in% l$set) {
         message("There is already a set called '", new, "'. Type another name.")
       } else if (!valid_opts_set_name(new)) {
@@ -66,6 +70,7 @@ cli_opts_edit_pick <- function(proj, st) {
         break
       }
     }
+    if (!nzchar(new)) next
     from <- if (nrow(l) == 1L) l$set else {
       cli_ask(sprintf("Copy which set into '%s'? Type a number:", new), stats::setNames(l$set, l$set))
     }
@@ -81,6 +86,7 @@ cli_opts_edit_list <- function(stage, name, from, reg, vis, v, pending) {
   message(paste(c(
     "",
     sprintf("%s settings set '%s'%s", stage, name, if (is.null(from)) "" else sprintf(" (new, copied from '%s')", from)),
+    "Type a setting's number to see what it does and change it.",
     paste0(format(paste0(seq_along(vis), ")"), justify = "right"), " ", format(reg$key[vis]), "  ", shown(val),
            ifelse(val == def, "  (default)", paste0("  (default: ", shown(def), ")")),
            ifelse(reg$key[vis] %in% names(pending), "  * changed", "")),
@@ -98,6 +104,7 @@ cli_opts_edit_value <- function(stage, reg, j, cur, v) {
   ch <- row$choices[[1]]
   numbered <- !is.null(ch) && !any(grepl("^[0-9]+$", ch))
   shown <- function(x) ifelse(nzchar(x), x, "(blank)")
+  blank <- grepl("blank", row$help, ignore.case = TRUE) || .opts_blank(row$default[[1]])
   tool <- regmatches(row$help, regexpr("(?<=mitopilot opts help )[^`]+", row$help, perl = TRUE))
   tools <- unlist(strsplit(tool, ",?\\s+or\\s+|,\\s*"))
   if (length(tools) > 1L && length(intersect(tools, unlist(v)))) tools <- intersect(tools, unlist(v))
@@ -118,7 +125,7 @@ cli_opts_edit_value <- function(stage, reg, j, cur, v) {
     } else {
       paste0("one of: ", paste(shown(ch), collapse = ", "))
     },
-    text = "text (type - to leave it blank)"
+    text = if (blank) "text (type - to leave it blank)" else "text"
   )
   info <- function() {
     message(paste(c(
@@ -144,14 +151,20 @@ cli_opts_edit_value <- function(stage, reg, j, cur, v) {
     lt <- tolower(t)
     n <- suppressWarnings(as.numeric(t))
     val <- switch(row$type,
-      flag = if (lt %in% c("y", "yes", "true", "1", "on")) TRUE else if (lt %in% c("n", "no", "false", "0", "off")) FALSE else t,
-      int = , num = if (is.na(n)) t else n,
+      flag = if (lt %in% c("y", "yes", "true", "1", "on")) TRUE else if (lt %in% c("n", "no", "false", "0", "off")) FALSE,
+      int = if (!is.na(n) && n == round(n)) n,
+      num = if (!is.na(n)) n,
       choice = {
         m <- match(lt, tolower(ch))
-        if (!is.na(m)) ch[m] else if (t == "-" && "" %in% ch) "" else if (numbered && isTRUE(n %in% seq_along(ch))) ch[n] else t
+        if (!is.na(m)) ch[m] else if (t == "-" && "" %in% ch) "" else if (numbered && isTRUE(n %in% seq_along(ch))) ch[n]
       },
-      if (t == "-") "" else t
+      if (t == "-" && blank) "" else t
     )
+    if (is.null(val)) {
+      message(switch(row$type, flag = "Type yes or no.", int = "Type a whole number.", num = "Type a number.",
+                     "Type one of the numbers or names listed above."))
+      next
+    }
     problems <- .opts_registry_checks(stage, stats::setNames(list(val), row$key), reg)
     if (!length(problems)) return(val)
     message(paste(problems, collapse = "\n"), "\nTry again, or press Enter to keep the current value.")
@@ -171,11 +184,22 @@ cli_opts_edit_loop <- function(proj, st, name, from, project_arg) {
   pending <- list()
   repeat {
     v <- utils::modifyList(base, pending)
+    if (stage == "pre") {
+      # show what saving stores: the fastp text decides dedup unless dedup itself was changed
+      m <- v
+      if (!is.null(pending[["fastp"]]) && is.null(pending[["dedup"]])) m$dedup <- NULL
+      v$fastp <- opts_derive("pre", m, proj)$fastp
+      v$dedup <- identical(v$fastp, opts_derive("pre", list(fastp = v$fastp, dedup = TRUE), proj)$fastp)
+    }
     vis <- which(vapply(reg$when, cli_opts_applies, NA, values = v))
     cli_opts_edit_list(stage, name, from, reg, vis, v, pending)
     a <- tolower(trimws(cli_readline(sprintf(
-      "Type a number (1-%d) to change that setting, s to save, or q to quit: ", length(vis)))))
-    if (a == "q") {
+      "Type a number (1-%d), s to save, b to go back to the list of sets, or q to quit: ", length(vis)))))
+    if (a == "b") {
+      if (!length(pending) || cli_confirm(sprintf("Go back and throw away %d unsaved change(s)?", length(pending)))) {
+        return("back")
+      }
+    } else if (a == "q") {
       if (!length(pending) || cli_confirm(sprintf("Quit and throw away %d unsaved change(s)?", length(pending)))) {
         message("Nothing was saved.")
         return(0L)
@@ -185,7 +209,7 @@ cli_opts_edit_loop <- function(proj, st, name, from, project_arg) {
     } else {
       i <- suppressWarnings(as.integer(a))
       if (is.na(i) || i < 1L || i > length(vis)) {
-        message(sprintf("Type a number from 1 to %d, s, or q.", length(vis)))
+        message(sprintf("Type a number from 1 to %d, s, b, or q.", length(vis)))
         next
       }
       j <- vis[i]
@@ -193,7 +217,7 @@ cli_opts_edit_loop <- function(proj, st, name, from, project_arg) {
       val <- cli_opts_edit_value(stage, reg, j, v[[k]], v)
       if (is.null(val)) next
       pending[[k]] <- if (!cli_opts_same(val, base[[k]], reg$type[j])) val
-      if (stage == "curate" && k == "target" && !is.null(pending$target)) {
+      if (stage == "curate" && k == "target" && !is.null(pending[["target"]])) {
         message("The curation thresholds will be refreshed from rule set '", val, "' when you save.")
       }
     }
@@ -203,8 +227,16 @@ cli_opts_edit_loop <- function(proj, st, name, from, project_arg) {
 # TRUE when saved; FALSE returns to the settings list
 cli_opts_edit_save <- function(proj, st, name, from, pending, reg, project_arg) {
   stage <- st$stage
+  u <- opts_set_users(proj$con, stage, name)
+  if (any(u$locked)) {
+    message(sprintf("Cannot save: samples that use '%s' have been accepted: %s. Nothing was saved.%s",
+                    name, paste(cli_unit_label(u[u$locked, , drop = FALSE]), collapse = ", "),
+                    if (stage == "assemble" && opts_project_type(proj) != "reads") "" else
+                      "\nType b to go back and choose 'New settings set' to save your changes as a copy."))
+    return(FALSE)
+  }
   p <- tryCatch(cli_opts_change(proj, stage, name, pending, from, plan = TRUE), mitopilot_cli_error = function(e) {
-    message("Cannot save yet:\n", conditionMessage(e))
+    message("Cannot save yet:\n", conditionMessage(e), "\nNothing was saved. Fix the setting and type s again, or q to quit.")
     FALSE
   })
   if (isFALSE(p)) return(FALSE)
