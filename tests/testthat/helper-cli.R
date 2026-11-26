@@ -116,7 +116,15 @@ db_dump <- function(con) {
 
 opts <- function(f, ...) invisible(suppressMessages(cli_cmd_opts(c(..., "--project", f$path))))
 
-# A project whose settings tables predate most of today's columns, brought up to date by backwards_compatibility()
+# Curation thresholds as projects made before 1.6.0 store them: no rule set version
+old_curate_params <- function(target = "fish_mito") {
+  p <- do.call(paste0("params_", target), list())
+  p$ruleset_version <- NULL
+  as.character(jsonlite::toJSON(p))
+}
+
+# A project whose settings tables predate most of today's columns, with old stored
+# values, brought up to date by backwards_compatibility()
 local_old_project <- function(env = parent.frame()) {
   f <- local_project_fixture("A", annotate_units = data.frame(ID = "A", path = 1, scaffold = 1), env = env)
   keep <- list(
@@ -130,6 +138,9 @@ local_old_project <- function(env = parent.frame()) {
     for (c in setdiff(DBI::dbListFields(f$con, t), keep[[t]])) DBI::dbExecute(f$con, sprintf("ALTER TABLE %s DROP COLUMN %s", t, c))
   }
   for (t in c("blast_opts", "orf_opts")) DBI::dbExecute(f$con, paste("DROP TABLE", t))
+  DBI::dbExecute(f$con, "UPDATE curate_opts SET params = ?", params = list(old_curate_params()))
+  DBI::dbExecute(f$con, "UPDATE annotate_opts SET ref_db = 'Metazoa_RefSeq235'")
+  DBI::dbExecute(f$con, "UPDATE pre_opts SET cpus = 6.5")
   suppressMessages(backwards_compatibility(f$path, executor = "local", update_config = FALSE))
   f
 }

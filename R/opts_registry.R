@@ -35,20 +35,20 @@ opts_stages <- function(project_type) {
   s
 }
 
-.opts_rows <- function(project_type, con = NULL) {
+.opts_rows <- function(project_type) {
   reads <- project_type == "reads"
   annot <- project_type == "userAnnot"
   rows <- list()
   r <- function(stage, key, type, default, help, min = NA_real_, max = NA_real_,
                 choices = NULL, when = NA_character_, column = key, on = TRUE,
-                blank_ok = .opts_blank(default)) {
+                blank_ok = .opts_blank(default), required = FALSE) {
     if (!on) return(invisible())
     rows[[length(rows) + 1]] <<- list(
       stage = stage, key = key, column = column, type = type, choices = choices,
-      min = min, max = max, when = when, help = help, default = default, blank_ok = blank_ok
+      min = min, max = max, when = when, help = help, default = default, blank_ok = blank_ok,
+      required = required
     )
   }
-  ref_dbs <- if (!is.null(con)) DBI::dbGetQuery(con, "SELECT DISTINCT ref_db FROM annotate_opts")$ref_db
   cpu <- function(stage, d) r(stage, "cpus", "int", d, "Number of CPUs for each task.", min = 1)
   mem <- function(stage, d) r(stage, "memory", "int", d, "Memory in GB for each task.", min = 1)
   asm_is <- function(a) paste0("assembler == '", a, "'")
@@ -166,9 +166,9 @@ opts_stages <- function(project_type) {
 
   cpu("annotate", .opts_nd("annotate_cpus"))
   mem("annotate", .opts_nd("annotate_memory"))
-  r("annotate", "ref_db", "choice", .opts_nd("annotate_ref_db"),
-    "MITOS2 reference database to annotate against; pick the clade closest to your samples.",
-    choices = union(MITOS2_REF_DBS, ref_dbs[!is.na(ref_dbs) & nzchar(ref_dbs)]))
+  r("annotate", "ref_db", "text", .opts_nd("annotate_ref_db"),
+    paste0("MITOS2 reference database to annotate against; pick the clade closest to your samples. ",
+           "The app suggests ", paste(MITOS2_REF_DBS, collapse = " and "), "."), required = TRUE)
   r("annotate", "use_mitos", "flag", TRUE, "Run MITOS2.")
   r("annotate", "mitos_opts", "text", .opts_nd("mitos_opts"),
     paste0("Extra command-line flags passed to MITOS2.", .opts_tool("mitos")), when = "isTRUE(as.logical(use_mitos))")
@@ -252,23 +252,21 @@ opts_stages <- function(project_type) {
 
 #' One row per setting for a project type
 #' @param project_type "reads", "userAsmb", or "userAnnot"
-#' @param con optional project connection; adds the project's stored MITOS2
-#'   database names to the annotate `ref_db` choices
 #' @noRd
-opts_registry <- function(project_type, con = NULL) {
+opts_registry <- function(project_type) {
   project_type <- match.arg(project_type, c("reads", "userAsmb", "userAnnot"))
-  rows <- .opts_rows(project_type, con)
+  rows <- .opts_rows(project_type)
   chr <- function(f) vapply(rows, function(x) as.character(x[[f]]), "")
   reg <- data.frame(
     stage = chr("stage"), key = chr("key"), column = chr("column"), type = chr("type"),
     min = vapply(rows, function(x) as.numeric(x$min), 0),
     max = vapply(rows, function(x) as.numeric(x$max), 0),
     when = chr("when"), help = chr("help"), blank_ok = vapply(rows, function(x) isTRUE(x$blank_ok), NA),
-    stringsAsFactors = FALSE
+    required = vapply(rows, function(x) isTRUE(x$required), NA), stringsAsFactors = FALSE
   )
   reg$choices <- lapply(rows, function(x) x$choices)
   reg$default <- lapply(rows, function(x) x$default)
-  reg[c("stage", "key", "column", "type", "choices", "min", "max", "when", "help", "default", "blank_ok")]
+  reg[c("stage", "key", "column", "type", "choices", "min", "max", "when", "help", "default", "blank_ok", "required")]
 }
 
 #' @param proj list with at least `con`, an open connection to the project database
@@ -309,6 +307,10 @@ opts_project_type <- function(proj) {
       next
     }
     v <- values[[k]]
+    if (row$required && .opts_blank(v)) {
+      out <- c(out, sprintf("%s %s: cannot be blank", stage, k))
+      next
+    }
     err <- .opts_check_type(v, row$type)
     if (!is.null(err)) {
       out <- c(out, sprintf("%s %s: %s, got '%s'", stage, k, err, paste(v, collapse = ",")))
@@ -391,7 +393,7 @@ opts_project_type <- function(proj) {
 #' @return character vector of problems, empty when valid
 #' @noRd
 opts_check <- function(stage, values, proj, strict = TRUE, changed = NULL) {
-  reg <- opts_registry(opts_project_type(proj), proj$con)
+  reg <- opts_registry(opts_project_type(proj))
   reg <- reg[reg$stage == stage, ]
   if (nrow(reg) == 0) {
     return(sprintf("Unknown settings stage '%s' for this project.", stage))
@@ -400,6 +402,9 @@ opts_check <- function(stage, values, proj, strict = TRUE, changed = NULL) {
   if (strict) problems <- c(problems, .opts_registry_checks(stage, values, reg))
   problems
 }
+
+# A custom curation database path as stored: trimmed, no trailing slash
+.opts_custom_path <- function(x) sub("/+$", "", trimws(x))
 
 #' Values of a set after a partial edit, both lists keyed by registry key
 #'
@@ -484,7 +489,7 @@ opts_derive <- function(stage, values, proj, current = NULL) {
     }
     cur_custom <- !is.null(current) && curate_db_is_custom(current[["ref_db"]])
     given <- values[["custom_db"]]
-    if (cur_custom && (is.null(given) || identical(sub("/+$", "", trimws(given)),
+    if (cur_custom && (is.null(given) || identical(.opts_custom_path(given),
                                                    file.path(current[["ref_dir"]], current[["ref_db"]])))) {
       out$ref_dir <- current[["ref_dir"]]
       out$ref_db <- current[["ref_db"]]

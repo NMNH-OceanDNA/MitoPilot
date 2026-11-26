@@ -263,6 +263,8 @@ test_that("a curation set whose custom database moved can still be edited", {
   expect_equal(opts(f, "set", "curate", "default", "--custom-db", new), 0L)
   expect_equal(q("default")$ref_db, "newdb")
   unlink(new, recursive = TRUE)
+  expect_equal(opts(f, "set", "curate", "default", "--custom-db", paste0(new, "/"), "--cpus", "5"), 0L)
+  expect_equal(q("default")[c("cpus", "ref_db")], data.frame(cpus = 5L, ref_db = "newdb"))
   expect_equal(opts(f, "set", "curate", "c2", "--custom-db="), 0L)
   expect_equal(q("c2")$ref_db, CURATE_BUNDLED_DB)
   before <- db_dump(f$con)
@@ -271,16 +273,18 @@ test_that("a curation set whose custom database moved can still be edited", {
   expect_equal(db_dump(f$con), before)
 })
 
-test_that("the MITOS2 database is one of the window's choices or a stored one", {
-  f <- local_project_fixture("A")
-  before <- db_dump(f$con)
-  expect_error(opts(f, "set", "annotate", "a1", "--ref-db", "Metazoa_Refseq89"), "Metazoa_RefSeq89", class = "mitopilot_cli_error")
-  expect_equal(db_dump(f$con), before)
-  opts(f, "set", "annotate", "a1", "--ref-db", "Metazoa_RefSeq89")
-  expect_equal(get_opts_set(f$con, "annotate", "a1")$ref_db, "Metazoa_RefSeq89")
-  DBI::dbExecute(f$con, "UPDATE annotate_opts SET ref_db = 'Metazoa' WHERE annotate_opts = 'a1'")
-  opts(f, "set", "annotate", "default", "--ref-db", "Metazoa")
-  expect_equal(get_opts_set(f$con, "annotate", "default")$ref_db, "Metazoa")
+test_that("the MITOS2 database takes any name the app accepts, not a blank", {
+  a <- local_project_fixture("A")
+  before <- db_dump(a$con)
+  expect_error(opts(a, "set", "annotate", "a1", "--ref-db="), "cannot be blank", class = "mitopilot_cli_error")
+  expect_equal(db_dump(a$con), before)
+  expect_equal(opts(a, "set", "annotate", "a1", "--ref-db", "Metazoa_RefSeq235"), 0L)
+  expect_match(cli_opts_reg(a, "annotate")$help[cli_opts_reg(a, "annotate")$key == "ref_db"], "Metazoa_RefSeq89 and Chordata")
+  fn <- tempfile(fileext = ".json")
+  opts(a, "export", fn)
+  b <- local_project_fixture("A")
+  expect_equal(opts(b, "apply", fn, "--yes"), 0L)
+  expect_equal(get_opts_set(b$con, "annotate", "a1")$ref_db, "Metazoa_RefSeq235")
 })
 
 test_that("yes/no settings: separate value refused plainly, change list says yes and no", {
@@ -306,17 +310,15 @@ test_that("whole numbers are rounded and impossible numbers refused", {
   expect_identical(opts_derive("pre", list(memory = 2.5), p)$memory, 3L)
 })
 
-test_that("an unchanged curation target is no change unless the thresholds are stale", {
+test_that("an unchanged curation target is never a change, even with old thresholds", {
   f <- local_project_fixture("A")
+  DBI::dbExecute(f$con, "UPDATE curate_opts SET params = ?", params = list(old_curate_params()))
   before <- db_dump(f$con)
   msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "default", "--target", "fish_mito", "--project", f$path)))
   expect_match(msg, "No changes", all = FALSE)
   expect_equal(db_dump(f$con), before)
-  opts(f, "set", "curate", "default", "--target", "bird_mito")
-  DBI::dbExecute(f$con, "UPDATE curate_opts SET params = '{}'")
   msg <- testthat::capture_messages(cli_cmd_opts(c("set", "curate", "default", "--target", "bird_mito", "--project", f$path)))
   expect_true(any(grepl("thresholds refreshed from rule set 'bird_mito'", msg)))
-  expect_true(.opts_params_current(DBI::dbGetQuery(f$con, "SELECT params FROM curate_opts")$params, "bird_mito"))
 })
 
 test_that("user-assembly 'user' set locked: no copy suggested", {
@@ -330,7 +332,9 @@ test_that("user-assembly 'user' set locked: no copy suggested", {
 test_that("a shared export setting changed on one template says it applies to all", {
   f <- local_project_fixture("A")
   msg <- testthat::capture_messages(cli_cmd_opts(c("set", "export", "lab", "--start-aa", "7", "--project", f$path)))
-  expect_true(any(grepl("start_aa applies to every export header template", msg)))
+  expect_true(any(grepl("start_aa applies to every export header template, not only this one", msg)))
+  msg <- testthat::capture_messages(cli_cmd_opts(c("set", "export", "default", "--stop-aa", "6", "--project", f$path)))
+  expect_true("Note: stop_aa applies to every export header template, not only this one\n" %in% msg)
   expect_equal(get_opts_set(f$con, "export", "default")$start_aa, 7)
   msg <- testthat::capture_messages(cli_cmd_opts(c("set", "export", "lab", "--fasta-header", "{seqid}", "--project", f$path)))
   expect_false(any(grepl("every export header template", msg)))

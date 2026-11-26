@@ -313,3 +313,27 @@ test_that("init reports the project when applying fails with a plain error", {
   expect_match(err, "project was made")
   expect_match(err, "database is locked")
 })
+
+test_that("yes/no settings in a file take the same words as the command line", {
+  f <- units_fixture("A")
+  x <- read_file(export_file(f))
+  x$sets$blast$default$run_blast <- "no"
+  x$sets$blast$default$remote_fallback <- "Yes"
+  expect_equal(opts(f, "apply", write_file(x), "--yes"), 0L)
+  expect_equal(get_opts_set(f$con, "blast", "default")[c("run_blast", "remote_fallback")], list(run_blast = 0L, remote_fallback = 1L))
+  x$sets$blast$default$run_blast <- "maybe"
+  before <- db_dump(f$con)
+  expect_error(opts(f, "apply", write_file(x), "--yes"), "run_blast: must be yes or no, got 'maybe'", class = "mitopilot_cli_error")
+  expect_equal(db_dump(f$con), before)
+})
+
+test_that("a pre-1.6.0 project's own file changes nothing and requeues nothing", {
+  f <- units_fixture("A", annotated = TRUE)
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_lock = 0")
+  DBI::dbExecute(f$con, "UPDATE curate_opts SET params = ?", params = list(old_curate_params()))
+  fn <- export_file(f)
+  before <- db_dump(f$con)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("apply", fn, "--yes", "--project", f$path)))
+  expect_equal(msg, "No changes\n")
+  expect_equal(db_dump(f$con), before)
+})

@@ -98,13 +98,6 @@ opts_set_users <- function(con, stage, name) {
   DBI::dbExecute(con, sql, params = c(list(name), unname(cols)))
 }
 
-# TRUE when a curation set's stored thresholds are those of rule set `target`
-.opts_params_current <- function(params, target) {
-  if (!isTRUE(target %in% names(RULESET_MAP))) return(TRUE)
-  p <- do.call(paste0("params_", target), list())
-  isTRUE(params %in% c(as.character(jsonlite::toJSON(p)), as.character(jsonlite::toJSON(p, auto_unbox = TRUE))))
-}
-
 #' Save a set; `cols` is the output of `opts_derive()`. Returns the stored row.
 #' @noRd
 save_opts_set <- function(con, stage, name, cols) {

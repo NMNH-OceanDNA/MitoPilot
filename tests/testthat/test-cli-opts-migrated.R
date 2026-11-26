@@ -5,8 +5,12 @@ test_that("opts commands work on an old project brought up to date", {
   for (s in opts_stages("reads")$stage) expect_match(out("show", s), paste0(s, " settings set 'default'"), label = s)
   fn <- tempfile(fileext = ".json")
   expect_equal(opts(f, "export", fn), 0L)
+  expect_identical(DBI::dbGetQuery(f$con, "SELECT params FROM curate_opts")$params, old_curate_params())
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT ref_db FROM annotate_opts")$ref_db, "Metazoa_RefSeq235")
+  DBI::dbExecute(f$con, "UPDATE annotate SET annotate_switch = 2")
   before <- db_dump(f$con)
-  expect_equal(opts(f, "apply", fn, "--yes"), 0L)
+  msg <- testthat::capture_messages(cli_cmd_opts(c("apply", fn, "--yes", "--project", f$path)))
+  expect_equal(msg, "No changes\n")
   expect_equal(db_dump(f$con), before)
   sets <- list(pre = c("--cpus", "3"), assemble = c("--max-paths", "4"), blast = "--no-run-blast",
                annotate = c("--ref-db", "Metazoa_RefSeq89"), curate = c("--genetic-code", "5"),

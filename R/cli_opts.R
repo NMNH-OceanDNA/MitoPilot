@@ -57,7 +57,7 @@ cli_opts_stage <- function(proj, stage) {
 }
 
 cli_opts_reg <- function(proj, stage) {
-  reg <- opts_registry(opts_project_type(proj), proj$con)
+  reg <- opts_registry(opts_project_type(proj))
   reg[reg$stage == stage, , drop = FALSE]
 }
 
@@ -270,15 +270,15 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   }
   types <- stats::setNames(reg$type, reg$key)
   given <- values
-  asked_target <- !is.null(given[["target"]])
+  if (!is.null(given[["custom_db"]]) && !is.na(given[["custom_db"]])) given$custom_db <- .opts_custom_path(given$custom_db)
   values <- given[!vapply(names(given), function(k) cli_opts_same(given[[k]], base[[k]], types[[k]]), NA)]
   merged <- opts_merge(stage, base, given)
-  stale <- stage == "curate" && !.opts_params_current(row$params, merged$target)
+  refresh <- stage == "curate" && !is.null(values[["target"]])
   none <- function() {
     if (!plan) message(sprintf("No changes to %s settings set '%s'", stage, name))
     if (plan) NULL else invisible(0L)
   }
-  if (!is.null(cur) && !length(values) && !(asked_target && stale)) return(none())
+  if (!is.null(cur) && !length(values)) return(none())
   problems <- c(.opts_registry_checks(stage, values, reg),
                 opts_check(stage, merged, proj, strict = FALSE, changed = names(values)))
   if (length(problems)) cli_fail(paste(problems, collapse = "\n"))
@@ -286,11 +286,11 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
                    error = function(e) cli_fail(conditionMessage(e)))
   stored <- if (stage == "export") base else as.list(row)
   changed <- names(cols)[!vapply(names(cols), function(k) .opts_same_stored(stored[[k]], cols[[k]]), NA)]
-  if (!is.null(cur) && !length(changed) && !(asked_target && stale)) return(none())
+  if (!is.null(cur) && !length(changed)) return(none())
   users <- cli_opts_unlocked(con, stage, name)
   off <- names(values)[!vapply(reg$when[match(names(values), reg$key)], cli_opts_applies, NA, values = merged)]
   p <- list(stage = stage, name = name, new = is.null(cur), from = from, values = given, old = stored,
-            cols = cols, changed = changed, refresh = stale, off = off, when = reg$when[match(off, reg$key)],
+            cols = cols, changed = changed, refresh = refresh, off = off, when = reg$when[match(off, reg$key)],
             users = users, types = types)
   if (plan) return(p)
   n_fin <- sum(users$finished)
@@ -353,7 +353,7 @@ cli_opts_change_lines <- function(p) {
     if (p$refresh) paste0("Curation thresholds refreshed from rule set '", p$cols$target, "'"),
     if (p$stage == "export" && length(shared)) {
       paste0("Note: ", paste(shared, collapse = ", "), if (length(shared) == 1L) " applies" else " apply",
-             " to every export header template, not only '", p$name, "' (saved on 'default')")
+             " to every export header template, not only this one")
     },
     sprintf("Note: %s is saved but has no effect now (it applies when %s)", p$off, p$when))
 }

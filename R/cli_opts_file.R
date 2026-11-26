@@ -82,6 +82,10 @@ cli_opts_file_values <- function(raw, r) {
       if (!length(t)) out[k] <- list(NA) else if (t %in% c("text", "choice")) out[k] <- list("")
       next
     }
+    if (identical(t, "flag") && is.character(z) && length(z) == 1L) {
+      w <- tolower(z)
+      if (w %in% c("yes", "true", "1")) z <- TRUE else if (w %in% c("no", "false", "0")) z <- FALSE
+    }
     out[k] <- list(z)
   }
   out

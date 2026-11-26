@@ -150,20 +150,17 @@ test_that("derive", {
   expect_error(opts_derive("curate", list(custom_db = "/no/such"), proj), "not a curation database")
 })
 
-test_that("blank_ok, MITOS2 choices, find-mito and export derive", {
+test_that("blank_ok, MITOS2 name, find-mito and export derive", {
   reg <- opts_registry("reads")
   ok <- function(s, k) reg$blank_ok[reg$stage == s & reg$key == k]
   expect_true(ok("assemble", "maptoref"))
   expect_true(ok("blast", "taxids"))
   expect_false(ok("assemble", "getOrganelle"))
   expect_false(ok("export", "fasta_header"))
-  expect_identical(reg$choices[reg$key == "ref_db"][[1]], MITOS2_REF_DBS)
-  con <- local_test_db()
-  DBI::dbExecute(con, "UPDATE annotate_opts SET ref_db = 'Metazoa'")
-  expect_true("Metazoa" %in% opts_registry("reads", con)$choices[reg$key == "ref_db"][[1]])
-  proj <- list(con = con)
-  expect_length(opts_check("annotate", list(ref_db = "Metazoa"), proj), 0)
-  expect_match(opts_check("annotate", list(ref_db = "metazoa"), proj), "not a valid choice")
+  expect_identical(reg$type[reg$key == "ref_db"], "text")
+  proj <- list(con = local_test_db())
+  expect_length(opts_check("annotate", list(ref_db = "Metazoa_RefSeq231"), proj), 0)
+  expect_match(opts_check("annotate", list(ref_db = " "), proj), "cannot be blank")
   expect_match(opts_check("annotate", list(start_gene = "cox9"), proj), "not a valid choice")
   a <- list(con = local_test_db_userasmb())
   fm <- opts_derive("find-mito", list(attempt = TRUE, mitofinder_db = " /x.gb ", min_identity = 80), a)
