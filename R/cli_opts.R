@@ -4,6 +4,7 @@ CLI_OPTS_USAGE <- paste(
   "  mitopilot opts show STAGE [SET] [--json]",
   "  mitopilot opts set STAGE SET [--from SET] [--KEY VALUE ...] [--yes]",
   "  mitopilot opts assign STAGE SET (--samples A,B,... | --all) [--yes]",
+  "  mitopilot opts edit [STAGE]           (menus; needs a terminal)",
   "  mitopilot opts export [FILE]",
   "  mitopilot opts apply FILE [--dry-run] [--yes]",
   "  mitopilot opts help TOOL",
@@ -29,7 +30,8 @@ cli_cmd_opts <- function(args) {
   fn <- switch(sub,
     list = cli_opts_list, show = cli_opts_show, set = cli_opts_set,
     assign = cli_opts_assign_cmd, help = cli_opts_help, export = cli_opts_export, apply = cli_opts_apply,
-    cli_fail(paste0("Unknown opts command: ", sub, " (use list, show, set, assign, export, apply, or help)"))
+    edit = cli_opts_edit,
+    cli_fail(paste0("Unknown opts command: ", sub, " (use list, show, set, assign, edit, export, apply, or help)"))
   )
   fn(args[-1])
 }
@@ -273,14 +275,7 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
     message(sprintf("No changes to %s settings set '%s'", stage, name))
     return(invisible(0L))
   }
-  users <- opts_set_users(con, stage, name)
-  locked <- users[users$locked, , drop = FALSE]
-  if (nrow(locked)) {
-    cli_fail(sprintf(paste0(
-      "Settings set '%1$s' is used by accepted samples: %2$s. Nothing changed. Make a copy and assign it instead: ",
-      "mitopilot opts set %3$s NEWNAME --from %1$s ..., then mitopilot opts assign %3$s NEWNAME --samples ..."),
-      name, paste(cli_unit_label(locked), collapse = ", "), stage))
-  }
+  users <- cli_opts_unlocked(con, stage, name)
   off <- names(values)[!vapply(reg$when[match(names(values), reg$key)], cli_opts_applies, NA, values = merged)]
   p <- list(stage = stage, name = name, new = is.null(cur), from = from, values = values, old = old,
             cols = cols, changed = changed, refresh = refresh, off = off, when = reg$when[match(off, reg$key)],
@@ -300,6 +295,18 @@ cli_opts_change <- function(proj, stage, name, values, from = NULL, yes = FALSE,
   for (l in cli_opts_change_lines(p)) message(l)
   if (nrow(users)) message(sprintf("Requeued %d unit(s) that use '%s' (%d finished, will rerun)", nrow(users), name, n_fin))
   invisible(nrow(users))
+}
+
+cli_opts_unlocked <- function(con, stage, name) {
+  users <- opts_set_users(con, stage, name)
+  locked <- users[users$locked, , drop = FALSE]
+  if (nrow(locked)) {
+    cli_fail(sprintf(paste0(
+      "Settings set '%1$s' is used by accepted samples: %2$s. Nothing changed. Make a copy and assign it instead: ",
+      "mitopilot opts set %3$s NEWNAME --from %1$s ..., then mitopilot opts assign %3$s NEWNAME --samples ..."),
+      name, paste(cli_unit_label(locked), collapse = ", "), stage))
+  }
+  users
 }
 
 cli_opts_change_lines <- function(p) {
