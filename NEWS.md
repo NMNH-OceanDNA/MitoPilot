@@ -2,6 +2,8 @@
 
 - **New: command-line mode.** The `mitopilot` command runs a project without the app: `init`, `auto`, `status`, `run`, `accept`, `hold`, `requeue`, `rules`, `group`, `metadata`, `export`, and `cluster`. Samples that pass all quality checks move on by themselves; the rest are parked with a reason. Overrides and dropped samples are logged. See `vignette("Command-Line")`.
 
+- **New: settings from the command line.** `mitopilot opts` lists, shows, and changes settings sets, gives sets to samples, and has a guided editor (`opts edit`) that also prints the matching one-line command. `opts export` and `opts apply` move every set between projects as a JSON settings file, and `mitopilot init --settings FILE` starts a project from one. See the "Settings" section of `vignette("Command-Line")`.
+
 - **New: `install_cli()`.** Writes the `mitopilot` command into a folder on your `PATH` (default `~/.local/bin`).
 
 - **Export window remembers its thresholds and options.** The outlier thresholds and export options set in the app's Export Data window are saved with the project, so the command line uses the same values.
