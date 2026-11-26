@@ -59,6 +59,14 @@ local_project_fixture <- function(ids = "A", on_disk = character(),
   }
   if (annotated) asm$assemble_lock <- 1
   DBI::dbAppendTable(con, "assemble", asm)
+  for (tb in c("preprocess", "samples")) {
+    base <- DBI::dbGetQuery(con, paste("SELECT * FROM", tb))
+    if (nrow(base) == 0 || identical(base$ID, ids)) next
+    DBI::dbExecute(con, paste("DELETE FROM", tb))
+    new <- base[rep(1, length(ids)), ]
+    new$ID <- ids
+    DBI::dbAppendTable(con, tb, new)
+  }
   units <- annotate_units %||% data.frame(ID = ids, path = 1, scaffold = 1)
   asmbl <- data.frame(units, ignore = 0)
   if (assembled) {
