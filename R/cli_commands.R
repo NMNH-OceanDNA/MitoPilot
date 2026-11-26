@@ -36,13 +36,12 @@ cli_cmd_init <- function(args) {
     "no-metadata" = "skip online metadata fetch",
     "min-depth" = "minimum read pairs after pre-processing (default 2000000)",
     "genetic-code" = "NCBI genetic code table",
-    settings = "reserved"
+    settings = "settings file from 'mitopilot opts export', applied after the project is made"
   )
   p <- cli_parse_cmd(args, "init", desc,
     flags = c("full-size", "no-raw-data", "force", "no-metadata"))
   if (is.null(p)) return(0L)
   o <- p$opts
-  if (!is.null(o[["settings"]])) cli_fail("--settings arrives with 'mitopilot opts'")
   if (length(p$pos) > 1L) cli_fail("init takes at most one directory")
 
   if (!is.null(o[["test"]])) {
@@ -62,10 +61,24 @@ cli_cmd_init <- function(args) {
   }
   fun <- get(fn, envir = asNamespace("MitoPilot"), mode = "function")
   ok <- setdiff(names(formals(fun)), "...")
+  ptype <- if (grepl("userAsmb$", fn)) "userAsmb" else if (grepl("userAnnot$", fn)) "userAnnot" else "reads"
+  sf <- if (!is.null(o[["settings"]])) cli_opts_file_read(o[["settings"]])
+  ms <- if (!is.null(o[["mapping"]])) cli_init_mapping_sets(o[["mapping"]], ptype)
+  if (!is.null(ms)) {
+    sf <- sf %||% list()
+    sf$assignments <- c(sf$assignments, ms$rows)
+  }
+  if (!is.null(sf)) {
+    st <- opts_stages(ptype)
+    base <- stats::setNames(as.list(ifelse(st$stage == "assemble" & ptype != "reads", "user", "default")), st$stage)
+    probs <- cli_opts_file_problems(sf, ptype, base)
+    what <- if (is.null(o[["settings"]])) "The settings columns of the mapping file have" else "The settings file has"
+    if (length(probs)) cli_fail(paste(c(paste(what, "problems; no project was made:"), probs), collapse = "\n  "))
+  }
 
   a <- list()
   if (length(p$pos)) a$path <- p$pos[1]
-  a$mapping_fn <- o[["mapping"]]
+  a$mapping_fn <- ms$mapping %||% o[["mapping"]]
   a$data_path <- o[["data"]]
   a$assembly_path <- o[["assemblies"]]
   a$annotation_path <- o[["annotations"]]
@@ -90,10 +103,35 @@ cli_cmd_init <- function(args) {
     cli_fail(paste0("'", fn, "' does not accept: ", paste0("--", gsub("_", "-", bad), collapse = ", ")))
   }
   do.call(fun, a)
+  if (!is.null(sf)) {
+    proj <- open_project(a$path %||% ".")
+    on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
+    cli_opts_file_apply(proj, sf, yes = TRUE, fresh = TRUE)
+  }
   if (!is.null(a$executor) && cluster_copy_submit_template(a$executor, a$path %||% ".")) {
     message("Copied the saved '", a$executor, "' submit template into the project")
   }
   0L
+}
+
+# Settings-set columns of a mapping file: assignment rows, and a copy of the file without them
+cli_init_mapping_sets <- function(fn, ptype) {
+  if (!file.exists(fn)) return(NULL)
+  m <- tryCatch(utils::read.csv(fn, check.names = FALSE, colClasses = "character"), error = function(e) NULL)
+  tabs <- setdiff(opts_stages("userAsmb")$table, "export_opts")
+  cols <- intersect(names(m), tabs)
+  if (!length(cols) || !"ID" %in% names(m)) return(NULL)
+  st <- opts_stages(ptype)
+  bad <- setdiff(cols, st$table)
+  if (length(bad)) cli_fail(paste0("Mapping column(s) only for user-assembly projects: ", paste(bad, collapse = ", ")))
+  rows <- lapply(seq_len(nrow(m)), function(i) {
+    r <- list(ID = m$ID[i])
+    for (c in cols) if (!is.na(m[[c]][i]) && nzchar(trimws(m[[c]][i]))) r[[st$stage[st$table == c]]] <- trimws(m[[c]][i])
+    r
+  })
+  out <- tempfile(fileext = ".csv")
+  utils::write.csv(m[setdiff(names(m), cols)], out, row.names = FALSE, na = "")
+  list(rows = Filter(function(r) length(r) > 1L, rows), mapping = out)
 }
 
 #' @noRd

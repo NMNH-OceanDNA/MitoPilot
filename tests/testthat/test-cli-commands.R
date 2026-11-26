@@ -16,7 +16,7 @@ test_that("init rejects an unknown test type and a flag the creator lacks", {
   expect_error(cli_cmd_init(c("p", "--test", "bogus")), class = "mitopilot_cli_error")
   expect_error(cli_cmd_init(c("p", "--test", "annotations", "--full-size")), class = "mitopilot_cli_error")
   expect_error(cli_cmd_init(c("p", "--test", "reads", "--n", "x")), class = "mitopilot_cli_error")
-  expect_error(cli_cmd_init(c("p", "--settings", "a")), "opts", class = "mitopilot_cli_error")
+  expect_error(cli_cmd_init(c("p", "--test", "reads", "--settings", "a")), "not found", class = "mitopilot_cli_error")
 })
 
 test_that("init picks the creator and maps flags", {
