@@ -1,9 +1,11 @@
 #' @noRd
-cli_parse_cmd <- function(args, cmd, desc, flags = character()) {
+cli_parse_cmd <- function(args, cmd, desc, flags = character(), pos = NULL) {
   p <- cli_parse_args(args, flags = c(flags, "help"), known = c(names(desc), "help"))
   if (isTRUE(p$opts$help)) {
     message(paste0(
-      "Usage: mitopilot ", cmd, " [options]\n\nOptions:\n",
+      "Usage: mitopilot ", cmd, " [options]\n\n",
+      if (length(pos)) paste0("Arguments:\n", paste0("  ", names(pos), "  ", pos, collapse = "\n"), "\n\n"),
+      "Options:\n",
       paste0("  --", names(desc), "  ", desc, collapse = "\n")
     ))
     return(NULL)
@@ -11,6 +13,8 @@ cli_parse_cmd <- function(args, cmd, desc, flags = character()) {
   cli_check_opts(p$opts, c(names(desc), "help"))
   p
 }
+
+CLI_POS_SAMPLE <- c(SAMPLE = "one or more sample IDs, or ID:path:scaffold for one unit of a sample")
 
 #' @noRd
 cli_num <- function(x, name) {
@@ -38,8 +42,9 @@ cli_cmd_init <- function(args) {
     "genetic-code" = "NCBI genetic code table",
     settings = "settings file from 'mitopilot opts export', applied after the project is made"
   )
-  p <- cli_parse_cmd(args, "init", desc,
-    flags = c("full-size", "no-raw-data", "force", "no-metadata"))
+  p <- cli_parse_cmd(args, "init [DIR]", desc,
+    flags = c("full-size", "no-raw-data", "force", "no-metadata"),
+    pos = c(DIR = "directory for the new project, made if missing (default: current directory)"))
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos) > 1L) cli_fail("init takes at most one directory")
@@ -107,6 +112,8 @@ cli_cmd_init <- function(args) {
     cli_fail(paste0("'", fn, "' does not accept: ", paste0("--", gsub("_", "-", bad), collapse = ", ")))
   }
   if (!is.null(ms)) on.exit(unlink(ms$mapping), add = TRUE)
+  old <- options(MitoPilot.cli_init = TRUE)
+  on.exit(options(old), add = TRUE)
   do.call(fun, a)
   if (!is.null(sf)) {
     path <- normalizePath(a$path %||% ".")
@@ -278,7 +285,8 @@ cli_cmd_accept <- function(args) {
     reason = "note recorded with an override",
     "all-parked" = "every parked unit (needs --override)",
     yes = "do not ask for confirmation")
-  p <- cli_parse_cmd(args, "accept SAMPLE...", desc, flags = c("override", "all-parked", "yes"))
+  p <- cli_parse_cmd(args, "accept SAMPLE...", desc, flags = c("override", "all-parked", "yes"),
+    pos = CLI_POS_SAMPLE)
   if (is.null(p)) return(0L)
   o <- p$opts
   if (!is.null(o[["reason"]]) && !isTRUE(o[["override"]])) cli_fail("--reason needs --override")
@@ -359,7 +367,7 @@ cli_cmd_accept <- function(args) {
 #' @noRd
 cli_cmd_hold <- function(args) {
   desc <- c(CLI_DESC_PROJECT, CLI_DESC_STAGE)
-  p <- cli_parse_cmd(args, "hold SAMPLE...", desc)
+  p <- cli_parse_cmd(args, "hold SAMPLE...", desc, pos = CLI_POS_SAMPLE)
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos) == 0L) cli_fail("hold needs sample names")
@@ -374,7 +382,7 @@ cli_cmd_hold <- function(args) {
 #' @noRd
 cli_cmd_requeue <- function(args) {
   desc <- c(CLI_DESC_PROJECT, CLI_DESC_STAGE, yes = "do not ask for confirmation")
-  p <- cli_parse_cmd(args, "requeue SAMPLE...", desc, flags = "yes")
+  p <- cli_parse_cmd(args, "requeue SAMPLE...", desc, flags = "yes", pos = CLI_POS_SAMPLE)
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos) == 0L) cli_fail("requeue needs sample names")
@@ -430,7 +438,8 @@ cli_cmd_group <- function(args) {
     samples = "comma-separated samples or ID:path:scaffold units",
     "all-accepted" = "every accepted unit without a group",
     split = "split mixed complete and partial genomes into NAME-complete and NAME-partial")
-  p <- cli_parse_cmd(args, "group NAME", desc, flags = c("all-accepted", "split"))
+  p <- cli_parse_cmd(args, "group NAME", desc, flags = c("all-accepted", "split"),
+    pos = c(NAME = "export group to put the samples in, made if new"))
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos) != 1L) cli_fail("group needs exactly one NAME")
@@ -656,7 +665,8 @@ cli_cmd_export <- function(args) {
   desc <- c(CLI_DESC_PROJECT,
     flagged = "flagged samples: ask, stop, drop, or keep (default: ask in a terminal, stop in a script)",
     yes = "do not ask for confirmation")
-  p <- cli_parse_cmd(args, "export GROUP", desc, flags = "yes")
+  p <- cli_parse_cmd(args, "export GROUP", desc, flags = "yes",
+    pos = c(GROUP = "export group to write GenBank files for"))
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos) != 1L) cli_fail("export needs exactly one GROUP")

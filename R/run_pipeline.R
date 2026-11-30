@@ -66,9 +66,15 @@ run_pipeline <- function(project, workflow, resume = TRUE, user_asmb = FALSE, ec
   }
   args <- nextflow_cmd(workflow, path = project, userAsmbs = user_asmb, base = base)
   if (!resume) args <- stringr::str_remove(args, "-resume")
+  env <- nextflow_env(project)
+  # On a terminal Nextflow draws its own progress display in place; elsewhere
+  # it prints one line per task.
+  tty <- echo && isatty(stdout())
+  if (tty) env <- env[names(env) != "COLUMNS"] else args <- c(args, "-ansi-log", "false")
+  out <- if (tty) "" else "|"
   res <- withCallingHandlers(
-    processx::run("nextflow", args, wd = project, env = nextflow_env(project),
-                  error_on_status = FALSE, echo = echo, cleanup_grace = 20),
+    processx::run("nextflow", args, wd = project, env = env, stdout = out, stderr = out,
+                  error_on_status = FALSE, echo = echo && !tty, cleanup_grace = 20),
     interrupt = function(e) write_cli_report(project, log, NA_integer_, c("cli", "stopped"))
   )
   status <- as.integer(res$status)

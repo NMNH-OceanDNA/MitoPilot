@@ -194,6 +194,15 @@ new_project <- function(
 #' point those users at the tunnel form.
 #' @noRd
 open_app_hint <- function(path) {
+  if (isTRUE(getOption("MitoPilot.cli_init"))) {
+    here <- normalizePath(path, mustWork = FALSE) == normalizePath(getwd())
+    return(paste0("Next steps:\n",
+                  if (!here) paste0("  cd ", shQuote(path), "\n"),
+                  "  mitopilot auto --dry-run   # show what would run\n",
+                  "  mitopilot auto             # run every step\n",
+                  "  mitopilot status           # see the results\n",
+                  "The project also opens in the app at any time."))
+  }
   headless <- Sys.info()[["sysname"]] == "Linux" &&
     (nzchar(Sys.getenv("SSH_CONNECTION")) || !nzchar(Sys.getenv("DISPLAY"))) &&
     !nzchar(Sys.getenv("RSTUDIO"))
