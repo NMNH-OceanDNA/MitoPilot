@@ -26,9 +26,9 @@ using the CLI, open it in the app to fix a parked sample, then go back to the CL
 can also do it the other way round.
 
 <div class="alert alert-note">
-<strong>Note.</strong> Editing settings from the terminal and a guided review
-walk-through are planned but not here yet. Until then, change settings and
-review parked samples in the app, as usual.
+<strong>Note.</strong> A guided review walk-through is planned but not here
+yet. Until then, review parked samples in the app, as usual. Settings can be
+changed from the terminal; see [Settings](#settings).
 </div>
 
 # Getting the `mitopilot` command
@@ -58,8 +58,11 @@ Rscript -e 'MitoPilot::install_cli(dir = "/shared/lab_tools/bin")'
 
 You need write permission for the folder you choose. Running `install_cli()`
 again replaces the existing command, so the same line also moves or refreshes
-it. The command stays tied to the R installation that ran `install_cli()`; to
-tie it to a different one, add `rscript = "/path/to/bin/Rscript"`.
+it. The command stays tied to the R installation that ran `install_cli()`, and
+it remembers that installation's package folders, so it finds MitoPilot even
+when your shell or cluster job does not set them. To tie it to a different R,
+add `rscript = "/path/to/bin/Rscript"`; the command then uses that R's own
+package folders.
 
 Check that it works:
 
@@ -99,9 +102,9 @@ mitopilot auto
 mitopilot status
 ```
 
-- `--test reads` starts from raw reads, so MitoPilot assembles and annotates.
-- `--test assemblies` starts from finished assemblies, so it annotates only.
-- `--test annotations` starts from finished annotations.
+- `--test reads` starts from raw reads, so MitoPilot assembles and annotates, equivalent to `new_test_project()`
+- `--test assemblies` starts from finished assemblies, so it annotates only, equivalent to `new_test_project_userAsmb()`
+- `--test annotations` starts from finished annotations, equivalent to `new_test_project_userAnnot()`
 
 `auto` can take a while on a laptop. Use `mitopilot auto --dry-run` to see what
 it would do without running anything.
@@ -111,19 +114,23 @@ it would do without running anything.
 `mitopilot auto` does the whole job in order:
 
 1. Runs the assemble pipeline for every sample that is waiting.
-2. Accepts each assembly that passes the pass rules. The others are parked.
+2. Accepts each assembly that passes all quality checks. The others are parked.
 3. Runs the annotate pipeline for the accepted assemblies.
-4. Accepts each annotation that passes the pass rules. The others are parked.
+4. Accepts each annotation that passes all quality checks. The others are parked.
 5. Puts accepted samples into an export group. The group is named after the
    project folder; use `--group NAME` to choose another name.
-6. Runs the outlier check on each group and exports GenBank files. Samples
-   flagged by the check are handled as `--flagged` says (see below).
-7. Prints a summary: how many were accepted, how many are parked, and how many
-   groups were exported or held back.
+6. Runs the outlier check on each group and exports GenBank files. By default,
+   a group with flagged samples is held back, not exported. Use `--flagged` to
+   drop the flagged samples or keep them (see below).
+7. Prints a summary: how many were accepted, how many are parked, how many are
+   still waiting to run, and how many groups were exported or held back.
+
+If imported gene names still await confirmation in the app, `auto` skips the
+annotate step, says so in its summary, and exits with status 2.
 
 It is safe to run `auto` again at any time. It picks up where it stopped, skips
 finished work, and leaves alone any sample you put on hold. After you fix a
-parked sample, run `mitopilot auto` again to carry it on.
+parked sample, run `mitopilot auto` again to move it through the next steps.
 
 Useful options:
 
@@ -137,30 +144,36 @@ Useful options:
 | `--yes` | Answer yes to every confirmation |
 | `--project DIR` | Use a project other than the current folder |
 
-# The pass rules
+# Quality checks
 
-A sample passes only if none of the rules below fire. The assemble and annotate
-codes are shown in the `reasons` column of `mitopilot status`. The last three
+A sample passes only if none of the checks below fail. Failed assemble and annotate
+checks are listed in the `failed_checks` column of `mitopilot status`. The last two
 rows show up elsewhere, as noted in the table.
 
-| Stage | Reason code | What it means |
+A sample that is queued or running is **waiting**, not parked. Its `state` shows
+"Ready to run" or "In progress", its `failed_checks` stays empty, and it moves on
+once its step has run.
+
+| Stage | Failed check | What it means |
 |---|---|---|
-| Assemble | `not_run` | The assembly step has not run yet. |
+| Assemble | `on_hold` | The sample is on hold, so the assembly step will not run until you requeue it. |
 | Assemble | `failed` | The assembly step ran and failed. |
-| Assemble | `multiple_paths` | The assembler found more than one possible path; a person must choose. Also given as the reason when you try to accept an annotation of such a sample. |
+| Assemble | `multiple_paths` | The assembler found more than one possible path; a person must choose. |
 | Assemble | `multiple_scaffolds` | The assembly has more than one scaffold. |
 | Assemble | `linear` | The assembly is not circular (unless you allow linear assemblies). |
 | Assemble | `low_coverage` | Mean read depth is below the minimum. |
 | Assemble | `poor_reference` | The closest reference found by BLAST is poor or failed. |
-| Annotate | `not_run` | The annotate step has not run yet. |
+| Assemble | `output_missing` | The assembly files are not on disk where the project expects them, so the sample cannot be accepted. |
+| Annotate | `on_hold` | The annotation is on hold, so the annotate step will not run until you requeue it. |
 | Annotate | `failed` | The annotate step ran and failed. |
 | Annotate | `warnings` | Curation and validation left one or more warnings, or the count is missing. |
 | Annotate | `problematic` | The annotation is marked as problematic. |
-| Either | `output_missing` | An expected output file is missing, so the sample cannot be accepted. Shown in the messages of `auto` and `accept`, not in `status`. |
+| Annotate | `missing_genes` | Validation found that genes the clade's rules expect are missing (for example a protein-coding gene, an rRNA, a tRNA, or the control region). |
+| Annotate | `multiple_paths` | Accepting this annotation would leave more than one assembly path of the sample accepted; only one path can be exported. |
 | Annotate | `assembly_not_accepted` | The assembly behind this annotation was not accepted. Shown only when `accept` refuses a sample. |
 | Export | `start_offset`, `stop_offset`, `low_identity`, `internal_stop` | Outlier check flags: a gene starts or stops far from its neighbours, matches the group poorly, or has a stop codon inside. Shown in the output of `export` and `auto`, not in `status`. |
 
-Two switches change the rules. Both are set with `mitopilot rules`:
+Two switches adjust the checks. Both are set with `mitopilot rules`:
 
 ```{bash eval=FALSE}
 mitopilot rules                              # show the current values
@@ -183,15 +196,19 @@ mitopilot status --json
 
 `status` prints one row per sample, or per annotation unit when a sample has
 more than one. The columns show the stage, whether the sample is accepted
-(locked), who accepted it, the reason codes of any parked sample, and its export
-group. A line at the end counts the units, and a second line tallies warnings
+(locked), who accepted it, the failed checks of any parked sample, and its export
+group. A line at the end counts the units, how many are accepted, how many are
+parked, and how many are waiting, for example
+`12 units: 9 accepted, 2 parked, 1 waiting`. A second line tallies warnings
 across the project.
 
-- `--parked` shows only the samples waiting for a decision.
+- `--parked` shows only the parked samples: those that failed a check or are
+  on hold.
 - `--stage` limits the table to `assemble`, `annotate`, or `export`.
 - `--json` prints machine-readable output for scripts.
 
 `status` exits with status 2 when any sample is parked, and 0 otherwise.
+Samples that are only waiting do not count.
 
 # Dealing with parked samples
 
@@ -210,15 +227,19 @@ mitopilot requeue S04
 ```
 
 - `accept` moves a sample on. Without `--override` it only accepts samples that
-  already pass the rules. With `--override` it accepts samples that fail, and
+  already pass all quality checks. With `--override` it accepts samples that fail, and
   `--reason` records why.
-- `hold` stops a sample from being queued until you decide.
+- `--all-parked` lists every parked sample with its failed checks before it
+  asks for confirmation. Samples that are only waiting are left out.
+- `hold` stops a sample from being queued until you decide. A held sample is
+  parked with `on_hold`.
 - `requeue` sends a sample back to run again, for example after you changed its
   settings in the app. If finished samples would rerun, it asks first; in a
-  script, add `--yes`, or it exits with status 1.
+  script, add `--yes`, or it exits with status 1. Requeuing samples that never
+  ran or are on hold does not ask.
 
-Every override is written to a review log in the project, with the rules that
-failed, your reason, and the time. Nothing is accepted past the rules silently.
+Every override is written to a review log in the project, with the checks that
+failed, your reason, and the time. Nothing gets past a failed check silently.
 
 # Grouping and export
 
@@ -278,13 +299,240 @@ mitopilot run annotate --auto-accept
 mitopilot run assemble --dry-run
 ```
 
-- `--auto-accept` accepts the samples that pass the rules once the run ends.
+- `--auto-accept` accepts the samples that pass all quality checks once the run ends.
 - `--dry-run` shows what would run and stops.
 - `--no-resume` starts the pipeline fresh instead of resuming.
 - `--submit` sends the run to your cluster scheduler (see below).
 - `--yes` skips confirmation questions.
 
 `run` exits with status 2 when some samples of that stage are parked.
+
+# Settings
+
+Each pipeline step reads its values, such as CPUs, memory, the assembler, or
+tool flags, from a **settings set**. A new project has one set per stage,
+named `default`, used by every sample. In a user-assembly project the
+assembly set is called `user` instead, and it is the only one.
+You can change a set, or make a new set
+and give it to some samples only. The app's settings windows and the
+`mitopilot opts` commands edit the same sets, so a change made in one shows in
+the other.
+
+| Stage | What it covers |
+|---|---|
+| `pre` | Read trimming with fastp: CPUs, memory, fastp flags, and duplicate removal |
+| `assemble` | The assembler (GetOrganelle, MitoFinder, or MapToRef) and its options |
+| `blast` | The search for the closest reference |
+| `circularize` | Circularizing user assemblies (user-assembly projects only) |
+| `find-mito` | Picking the mitogenome out of assembled contigs (user-assembly projects only) |
+| `annotate` | Annotation tools and their options |
+| `curate` | Curation rule set, genetic code, CPUs, and memory |
+| `orf` | The search for extra open reading frames |
+| `export` | FASTA header templates and the export options |
+
+See what you have:
+
+```{bash eval=FALSE}
+mitopilot opts list                   # every set and how many samples use it
+mitopilot opts show pre               # the values of the set most samples use
+mitopilot opts show pre lowmem        # one set; add --json for scripts
+mitopilot opts help fastp             # the tool's own help text
+```
+
+`opts show STAGE` lists every setting name of that stage, so use it to find
+the names to type. After each value it prints `(default)` when the value is
+the package default, or the default itself, as in `(default: 16)`, when it is
+not. It adds `[no effect now]` to settings that other values switch off (for
+example the ORFfinder options while ORFfinder is off).
+
+Every `opts` command works on the project in the current folder, or on
+another one with `--project DIR`.
+
+There are three ways to change settings. Start with the guided editor if you
+are new to this.
+
+## The guided editor
+
+`mitopilot opts edit` walks you through menus: pick a stage, pick a set (or
+start a new one as a copy), type a setting's number to read what it does and
+change it, then type `s` to save. It shows the changes and asks before saving,
+then offers to give a new set to all samples, some samples, or none. In the
+list of settings, type `q` to leave without saving, or `b` to go back to the
+list of sets; either one asks first if you have unsaved changes. The other
+menus have a Quit choice. It needs a terminal. Here it makes a
+MitoFinder set (typed answers are shown after `>` and the long rows are cut
+short). The list of settings is shown again after each change; here it gets
+shorter once the assembler is MitoFinder, because the GetOrganelle settings
+no longer apply:
+
+```
+$ mitopilot opts edit assemble
+Which assemble settings set? Type a number:
+  1) default  (used by 3 sample(s))
+  2) New settings set (starts as a copy of an existing one)
+  3) Quit
+> 2
+Name for the new set (letters, numbers, dots, hyphens, underscores; Enter to go back): mitofinder
+
+assemble settings set 'mitofinder' (new, copied from 'default')
+Type a setting's number to see what it does and change it.
+ 1) cpus                 6  (default)
+ 2) memory               24  (default)
+ ...
+ 6) assembler            GetOrganelle  (default)
+ ...
+Type a number (1-10), s to save, b to go back to the list of sets, or q to quit: 6
+
+assembler: GetOrganelle and MitoFinder build the mitogenome from reads; MapToRef maps reads to a reference mitogenome you supply.
+Allowed: one of these (type its number or its name)
+  1) GetOrganelle   2) MitoFinder     3) MapToRef
+Current value: GetOrganelle
+Press Enter to keep it. Type ? to see this help again.
+New value for assembler: 2
+...
+Type a number (1-9), s to save, b to go back to the list of sets, or q to quit: s
+
+New assemble settings set 'mitofinder', copied from 'default':
+  assembler: GetOrganelle -> MitoFinder
+  mitofinder: --megahit -> --megahit --override
+Save these changes? [y/N] y
+Created assemble settings set 'mitofinder' from 'default'
+Use 'mitofinder' for which samples now? Type a number:
+  1) All samples
+  2) Only the samples I type
+  3) None for now
+> 3
+
+The same change as a command (run inside the project folder):
+  mitopilot opts set assemble mitofinder --from default --assembler MitoFinder --mitofinder='--megahit --override'
+```
+
+The last line is the same change as one command. Keep it to repeat the change
+in another project or a script.
+
+## One-line commands
+
+`opts set` changes a set, or makes it if the name is new. A new set starts as
+a copy of `default`, or of the set you name with `--from`. Settings are given
+as `--name value`, with dashes or underscores in the name. Yes/no settings take
+`--name`, `--no-name`, `--name=yes`, or `--name=no`.
+
+```{bash eval=FALSE}
+mitopilot opts set pre lowmem --memory 8 --cpus 2
+mitopilot opts assign pre lowmem --samples S01,S02
+mitopilot opts set blast default --max-target-seqs 3 --yes
+mitopilot opts set pre lowmem --fastp="--trim_poly_g --detect_adapter_for_pe"
+```
+
+- A value that starts with dashes, such as tool flags, needs the `=` form shown
+  on the last line. Without it the value is read as another setting.
+- Set names use letters, numbers, dots, dashes, and underscores.
+- `opts assign` gives a set to samples (`--samples A,B,...` or `--all`).
+- A mistyped setting name gets a list of the valid ones.
+
+## What reruns
+
+Changing a set, or giving samples a different set, sends every sample that
+uses it back to "Ready to run", so the next `mitopilot run` or `auto` runs it
+again. If any of those samples had finished, MitoPilot asks first; in a script,
+add `--yes`, or it changes nothing and exits with status 1. Changes to `pre`,
+`assemble`, `blast`, `circularize`, or `find-mito` sets send samples back to
+the assembly step; changes to `annotate`, `curate`, or `orf` sets send them
+back to the annotation step; changes to `export` sets rerun nothing. Giving a
+setting the value it already has is not a change and reruns nothing.
+
+An accepted sample is one marked as done with `mitopilot accept` (or by
+`auto`); it is locked, so its results stay as they are. A set used by an
+accepted (locked) sample cannot be changed at all. Make a copy and give the
+copy to the samples that should change:
+
+```{bash eval=FALSE}
+mitopilot opts set blast blast2 --from default --max-target-seqs 4
+mitopilot opts assign blast blast2 --samples S03 --yes
+```
+
+The `user` assembly set of a user-assembly project cannot be copied; unlock
+its accepted samples first with `mitopilot requeue`.
+
+Points to know:
+
+- The assembly set name is also the name of the folder the assembly is saved
+  in. Moving an assembled sample to another assembly set means it is assembled
+  again.
+- Choosing a curation rule set with `--target` also loads that rule set's
+  thresholds. The thresholds cannot be set one by one here. Naming the rule
+  set a set already has changes nothing.
+- Export header templates are named sets; `opts assign export NAME` picks the
+  one `export` uses. The five export options (`start_aa`, `stop_aa`,
+  `ident_pct`, `aa_alignments`, and `gene_export`) are shared by the whole
+  project, whichever template you change them on.
+- No setting can change while a pipeline run is active in the project.
+
+## Settings files
+
+`opts export` writes every settings set, the two quality-check switches from
+`mitopilot rules`, and which sample uses which set to one JSON text file, or
+prints it on the screen when you give no file name. `opts apply` reads it
+back, into the same project or another one. Add `--dry-run` to see the changes
+first, and `--yes` in a script, where `apply` cannot ask before finished
+samples rerun. A new project can start from a file:
+
+```{bash eval=FALSE}
+mitopilot opts export lab_settings.json
+mitopilot opts apply lab_settings.json --dry-run --project ../other_project
+mitopilot init new_proj --mapping samples.csv --data reads/ --settings lab_settings.json
+```
+
+A shortened file from a test project:
+
+```json
+{
+  "mitopilot": "1.6.0",
+  "project_type": "reads",
+  "quality_checks": {
+    "min_coverage": 10,
+    "accept_linear": false
+  },
+  "export_template": "default",
+  "sets": {
+    "pre": {
+      "default": {
+        "cpus": 4,
+        "memory": 16,
+        "fastp": "--trim_poly_g --correction --detect_adapter_for_pe --dont_eval_duplication"
+      },
+      "lowmem": {
+        "cpus": 2,
+        "memory": 8,
+        "fastp": "--trim_poly_g --detect_adapter_for_pe --dont_eval_duplication"
+      }
+    },
+    "blast": {
+      "default": {
+        "run_blast": true,
+        "taxids": "",
+        "max_target_seqs": 3
+      }
+    }
+  },
+  "assignments": [
+    { "ID": "SRR22396794", "pre": "lowmem", "blast": "default" },
+    { "ID": "SRR22396940", "pre": "default", "blast": "default" }
+  ]
+}
+```
+
+Settings left out of the file keep the values they have in the project. A set
+in the file that the project does not have starts as a copy of `default`,
+with the file's values on top. Only values that differ from the project are
+checked and changed, so applying a project's own file changes nothing. When
+duplicate removal is off, MitoPilot adds `--dont_eval_duplication` to the
+fastp flags itself.
+
+Instead of a settings file, a mapping file given to `init` can name sets in
+columns called after the settings tables (`pre_opts`, `assemble_opts`,
+`blast_opts`, and so on). Blank cells keep `default`. Any other set named
+there must be in the settings file given with `--settings`.
 
 # Running on a cluster
 
@@ -304,8 +552,10 @@ folder (or the native install folder), and any lines to run first (such as
 `module load` lines). It saves a cluster
 profile and a job submit template, then offers to run the check.
 
-`cluster check` tests four things in order and stops at the first failure. On a
-busy queue add `--wait 900` to give the test job more time.
+`cluster check` tests four things in order and stops at the first failure. The
+`submit` test job gets 300 seconds and the `pipeline` stage 1800 seconds, which
+leaves time for a first container download. On a busy queue add `--wait 900`;
+`--wait` sets the time for both.
 
 | Stage | What a pass means |
 |---|---|
@@ -316,8 +566,9 @@ busy queue add `--wait 900` to give the test job more time.
 
 A healthy check ends with `4 passed, 0 skipped`. A project that uses the local
 executor shows `submit` as skipped, because there is no scheduler. If the test
-job times out, MitoPilot cancels the job it submitted. Look at your queue
-(`squeue`, `qstat`, or `bjobs`) to confirm that none is left.
+job times out, MitoPilot tries to cancel the job it submitted and says whether
+that worked. Look at your queue (`squeue`, `qstat`, or `bjobs`) to confirm that
+none is left.
 
 <div class="alert alert-note">
 <strong>LSF sites.</strong> MitoPilot submits with <code>bsub script</code>. Some
@@ -373,7 +624,7 @@ Every command returns an exit status:
 |---|---|
 | 0 | Done, nothing left to decide. |
 | 1 | An error: bad input, a failed run, or a missing file. |
-| 2 | Finished, but a person needs to look: parked samples, flagged samples, or nothing exported. |
+| 2 | Finished, but a person needs to look: parked samples, flagged samples, nothing exported, or (for `auto`) an annotate step skipped because imported gene names await confirmation. Samples that are only waiting to run do not count. |
 
 A short example that branches on status 2:
 
@@ -407,7 +658,6 @@ for these runs, so you can tell them from runs started in the app.
 
 # What is coming later
 
-Two things are planned for a later release: editing project settings from the
-terminal, and a guided walk-through for reviewing parked samples. Until then,
-change settings and review parked samples in the app. The two ways of working
+A guided walk-through for reviewing parked samples is planned for a later
+release. Until then, review parked samples in the app. The two ways of working
 share the same project, so you can switch at any time.
