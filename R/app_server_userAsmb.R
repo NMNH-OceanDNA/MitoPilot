@@ -8,6 +8,7 @@ app_server_userAsmb <- function(input, output, session) {
   # db connection ----
   db <- getOption("MitoPilot.db") %||% normalizePath(".sqlite")
   session$userData$dir <- dirname(db)
+  session$userData$launch <- app_launch()
   if (!file.exists(db)) {
     mp_alert(
       title = "Project database not found",
@@ -157,6 +158,7 @@ app_server_userAsmb <- function(input, output, session) {
   # Run
   init("run_modal")
   observeEvent(input$run_modal, {
+    if (launch_blocks(session$userData$launch, "run")) return(mp_toast(launch_notice("run"), type = "warning"))
     trigger("run_modal")
   })
   # ID_verified
@@ -179,6 +181,7 @@ app_server_userAsmb <- function(input, output, session) {
     trigger("clear_group")
   })
   observeEvent(input$export, {
+    if (launch_blocks(session$userData$launch, "export")) return(mp_toast(launch_notice("export"), type = "warning"))
     trigger("export")
   })
 
@@ -193,6 +196,8 @@ app_server_userAsmb <- function(input, output, session) {
   on("reopen_outlier_review", {
     shinyWidgets::updateRadioGroupButtons(session, "mode", selected = "Export")
   })
+
+  if (!is.null(session$userData$launch)) launch_apply(session, session$userData$launch)
 
   # Sub-modules ----
   pipeline_server_userAsmb("run")

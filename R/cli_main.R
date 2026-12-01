@@ -72,6 +72,7 @@ cli_usage <- function() {
     "Commands:",
     "  init  status  run  accept  hold  requeue  rules",
     "  group  metadata  export  auto  cluster  opts",
+    "  review  app",
     "",
     "Run 'mitopilot <command> --help' for command options.",
     sep = "\n"
