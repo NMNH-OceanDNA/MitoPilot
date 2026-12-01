@@ -1609,6 +1609,7 @@ annotate_server <- function(id) {
     })
 
     annotations_details_server(ns("annotations"), rv, table_id = ns("table"))
+    launch_focus_module(session, rv, "annotate", "annotations_modal")
 
     # CSV Export ----
     .export_cols_drop <- annotate_csv_drop(session$userData$user_annot)

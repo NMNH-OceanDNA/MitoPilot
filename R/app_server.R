@@ -228,4 +228,6 @@ app_server <- function(input, output, session) {
   export_server("export")
   workdir_browser_server("workdir_browser")
   run_reports_server("run_reports")
+  tab <- launch_tab(session$userData$launch)
+  if (!is.null(tab)) shinyWidgets::updateRadioGroupButtons(session, "mode", selected = tab)
 }

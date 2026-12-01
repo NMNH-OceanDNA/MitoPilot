@@ -1099,6 +1099,7 @@ assemble_server_userAsmb <- function(id) {
       trigger("coverage_modal")
     })
     assembly_coverage_details_server(ns("coverage_details"), rv)
+    launch_focus_module(session, rv, "assemble", "coverage_modal")
 
     # Open All BLAST Hits ----
     observeEvent(input$all_blast_hits, ignoreInit = T, {

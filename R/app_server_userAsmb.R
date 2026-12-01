@@ -206,6 +206,8 @@ app_server_userAsmb <- function(input, output, session) {
   export_server("export")
   workdir_browser_server("workdir_browser")
   run_reports_server("run_reports")
+  tab <- launch_tab(session$userData$launch)
+  if (!is.null(tab)) shinyWidgets::updateRadioGroupButtons(session, "mode", selected = tab)
   if (isTRUE(session$userData$user_annot)) {
     annot_import_server("annot_import")
     shinyjs::show("gene_names")
