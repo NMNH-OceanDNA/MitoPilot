@@ -48,8 +48,10 @@ cli_run_app <- function(path, launch, endpoint) {
   live <- run_active(path)
   if (!is.na(live)) cli_fail(paste0("A run is still in progress in this project: ", live))
   path <- normalizePath(path)
-  withr::local_dir(path)
-  withr::local_options(MitoPilot.launch = launch, MitoPilot.db = file.path(path, ".sqlite"))
+  old_wd <- setwd(path)
+  on.exit(setwd(old_wd), add = TRUE)
+  old_opts <- options(MitoPilot.launch = launch, MitoPilot.db = file.path(path, ".sqlite"))
+  on.exit(options(old_opts), add = TRUE)
   message("Opening the app. Close the browser tab when you are done; this command continues afterwards.")
   ok <- tryCatch({
     cli_shiny_run(run_app(host = endpoint$host, port = endpoint$port, launch.browser = endpoint$browser))
