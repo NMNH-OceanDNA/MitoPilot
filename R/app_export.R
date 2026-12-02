@@ -105,6 +105,8 @@ export_ui <- function(id) {
   )
 }
 
+REVIEW_DONE_TEXT <- "Close this window to continue the export in the terminal."
+
 #' export Server Functions
 #'
 #' @noRd
@@ -631,6 +633,7 @@ export_server <- function(id) {
     # Export data ----
     init("export")
     on("export", {
+      if (launch_blocks(session$userData$launch, "export")) return(mp_toast(launch_notice("export"), type = "warning"))
       req(nrow(rv$data) > 0)
       choices <- sort(unique(rv$data$export_group))
       if (length(choices) == 0) {
@@ -1418,7 +1421,68 @@ export_server <- function(id) {
 
     exp_val <- function(name) input[[name]]
 
+    start_review <- function(group, on_screen) {
+      waiter::waiter_show(
+        html = tagList(
+          waiter::spin_fading_circles(),
+          tags$h4(style = "color:white; margin-top:1em;", "Preparing PCG outlier review, hold tight...")
+        ),
+        color = "rgba(40,40,40,0.85)"
+      )
+      # Defer one tick so the overlay paints before the blocking review.
+      shinyjs::delay(100, {
+        review_res <- tryCatch(
+          flag_PCG_outliers(
+            group = group,
+            db = file.path(session$userData$dir, ".sqlite"),
+            start_aa = rv$review_start,
+            stop_aa = rv$review_stop,
+            ident_pct = rv$review_ident
+          ),
+          finally = waiter::waiter_hide()
+        )
+        if (on_screen) {
+          rv$exporting <- FALSE
+          shinyjs::enable("export_data")
+        }
+        # An internal stop means the record will fail NCBI validation, so warn
+        # before the outlier review rather than after the files are written.
+        if (nrow(review_res$internal_stops) > 0) {
+          pending_review <<- review_res
+          mp_confirm(
+            ns("internal_stop_confirm"),
+            title = "Internal stop codons",
+            text = internal_stop_alert_text(review_res$internal_stops),
+            action_label = "Continue to review",
+            danger = TRUE,
+            html = TRUE
+          )
+        } else {
+          present_review(review_res)
+        }
+      })
+    }
+
+    # Focused launch: open the outlier review for one group, writing nothing
+    launch_focus <- session$userData$launch[["focus"]]
+    if (identical(launch_focus[["stage"]], "export")) {
+      observeEvent(rv$data, once = TRUE, {
+        group <- launch_focus[["group"]]
+        if (sum(rv$data$export_group %in% group) < 2) {
+          return(mp_alert(title = "Nothing to compare", type = "warning", text = paste0(
+            "Export group '", group, "' has nothing to compare. Close this window to return to the terminal.")))
+        }
+        o <- get_export_opts(session$userData$con)
+        rv$review_group <- group
+        rv$review_start <- o$start_aa
+        rv$review_stop <- o$stop_aa
+        rv$review_ident <- o$ident_pct
+        start_review(group, on_screen = FALSE)
+      })
+    }
+
     run_export <- function() {
+      if (launch_blocks(session$userData$launch, "export")) return(mp_toast(launch_notice("export"), type = "warning"))
       # The export options modal is still on screen at this point.
       on_screen <- TRUE
       group <- exp_val("export_group")
@@ -1461,45 +1525,7 @@ export_server <- function(id) {
         # Review BEFORE writing files: edits made during review must land in the
         # DB first, otherwise the exported .fasta/.tbl/.gff would be stale.
         # Files are written on "Done" (see finalize_export).
-        waiter::waiter_show(
-          html = tagList(
-            waiter::spin_fading_circles(),
-            tags$h4(style = "color:white; margin-top:1em;", "Preparing PCG outlier review, hold tight...")
-          ),
-          color = "rgba(40,40,40,0.85)"
-        )
-        # Defer one tick so the overlay paints before the blocking review.
-        shinyjs::delay(100, {
-          review_res <- tryCatch(
-            flag_PCG_outliers(
-              group = group,
-              db = file.path(session$userData$dir, ".sqlite"),
-              start_aa = rv$review_start,
-              stop_aa = rv$review_stop,
-              ident_pct = rv$review_ident
-            ),
-            finally = waiter::waiter_hide()
-          )
-          if (on_screen) {
-            rv$exporting <- FALSE
-            shinyjs::enable("export_data")
-          }
-          # An internal stop means the record will fail NCBI validation, so warn
-          # before the outlier review rather than after the files are written.
-          if (nrow(review_res$internal_stops) > 0) {
-            pending_review <<- review_res
-            mp_confirm(
-              ns("internal_stop_confirm"),
-              title = "Internal stop codons",
-              text = internal_stop_alert_text(review_res$internal_stops),
-              action_label = "Continue to review",
-              danger = TRUE,
-              html = TRUE
-            )
-          } else {
-            present_review(review_res)
-          }
-        })
+        start_review(group, on_screen)
       } else {
         # No review: write files immediately, then announce.
         write_export_files()
@@ -1691,6 +1717,8 @@ export_server <- function(id) {
         }
         removeModal()
         trigger("outlier_modal")
+      } else if (launch_blocks(session$userData$launch, "export")) {
+        mp_alert(title = "Nothing is flagged now", text = REVIEW_DONE_TEXT, type = "info")
       } else {
         # Nothing to review: write the files now, then announce.
         finalize_export(extra = "No outlier PCG annotations were flagged.")
@@ -2000,7 +2028,8 @@ export_server <- function(id) {
         # editable in the details modal, same as clicking a flagged sample's 'edit').
         uiOutput(ns("review_sample_picker")),
         footer = mp_footer(
-          primary = actionButton(ns("review_done"), "Continue export"),
+          primary = actionButton(ns("review_done"),
+            if (launch_blocks(session$userData$launch, "export")) "Done reviewing" else "Continue export"),
           dismiss = NULL,
           extra = actionButton(ns("cancel_review"), "Stop without exporting")
         )
@@ -2223,6 +2252,7 @@ export_server <- function(id) {
     # the DB), and surface the export-complete popup.
     observeEvent(input$review_done, {
       removeModal()
+      if (launch_blocks(session$userData$launch, "export")) return(mp_toast(REVIEW_DONE_TEXT))
       finalize_export()
     })
     # Mark gene completed: flag every sample for this gene as resolved (kept in

@@ -655,6 +655,7 @@ export_unchecked <- function(a) {
 }
 
 CLI_FLAGGED_MENU <- c(
+  review = "review in app",
   drop = "drop flagged samples, export the rest",
   keep = "keep all (logged as an override)",
   cancel = "cancel, export nothing"
@@ -664,8 +665,8 @@ CLI_FLAGGED_MENU <- c(
 cli_cmd_export <- function(args) {
   desc <- c(CLI_DESC_PROJECT,
     flagged = "flagged samples: ask, stop, drop, or keep (default: ask in a terminal, stop in a script)",
-    yes = "do not ask for confirmation")
-  p <- cli_parse_cmd(args, "export GROUP", desc, flags = "yes",
+    yes = "do not ask for confirmation", CLI_DESC_APP)
+  p <- cli_parse_cmd(args, "export GROUP", desc, flags = c("yes", "browser"),
     pos = c(GROUP = "export group to write GenBank files for"))
   if (is.null(p)) return(0L)
   o <- p$opts
@@ -675,14 +676,16 @@ cli_cmd_export <- function(args) {
   if (choice == "ask" && !cli_is_interactive()) cli_fail("--flagged ask needs a terminal; use stop, drop, or keep")
   proj <- open_project(o[["project"]] %||% ".")
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
-  cli_export(proj, p$pos[1], choice, isTRUE(o[["yes"]]))
+  cli_export(proj, p$pos[1], choice, isTRUE(o[["yes"]]), endpoint = o)
 }
 
 #' Export one group of an open project
 #' @param choice ask, stop, drop, or keep
 #' @param keep_confirmed TRUE when `keep` was already confirmed by the user
+#' @param endpoint app options (host, port, browser); the resolved endpoint is
+#'   kept in it after the first review in the app
 #' @noRd
-cli_export <- function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) {
+cli_export <- function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) {
   con <- proj$con
   live <- run_active(proj$path)
   if (!is.na(live)) cli_fail(paste0("A run is still in progress in this project: ", live))
@@ -754,6 +757,11 @@ cli_export <- function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE)
     message("Flagged by the outlier check:\n", paste(utils::capture.output(print(f, row.names = FALSE)), collapse = "\n"))
     if (choice == "ask") {
       choice <- cli_ask(sprintf("%d sample(s) flagged. What now?", length(flagged_ids)), CLI_FLAGGED_MENU)
+    }
+    if (choice == "review") {
+      endpoint$resolved <- endpoint$resolved %||% cli_app_endpoint(endpoint)
+      cli_run_app(proj$path, list(mode = "review", focus = list(stage = "export", group = group)), endpoint$resolved)
+      return(cli_export(proj, group, "ask", yes, keep_confirmed, endpoint))
     }
     if (choice %in% c("stop", "cancel")) {
       message("Nothing exported", if (choice == "stop") "; choose with --flagged drop or --flagged keep")
@@ -855,8 +863,8 @@ cli_cmd_auto <- function(args) {
     resume = "resume previous runs (default; --no-resume starts fresh)",
     submit = "submit as a scheduler job instead of running here",
     "dry-run" = "print what would run and stop",
-    yes = "do not ask for confirmation")
-  p <- cli_parse_cmd(args, "auto", desc, flags = c("resume", "submit", "dry-run", "yes"))
+    yes = "do not ask for confirmation", CLI_DESC_APP)
+  p <- cli_parse_cmd(args, "auto", desc, flags = c("resume", "submit", "dry-run", "yes", "browser"))
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos)) cli_fail(paste0("auto takes no arguments, got: ", paste(p$pos, collapse = " ")))
@@ -956,7 +964,8 @@ cli_cmd_auto <- function(args) {
   results <- integer()
   for (g in todo) {
     message("Exporting group: ", g)
-    results[g] <- tryCatch(cli_export(proj, g, flagged, yes, keep_confirmed = flagged == "keep"),
+    results[g] <- tryCatch(cli_export(proj, g, flagged, yes, keep_confirmed = flagged == "keep",
+                                      endpoint = o),
       mitopilot_needs_confirm = function(e) {
         message("Held '", g, "': needs confirmation (", paste(e$detail, collapse = "; "),
                 "); run 'mitopilot export ", g, " --yes' or 'mitopilot auto --yes' to proceed")

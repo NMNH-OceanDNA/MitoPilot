@@ -26,7 +26,7 @@ test_that("auto accepts clean units, parks the rest, exports, and exits 2", {
   f <- auto_fixture()
   calls <- new.env(); exported <- NULL
   local_mocked_bindings(run_pipeline = mock_runs(f, calls),
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) { exported <<- group; 0L })
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { exported <<- group; 0L })
   expect_equal(suppressMessages(cli_cmd_auto(c("--group", "g1", "--project", f$path, "--yes"))), 2L)
   expect_equal(calls$v, c("assemble", "annotate")); expect_equal(exported, "g1")
   st <- project_status(f$con)
@@ -44,7 +44,7 @@ test_that("a second auto launches no run and exports nothing new", {
   f <- auto_fixture()
   calls <- new.env(); n_exp <- 0L
   local_mocked_bindings(run_pipeline = mock_runs(f, calls),
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) {
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) {
       n_exp <<- n_exp + 1L
       DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = 1 WHERE export_group = ?", params = list(group))
       0L
@@ -58,7 +58,7 @@ test_that("a second auto launches no run and exports nothing new", {
 test_that("auto --dry-run launches and exports nothing", {
   f <- auto_fixture()
   local_mocked_bindings(run_pipeline = function(...) stop("must not launch"),
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) stop("must not export"))
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) stop("must not export"))
   out <- capture.output(st <- suppressMessages(cli_cmd_auto(c("--dry-run", "--project", f$path))))
   expect_equal(st, 0L); expect_true(any(grepl("nextflow", out)))
   expect_equal(auto_q(f, "SELECT SUM(assemble_lock) FROM assemble"), 0)
@@ -85,7 +85,7 @@ test_that("auto skips annotate when gene names are unconfirmed but still groups 
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 2")
   calls <- new.env(); exported <- character()
   local_mocked_bindings(run_pipeline = mock_runs(f, calls), annot_import_pending = function(...) TRUE,
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) { exported <<- c(exported, group); 0L })
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { exported <<- c(exported, group); 0L })
   suppressMessages(cli_cmd_auto(c("--group", "g1", "--project", f$path)))
   expect_length(calls$v, 0L); expect_equal(exported, "g1")
 })
@@ -95,7 +95,7 @@ test_that("auto exits 2 and says so when annotate was skipped for unconfirmed ge
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 2")
   calls <- new.env()
   local_mocked_bindings(run_pipeline = mock_runs(f, calls), annot_import_pending = function(...) TRUE,
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 0L)
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) 0L)
   msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))
   expect_equal(st, 2L)
   expect_true(any(grepl("Annotate did not run: imported gene names await confirmation in the app", msgs, fixed = TRUE)))
@@ -107,7 +107,7 @@ test_that("auto exits 2 when an assembly could not be locked because its output 
   unlink(file.path(f$dir_out, "B"), recursive = TRUE)
   calls <- new.env()
   local_mocked_bindings(run_pipeline = mock_runs(f, calls),
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 0L)
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) 0L)
   msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))
   expect_equal(st, 2L)
   expect_true(any(grepl("output_missing (1)", msgs, fixed = TRUE)))
@@ -146,11 +146,11 @@ test_that("units that can never be exported are not grouped and do not trigger a
 test_that("an export that returns 2 gives exit 2 when nothing is parked, 0 otherwise", {
   f <- clean_fixture()
   calls <- new.env()
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 2L)
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) 2L)
   expect_equal(suppressMessages(cli_cmd_auto(c("--group", "g1", "--project", f$path))), 2L)
   expect_equal(auto_q(f, "SELECT COUNT(*) FROM export WHERE export_group = 'g1'"), 2)
   g <- clean_fixture()
-  local_mocked_bindings(run_pipeline = mock_runs(g, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) 0L)
+  local_mocked_bindings(run_pipeline = mock_runs(g, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) 0L)
   expect_equal(suppressMessages(cli_cmd_auto(c("--group", "g1", "--project", g$path))), 0L)
 })
 
@@ -159,7 +159,7 @@ test_that("a failing annotate run exits 1 and groups nothing", {
   local_mocked_bindings(run_pipeline = function(project, workflow, ...) {
     if (workflow == "assemble") DBI::dbExecute(f$con, "UPDATE assemble SET assemble_switch = 2")
     list(status = if (workflow == "annotate") 1L else 0L, queued = 1L)
-  }, cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) stop("must not export"))
+  }, cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) stop("must not export"))
   expect_equal(suppressMessages(cli_cmd_auto(c("--project", f$path))), 1L)
   expect_equal(auto_q(f, "SELECT COUNT(*) FROM export WHERE export_group IS NOT NULL"), 0)
 })
@@ -174,7 +174,7 @@ test_that("an export that errors gives exit 1 and later groups still export", {
       if (workflow == "annotate") DBI::dbExecute(f$con, "UPDATE annotate SET partial = 'yes' WHERE ID = 'B'")
       r
     },
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) {
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) {
       if (group == "g1-complete") cli_fail("bad header")
       done <<- c(done, group); 0L
     })
@@ -187,7 +187,7 @@ test_that("an export that needs confirmation is held: exit 2, with the way forwa
   withr::local_options(MitoPilot.cli_interactive = FALSE)
   calls <- new.env()
   local_mocked_bindings(run_pipeline = mock_runs(f, calls),
-    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) { cli_confirm("Export anyway?", FALSE, detail = "NMNH values missing"); 0L })
+    cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { cli_confirm("Export anyway?", FALSE, detail = "NMNH values missing"); 0L })
   msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))
   expect_equal(st, 2L)
   expect_true(any(grepl("NMNH values missing", msgs, fixed = TRUE)))
@@ -197,7 +197,7 @@ test_that("an export that needs confirmation is held: exit 2, with the way forwa
 test_that("auto --yes is passed to export only when given", {
   f <- clean_fixture()
   calls <- new.env(); got <- list()
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) { got[[length(got) + 1L]] <<- yes; 0L })
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { got[[length(got) + 1L]] <<- yes; 0L })
   suppressMessages(cli_cmd_auto(c("--group", "g1", "--project", f$path)))
   expect_false(got[[1]])
   DBI::dbExecute(f$con, "UPDATE export SET export_group = NULL")
@@ -209,9 +209,17 @@ test_that("auto --flagged keep confirms once and tells export it is confirmed", 
   f <- clean_fixture()
   calls <- new.env(); got <- NULL
   withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = textConnection("y"))
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) { got <<- list(yes = yes, keep = keep_confirmed); 0L })
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { got <<- list(yes = yes, keep = keep_confirmed); 0L })
   suppressMessages(cli_cmd_auto(c("--flagged", "keep", "--group", "g1", "--project", f$path)))
   expect_true(got$keep); expect_false(got$yes)
+})
+
+test_that("auto passes the app options on to export", {
+  f <- clean_fixture()
+  calls <- new.env(); got <- NULL
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { got <<- endpoint; 0L })
+  suppressMessages(cli_cmd_auto(c("--group", "g1", "--host", "0.0.0.0", "--port", "4991", "--no-browser", "--project", f$path)))
+  expect_equal(got[c("host", "port", "browser")], list(host = "0.0.0.0", port = "4991", browser = FALSE))
 })
 
 test_that("auto --submit adds --yes to the job only when given", {
@@ -242,7 +250,7 @@ test_that("groups needing export: unstamped accepted units unless dropped on pur
 test_that("a group that got a new unit after its first export is exported on the next run", {
   f <- clean_fixture()
   calls <- new.env(); got <- character()
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) {
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) {
     got <<- c(got, group)
     if (length(got) == 1L) {
       DBI::dbExecute(f$con, "UPDATE export SET export_time_stamp = 5 WHERE ID = 'A'")
@@ -263,7 +271,7 @@ test_that("a group that got a new unit after its first export is exported on the
 test_that("a group whose export errored is retried, and a plain R error does not abort the chain", {
   f <- clean_fixture()
   calls <- new.env(); got <- character()
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE) {
+  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) {
     got <<- c(got, group); stop("plain failure")
   })
   msgs <- testthat::capture_messages(st <- cli_cmd_auto(c("--group", "g1", "--project", f$path)))

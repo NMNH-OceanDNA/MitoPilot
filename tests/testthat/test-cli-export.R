@@ -49,9 +49,9 @@ test_that("ask menu: drop, keep, cancel", {
     withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = textConnection(input))
     suppressMessages(cli_cmd_export(c("g1", "--project", f$path)))
   }
-  expect_equal(ask("1"), 2L); expect_equal(got$IDs, "A")
-  expect_equal(ask("3"), 2L); expect_null(got)
-  expect_equal(ask(c("2", "y")), 0L); expect_null(got$IDs)
+  expect_equal(ask("2"), 2L); expect_equal(got$IDs, "A")
+  expect_equal(ask("4"), 2L); expect_null(got)
+  expect_equal(ask(c("3", "y")), 0L); expect_null(got$IDs)
 })
 
 test_that("nothing flagged exports everything with the saved options", {
@@ -204,4 +204,62 @@ test_that("an export that fails after writing still logs the dropped units", {
   expect_equal(suppressMessages(cli_cmd_export(c("g1", "--flagged", "drop", "--project", f$path))), 1L)
   lg <- DBI::dbGetQuery(f$con, "SELECT ID, action FROM review_log")
   expect_equal(c(lg$ID, lg$action), c("B", "dropped"))
+})
+
+test_that("review in app is offered first and reruns the check afterwards", {
+  f <- local_export_fixture(ids = c("A", "B"))
+  n_flag <- 0; launched <- NULL; exported <- FALSE
+  local_mocked_bindings(
+    export_flags = function(project, group) {
+      n_flag <<- n_flag + 1
+      list(report = tempfile(), flagged = if (n_flag == 1) data.frame(ID = "A", gene = "cox1", why = "outlier")
+           else data.frame(ID = character(), gene = character(), why = character()))
+    },
+    cli_app_endpoint = function(opts) list(host = "127.0.0.1", port = 4989L, browser = FALSE),
+    cli_run_app = function(path, launch, endpoint) { launched <<- launch; TRUE },
+    export_files = function(...) { exported <<- TRUE; invisible() })
+  con <- textConnection("1"); withr::defer(close(con))
+  withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = con)
+  expect_equal(names(CLI_FLAGGED_MENU)[1], "review")
+  expect_equal(suppressMessages(cli_cmd_export(c("g1", "--project", f$path))), 0L)
+  expect_equal(launched$focus, list(stage = "export", group = "g1"))
+  expect_equal(n_flag, 2); expect_true(exported)
+  expect_equal(nrow(DBI::dbGetQuery(f$con, "SELECT * FROM review_log")), 0L)
+})
+test_that("still flagged after the app: prompt repeats; cancel exports nothing", {
+  f <- local_export_fixture(ids = c("A", "B"))
+  n_app <- 0; exported <- FALSE
+  local_mocked_bindings(
+    export_flags = function(project, group) {
+      list(report = tempfile(), flagged = data.frame(ID = "A", gene = "cox1", why = "outlier"))
+    },
+    cli_app_endpoint = function(opts) list(host = "127.0.0.1", port = 4989L, browser = FALSE),
+    cli_run_app = function(path, launch, endpoint) { n_app <<- n_app + 1; TRUE },
+    export_files = function(...) { exported <<- TRUE; invisible() })
+  con <- textConnection(c("1", "4")); withr::defer(close(con))
+  withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = con)
+  expect_equal(suppressMessages(cli_cmd_export(c("g1", "--project", f$path))), 2L)
+  expect_equal(n_app, 1); expect_false(exported)
+})
+test_that("--flagged review is not a scripted choice", {
+  f <- local_export_fixture(ids = c("A", "B"))
+  expect_equal(cli_main(c("export", "g1", "--project", f$path, "--flagged", "review")), 1L)
+})
+test_that("one endpoint for repeated reviews", {
+  f <- local_export_fixture(ids = c("A", "B"))
+  n_flag <- 0; n_ep <- 0; eps <- list(); exported <- FALSE
+  local_mocked_bindings(
+    export_flags = function(project, group) {
+      n_flag <<- n_flag + 1
+      list(report = tempfile(), flagged = if (n_flag <= 2) data.frame(ID = "A", gene = "cox1", why = "outlier")
+           else data.frame(ID = character(), gene = character(), why = character()))
+    },
+    cli_app_endpoint = function(opts) { n_ep <<- n_ep + 1; list(host = "127.0.0.1", port = 4989L, browser = FALSE) },
+    cli_run_app = function(path, launch, endpoint) { eps[[length(eps) + 1]] <<- endpoint; TRUE },
+    export_files = function(...) { exported <<- TRUE; invisible() })
+  con <- textConnection(c("1", "1")); withr::defer(close(con))
+  withr::local_options(MitoPilot.cli_interactive = TRUE, MitoPilot.cli_input = con)
+  expect_equal(suppressMessages(cli_cmd_export(c("g1", "--port", "4989", "--project", f$path))), 0L)
+  expect_equal(n_ep, 1); expect_equal(n_flag, 3); expect_length(eps, 2)
+  expect_identical(eps[[1]], eps[[2]]); expect_true(exported)
 })
