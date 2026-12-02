@@ -59,6 +59,10 @@ cli_run_app <- function(path, launch, endpoint) {
   }, interrupt = function(e) {
     message("App stopped.")
     FALSE
+  }, error = function(e) {
+    if (!grepl("Failed to create server", conditionMessage(e), fixed = TRUE)) stop(e)
+    cli_fail(paste0("Could not start the app on ", endpoint$host, " port ", endpoint$port,
+                    ": the port is in use or the address is not on this machine; pick another with --port or --host"))
   })
   invisible(ok)
 }

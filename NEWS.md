@@ -4,6 +4,12 @@
 
 - **New: settings from the command line.** `mitopilot opts` lists, shows, and changes settings sets, gives sets to samples, and has a guided editor (`opts edit`) that also prints the matching one-line command. `opts export` and `opts apply` move every set between projects as a JSON settings file, and `mitopilot init --settings FILE` starts a project from one. See the "Settings" section of `vignette("Command-Line")`.
 
+- **New: `mitopilot review`.** Walks through the parked samples one at a time in the terminal. For each one you can open the app on that sample, run it again with the same or another settings set, accept it anyway (logged as an override, with an optional reason), put it on hold, or skip it. After the app closes, the terminal says what changed. Over SSH or on a cluster it prints a tunnel command and a link, and it keeps one port for the whole walk-through. See "Reviewing parked samples" in `vignette("Command-Line")`.
+
+- **New: `mitopilot app`.** Opens a project in the app from the terminal, with `--host`, `--port`, and `--no-browser` for remote machines. When the app is started from the command line, Update is switched off (start runs with `mitopilot run`); everything else, including every settings window, works as usual.
+
+- **New: "review in app" at export.** When `mitopilot export` finds flagged samples at a terminal, it can open the app's outlier review for the group. Nothing is exported from the app; after you close it, the export starts again in the terminal with your changes. `mitopilot auto` never opens the app.
+
 - **Settings windows store CPUs and memory as whole numbers.** A value with a fraction, such as 1.6 GB of memory, is now rounded to the nearest whole number (2) when a settings set is saved, and so are the other whole-number settings. Before, it was stored as typed.
 
 - **New: `install_cli()`.** Writes the `mitopilot` command into a folder on your `PATH` (default `~/.local/bin`).

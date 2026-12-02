@@ -32,6 +32,17 @@ test_that("cli_run_app refuses during a run and sets options only while running"
   local_mocked_bindings(run_active = function(path) "run_x")
   expect_error(cli_run_app(f$path, l, list(host = "127.0.0.1", port = 4997L, browser = FALSE)), "still in progress")
 })
+test_that("cli_run_app: port taken at bind time is a plain refusal, state restored", {
+  f <- local_project_fixture("A")
+  local_mocked_bindings(run_app = function(...) "app", cli_shiny_run = function(app) stop("Failed to create server"))
+  wd <- getwd(); l <- list(mode = "app", focus = NULL)
+  e <- tryCatch(cli_run_app(f$path, l, list(host = "127.0.0.1", port = 4994L, browser = FALSE)), error = function(e) e)
+  expect_s3_class(e, "mitopilot_cli_error")
+  expect_match(conditionMessage(e), "port 4994")
+  expect_equal(getwd(), wd); expect_null(getOption("MitoPilot.launch"))
+  local_mocked_bindings(cli_shiny_run = function(app) stop("other problem"))
+  expect_error(cli_run_app(f$path, l, list(host = "127.0.0.1", port = 4993L, browser = FALSE)), "other problem")
+})
 test_that("app command parses --no-browser and returns 0", {
   f <- local_project_fixture("A"); got <- NULL
   local_mocked_bindings(cli_run_app = function(path, launch, endpoint) { got <<- list(launch, endpoint); TRUE })

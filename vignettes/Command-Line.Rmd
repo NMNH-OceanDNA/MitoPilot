@@ -26,9 +26,10 @@ using the CLI, open it in the app to fix a parked sample, then go back to the CL
 can also do it the other way round.
 
 <div class="alert alert-note">
-<strong>Note.</strong> A guided review walk-through is planned but not here
-yet. Until then, review parked samples in the app, as usual. Settings can be
-changed from the terminal; see [Settings](#settings).
+<strong>Note.</strong> <code>mitopilot review</code> walks you through the
+parked samples one at a time and can open the app on each one; see
+[Reviewing parked samples](#reviewing-parked-samples). Settings can be changed
+from the terminal; see [Settings](#settings).
 </div>
 
 # Getting the `mitopilot` command
@@ -108,6 +109,24 @@ mitopilot status
 
 `auto` can take a while on a laptop. Use `mitopilot auto --dry-run` to see what
 it would do without running anything.
+
+All commands at a glance (`mitopilot COMMAND --help` lists the options of each):
+
+| Command | What it does |
+|---|---|
+| `init` | Start a project, or one of the test projects |
+| `auto` | Run every step in order and export what passes |
+| `status` | Show where every sample is |
+| `run` | Run one pipeline step, assemble or annotate |
+| `review` | Walk through the parked samples one at a time |
+| `app` | Open the project in the app |
+| `accept`, `hold`, `requeue` | Accept parked samples, hold them, or send them back to run again |
+| `rules` | Show or change the two quality-check switches |
+| `group` | Put accepted samples into an export group |
+| `metadata` | Fetch sample metadata from online sources |
+| `export` | Write GenBank files for one export group |
+| `opts` | Show and change settings sets |
+| `cluster` | Set up and check a cluster profile |
 
 # How `auto` works
 
@@ -213,8 +232,10 @@ Samples that are only waiting do not count.
 # Dealing with parked samples
 
 For anything that needs eyes, such as picking between assembly paths or fixing
-a gene boundary, open the project in the app as usual. Everything you do there
-is picked up by the next `mitopilot auto`.
+a gene boundary, use `mitopilot review` (see
+[Reviewing parked samples](#reviewing-parked-samples)), or open the project in
+the app as usual. Everything you do there is picked up by the next
+`mitopilot auto`.
 
 For the rest, three commands cover it. Name samples by ID, or as
 `ID:path:scaffold` to pick one annotation unit of a sample that has several.
@@ -240,6 +261,188 @@ mitopilot requeue S04
 
 Every override is written to a review log in the project, with the checks that
 failed, your reason, and the time. Nothing gets past a failed check silently.
+
+# Reviewing parked samples
+
+`mitopilot review` goes through the parked samples one at a time. For each one
+it shows the failed quality checks and asks what to do:
+
+| Choice | What it does |
+|---|---|
+| open in app | Opens the app on this sample (see below). When you close the browser tab, the terminal says what changed for the sample and moves on. |
+| run again | Sends the sample back to run again, with the same settings or with another settings set of a stage you pick. Nothing runs yet; the summary at the end prints the `mitopilot run` command to use. |
+| accept anyway | Accepts the sample even though it failed a check. You can type a reason, and it is logged as an override, as with `mitopilot accept --override`. Not offered for a sample whose step failed, that is on hold, or whose output files are missing. |
+| put on hold | Holds the sample, as with `mitopilot hold`. Not offered for a sample that is already on hold. |
+| skip | Leaves the sample parked and moves on. |
+| quit | Stops here. |
+
+Each choice is saved as soon as you make it, so quitting part way loses
+nothing. Parked assemblies come first, then parked annotations. At the end, a
+summary line counts what you did and, when samples are waiting to run, prints
+the command that runs them. `review` exits with status 0 when nothing is left
+parked and 2 otherwise. It needs a terminal; in a script it stops with status 1
+and points to `mitopilot accept --override`, `hold`, and `requeue`.
+
+`--stage assemble` or `--stage annotate` limits the walk-through to one stage,
+and `--samples S01,S02` to some samples (by ID, or `ID:path:scaffold` for one
+annotation unit).
+
+A session on the reads test project. Typed answers are shown after `>`, and
+lines the app prints while it is open are cut short:
+
+```
+$ mitopilot review --no-browser
+[1 of 3] SRR21844202  stage: assemble  failed quality checks: multiple_paths
+What now?
+  1) open in app
+  2) run again (same or different settings)
+  3) accept anyway (logged as an override)
+  4) put on hold
+  5) skip
+  6) quit
+> 1
+Opening the app. Close the browser tab when you are done; this command continues afterwards.
+...
+Then open in your browser:
+
+  http://localhost:4962
+...
+SRR21844202: accepted at assemble; annotate: Ready to run
+[2 of 3] SRR22396758  stage: assemble  failed quality checks: failed,linear,low_coverage
+What now?
+  1) open in app
+  2) run again (same or different settings)
+  3) put on hold
+  4) skip
+  5) quit
+> 2
+Run again with:
+  1) same settings
+  2) pre settings
+  3) assemble settings
+  4) blast settings
+  5) back
+> 1
+[3 of 3] SRR22396794  stage: assemble  failed quality checks: linear
+What now?
+  1) open in app
+  2) run again (same or different settings)
+  3) accept anyway (logged as an override)
+  4) put on hold
+  5) skip
+  6) quit
+> 3
+Reason (optional): linear, but covers the whole reference
+Accepted 2, queued to run again 1, put on hold 0, skipped 0; still parked 0
+Run them with: mitopilot run assemble and mitopilot run annotate
+```
+
+In the app, the first sample's two assembly paths were shown in its details
+window; one path was ignored and the sample locked there. The second sample
+failed to assemble, so there was nothing to accept and "accept anyway" was not
+offered.
+
+## Opening the app on a sample
+
+"open in app" starts the app on the sample: the right tab, the table filtered
+to the sample, and its details window open. If the sample has no details
+window, for example because its assembly failed and left nothing to show, a
+notice says so and the table stays filtered. This is only a starting point.
+You can close the window, clear the filter, open other samples, and change
+settings in any settings window, as in a normal app session.
+
+The terminal waits while the app is open. When you close the browser tab (all
+of them, if you opened more than one), the app stops by itself and the
+walk-through goes on. It prints what changed for the sample, such as
+`SRR21844202: accepted at assemble; annotate: Ready to run` or
+`SRR22396794: still parked (linear)`. If what you did in the app sent other
+samples back to run again, for example by giving another sample a new
+settings set, it adds a line such as `1 other unit(s) queued to run again`.
+
+If you never open the link, or want the terminal back, press Ctrl-C. The
+command says `App stopped.` and shows the same sample's menu again.
+
+The app does not open while a pipeline run is in progress in the project, and
+the command changes nothing in the project while the app is open.
+
+## What is switched off in the app
+
+When the app is started from the command line, two buttons are greyed out.
+Hover over one to see why.
+
+- **Update** is off, so no pipeline run starts while the terminal is waiting
+  on the app. Start runs with `mitopilot run` or `mitopilot auto` after
+  closing the app; the terminal then shows the run and what it parked.
+- **Export Data** is off when the app is opened from `review` or from the
+  export review (below), because the export goes on in the terminal.
+
+Everything else works as usual, including every settings window.
+
+## Working on a remote machine
+
+When you are logged in over SSH, or on a cluster node with no display, no
+browser opens. The app listens on all of the machine's addresses (`0.0.0.0`),
+and the terminal prints a tunnel command and a link instead, for example:
+
+```
+To reach it from your laptop, open a tunnel:
+
+  ssh -N -L 4961:node12:4961 you@login.cluster.edu
+
+Then open in your browser:
+
+  http://localhost:4961
+```
+
+Run the tunnel command on your laptop, then open the link there. The
+walk-through uses the same port for every sample, so the tunnel you opened for
+the first sample works for the rest. Keep it open, and open the link again
+each time the terminal says the app is open.
+
+Three options change this, on `review`, `app`, and `export`:
+
+- `--host ADDRESS`: the address the app listens on (default `127.0.0.1` on a
+  desktop, `0.0.0.0` over SSH or on a cluster).
+- `--port N`: the port, a whole number from 1024 to 65535 (default: a free
+  port). A port that is already in use is refused before anything starts, for
+  example `Port 4964 is already in use; pick another with --port`.
+- `--no-browser`: print the link instead of opening a browser, also on a
+  desktop. `--browser` opens one even over SSH.
+
+## Opening the app without a walk-through
+
+`mitopilot app` opens the project in the app from the terminal, with the same
+`--host`, `--port`, and `--no-browser` options. Only Update is switched off.
+Close the browser tab or press Ctrl-C to get the terminal back.
+
+```{bash eval=FALSE}
+mitopilot app --project my_project
+mitopilot app --port 8123 --no-browser    # on a remote machine, with a fixed port
+```
+
+## Review in app at export
+
+When `mitopilot export GROUP` runs at a terminal and the outlier check flags
+samples, the first choice it offers is "review in app":
+
+```
+4 sample(s) flagged. What now?
+  1) review in app
+  2) drop flagged samples, export the rest
+  3) keep all (logged as an override)
+  4) cancel, export nothing
+```
+
+It opens the app on the Export tab with the outlier review window for the
+group, where you can fix the flagged genes. Nothing is exported from the app:
+the review window's main button reads "Done reviewing", and Export Data is
+switched off. When you close the browser tab, the export starts again in the
+terminal with your changes: the outlier check runs again and, if samples are
+still flagged, the same question comes back. Choose "cancel" to stop without
+writing any files (status 2).
+
+`mitopilot auto` never opens the app. At export it does only what `--flagged`
+says (`stop`, `drop`, or `keep`), so it can run unattended.
 
 # Grouping and export
 
@@ -271,7 +474,7 @@ do with samples the check flags:
 
 | Value | What happens |
 |---|---|
-| `ask` | Ask you in the terminal (the default when you are at a terminal). |
+| `ask` | Ask you in the terminal (the default when you are at a terminal). One choice opens the outlier review in the app; see [Review in app at export](#review-in-app-at-export). |
 | `stop` | Export nothing and exit with status 2 (the default in scripts and in `auto`). |
 | `drop` | Leave the flagged samples out and export the rest. Exits with status 2, as a reminder that samples were left out. |
 | `keep` | Export everything, flagged samples included. This is logged as an override and needs confirmation (or `--yes`). |
@@ -655,9 +858,3 @@ Other points for scripts:
 
 The Run Reports window in the app shows "Command line" in its Launched column
 for these runs, so you can tell them from runs started in the app.
-
-# What is coming later
-
-A guided walk-through for reviewing parked samples is planned for a later
-release. Until then, review parked samples in the app. The two ways of working
-share the same project, so you can switch at any time.
