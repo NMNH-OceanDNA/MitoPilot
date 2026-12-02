@@ -8,7 +8,7 @@
 
 - **New: `mitopilot app`.** Opens a project in the app from the terminal, with `--host`, `--port`, and `--no-browser` for remote machines. When the app is started from the command line, Update is switched off (start runs with `mitopilot run`); everything else, including every settings window, works as usual.
 
-- **New: "review in app" at export.** When `mitopilot export` finds flagged samples at a terminal, it can open the app's outlier review for the group. Nothing is exported from the app; after you close it, the export starts again in the terminal with your changes. `mitopilot auto` never opens the app.
+- **New: "review in app" at export.** When `mitopilot export` finds flagged samples at a terminal, it can open the app's outlier review for the group. Nothing is exported from the app; after you close it, the export starts again in the terminal with the changes you saved. `mitopilot auto` never opens the app.
 
 - **Settings windows store CPUs and memory as whole numbers.** A value with a fraction, such as 1.6 GB of memory, is now rounded to the nearest whole number (2) when a settings set is saved, and so are the other whole-number settings. Before, it was stored as typed.
 
