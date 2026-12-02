@@ -399,6 +399,11 @@ walk-through uses the same port for every sample, so the tunnel you opened for
 the first sample works for the rest. Keep it open, and open the link again
 each time the terminal says the app is open.
 
+On a shared machine that is not a cluster node, anyone on its network can reach
+the app while it is open. Add `--host 127.0.0.1` to keep it to yourself, and
+tunnel to `localhost` instead of the machine's name, for example
+`ssh -N -L 4961:localhost:4961 you@shared.machine.edu`.
+
 Three options change this, on `review`, `app`, and `export`:
 
 - `--host ADDRESS`: the address the app listens on (default `127.0.0.1` on a
@@ -407,7 +412,8 @@ Three options change this, on `review`, `app`, and `export`:
   port). A port that is already in use is refused before anything starts, for
   example `Port 4964 is already in use; pick another with --port`.
 - `--no-browser`: print the link instead of opening a browser, also on a
-  desktop. `--browser` opens one even over SSH.
+  desktop. On a desktop, ignore the tunnel lines it prints and just open the
+  link. `--browser` opens one even over SSH.
 
 ## Opening the app without a walk-through
 
@@ -437,9 +443,11 @@ It opens the app on the Export tab with the outlier review window for the
 group, where you can fix the flagged genes. Nothing is exported from the app:
 the review window's main button reads "Done reviewing", and Export Data is
 switched off. When you close the browser tab, the export starts again in the
-terminal with your changes: the outlier check runs again and, if samples are
-still flagged, the same question comes back. Choose "cancel" to stop without
-writing any files (status 2).
+terminal with the changes you saved: the outlier check runs again and, if
+samples are still flagged, the same question comes back. Marking a gene
+resolved in the app is not remembered by the terminal, so if the flags look
+harmless, choose "keep all", which is logged as an override. Choose "cancel" to
+stop without writing any files (status 2).
 
 `mitopilot auto` never opens the app. At export it does only what `--flagged`
 says (`stop`, `drop`, or `keep`), so it can run unattended.

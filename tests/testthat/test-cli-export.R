@@ -263,3 +263,15 @@ test_that("one endpoint for repeated reviews", {
   expect_equal(n_ep, 1); expect_equal(n_flag, 3); expect_length(eps, 2)
   expect_identical(eps[[1]], eps[[2]]); expect_true(exported)
 })
+test_that("a bad --port is refused before any prompt, also with nothing flagged", {
+  f <- local_export_fixture(ids = c("A", "B"))
+  calls <- 0
+  hit <- function(...) { calls <<- calls + 1; stop("too late") }
+  local_mocked_bindings(export_flags = hit, export_files = hit, cli_ask = hit, cli_confirm = hit)
+  withr::local_options(MitoPilot.cli_interactive = TRUE)
+  expect_equal(suppressMessages(cli_main(c("export", "g1", "--port", "80", "--project", f$path))), 1L)
+  expect_equal(calls, 0)
+  local_mocked_bindings(export_flags = flagged_none, export_files = hit)
+  expect_equal(suppressMessages(cli_main(c("export", "g1", "--port", "80", "--project", f$path))), 1L)
+  expect_equal(calls, 0)
+})

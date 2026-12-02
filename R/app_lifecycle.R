@@ -7,6 +7,7 @@
 #' @noRd
 .mitopilot_app <- new.env(parent = emptyenv())
 .mitopilot_app$active_sessions <- 0L
+.mitopilot_app$launch <- 0L
 
 #' Track a session and stop the app once all sessions have closed
 #'
@@ -20,11 +21,14 @@
 #'
 #' @noRd
 register_app_lifecycle <- function(session, grace = 5) {
+  launch <- .mitopilot_app$launch
   .mitopilot_app$active_sessions <- .mitopilot_app$active_sessions + 1L
   session$onSessionEnded(function() {
+    # a session left over from an earlier command-line launch
+    if (launch != .mitopilot_app$launch) return()
     .mitopilot_app$active_sessions <- .mitopilot_app$active_sessions - 1L
     later::later(function() {
-      if (.mitopilot_app$active_sessions <= 0L) {
+      if (launch == .mitopilot_app$launch && .mitopilot_app$active_sessions <= 0L) {
         message("No active sessions. Stopping app.")
         shiny::stopApp()
       }

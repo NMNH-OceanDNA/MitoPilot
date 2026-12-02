@@ -43,6 +43,23 @@ test_that("cli_run_app: port taken at bind time is a plain refusal, state restor
   local_mocked_bindings(cli_shiny_run = function(app) stop("other problem"))
   expect_error(cli_run_app(f$path, l, list(host = "127.0.0.1", port = 4993L, browser = FALSE)), "other problem")
 })
+test_that("a tab left open by Ctrl-C cannot stop the next launch", {
+  f <- local_project_fixture("A")
+  stops <- 0; ends <- list()
+  local_mocked_bindings(stopApp = function(...) stops <<- stops + 1, .package = "shiny")
+  withr::defer(.mitopilot_app$active_sessions <- 0L)
+  tab <- function() register_app_lifecycle(list(onSessionEnded = function(f) ends[[length(ends) + 1]] <<- f), grace = 0)
+  ep <- list(host = "127.0.0.1", port = 4992L, browser = FALSE); l <- list(mode = "app", focus = NULL)
+  local_mocked_bindings(run_app = function(...) "app", cli_shiny_run = function(app) tab())
+  cli_run_app(f$path, l, ep)
+  local_mocked_bindings(cli_shiny_run = function(app) {
+    ends[[1]](); later::run_now()
+    expect_equal(stops, 0)
+    tab(); ends[[2]](); later::run_now()
+    expect_equal(stops, 1)
+  })
+  cli_run_app(f$path, l, ep)
+})
 test_that("app command parses --no-browser and returns 0", {
   f <- local_project_fixture("A"); got <- NULL
   local_mocked_bindings(cli_run_app = function(path, launch, endpoint) { got <<- list(launch, endpoint); TRUE })

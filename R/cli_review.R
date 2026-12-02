@@ -45,27 +45,40 @@ cli_review_rows <- function(st, u) {
   st[i, , drop = FALSE]
 }
 
+#' @return list(lines, outcome)
 #' @noRd
 cli_review_change <- function(before, after, u) {
   lab <- cli_unit_label(u)
   r <- cli_review_rows(after, u)
   same <- r[r$stage == u$stage[1], , drop = FALSE]
-  first <- if (nrow(r) == 0L) {
-    paste0(lab, ": no longer in the project")
+  if (nrow(r) == 0L) {
+    outcome <- "gone"
+    first <- paste0(lab, ": no longer in the project")
   } else if (nrow(same) == 0L || (nrow(same) && same$locked[1])) {
     moved <- r[r$stage != u$stage[1], , drop = FALSE]
+    stages <- c("assemble", "annotate", "export")
     if (nrow(moved) == 0L) {
-      paste0(lab, ": accepted")
+      outcome <- "accepted"
+      first <- paste0(lab, ": accepted")
     } else {
       what <- if (nzchar(moved$failed_checks[1])) moved$failed_checks[1] else moved$state[1]
-      paste0(lab, ": accepted at ", u$stage[1], "; ", moved$stage[1], ": ", what)
+      if (match(moved$stage[1], stages) > match(u$stage[1], stages)) {
+        outcome <- "accepted"
+        first <- paste0(lab, ": accepted at ", u$stage[1], "; ", moved$stage[1], ": ", what)
+      } else {
+        outcome <- "sent_back"
+        first <- paste0(lab, ": sent back to ", moved$stage[1], " (", what, ")")
+      }
     }
   } else if (nzchar(same$failed_checks[1])) {
-    paste0(lab, ": still parked (", same$failed_checks[1], ")")
+    outcome <- "parked"
+    first <- paste0(lab, ": still parked (", same$failed_checks[1], ")")
   } else if (isTRUE(same$waiting[1])) {
-    paste0(lab, ": queued to run again")
+    outcome <- "queued"
+    first <- paste0(lab, ": queued to run again")
   } else {
-    paste0(lab, ": no longer parked")
+    outcome <- "cleared"
+    first <- paste0(lab, ": no longer parked")
   }
   mine <- cli_review_rows(after, u)
   was <- before$waiting %in% TRUE
@@ -73,8 +86,16 @@ cli_review_change <- function(before, after, u) {
   k <- function(x) paste(x$ID, x$path, x$scaffold)
   newly <- now & !k(after) %in% k(before)[was] & !k(after) %in% k(mine)
   n <- sum(newly)
-  if (n > 0L) c(first, sprintf("%d other unit(s) queued to run again", n)) else first
+  lines <- if (n > 0L) c(first, sprintf("%d other unit(s) queued to run again", n)) else first
+  list(lines = lines, outcome = outcome)
 }
+
+CLI_BLOCKED_WHY <- c(
+  multiple_paths = "another path of this sample is or would be accepted; open the sample in the app and keep one path",
+  output_missing = "its assembly output is missing; run it again",
+  assembly_not_accepted = "its assembly is not accepted yet",
+  unknown_unit = "it is no longer in the project"
+)
 
 #' Settings sets a unit could move to, per settings stage that applies
 #' @noRd
@@ -174,14 +195,15 @@ cli_cmd_review <- function(args) {
       if (!isTRUE(done)) next
       after <- project_status(con, proj$dir_out)
       out <- cli_review_change(before, after, u)
-      message(paste(out, collapse = "\n"))
-      if (grepl(": accepted", out[1], fixed = TRUE)) n[["accepted"]] <- n[["accepted"]] + 1L
-      if (grepl(": queued", out[1], fixed = TRUE)) n[["queued"]] <- n[["queued"]] + 1L
+      message(paste(out$lines, collapse = "\n"))
+      if (out$outcome %in% c("accepted", "queued")) n[[out$outcome]] <- n[[out$outcome]] + 1L
     } else if (pick == "accept") {
       reason <- trimws(cli_readline("Reason (optional): "))
       r <- override_accept(con, proj$dir_out, u$stage, u, reason = if (nzchar(reason)) reason else NA)
       if (nrow(r$blocked)) {
-        message("Could not accept: ", paste(r$blocked$reasons, collapse = ", "))
+        why <- CLI_BLOCKED_WHY[r$blocked$reasons]
+        why[is.na(why)] <- r$blocked$reasons[is.na(why)]
+        message("Could not accept: ", paste(cli_unit_why(r$blocked, why), collapse = ", "))
         next
       }
       n[["accepted"]] <- n[["accepted"]] + 1L

@@ -674,6 +674,7 @@ cli_cmd_export <- function(args) {
   choice <- o[["flagged"]] %||% if (cli_is_interactive()) "ask" else "stop"
   if (!choice %in% c("ask", "stop", "drop", "keep")) cli_fail("--flagged must be one of: ask, stop, drop, keep")
   if (choice == "ask" && !cli_is_interactive()) cli_fail("--flagged ask needs a terminal; use stop, drop, or keep")
+  if (!is.null(o[["port"]]) || !is.null(o[["host"]])) o$resolved <- cli_app_endpoint(o)
   proj <- open_project(o[["project"]] %||% ".")
   on.exit(DBI::dbDisconnect(proj$con), add = TRUE)
   cli_export(proj, p$pos[1], choice, isTRUE(o[["yes"]]), endpoint = o)
@@ -863,8 +864,8 @@ cli_cmd_auto <- function(args) {
     resume = "resume previous runs (default; --no-resume starts fresh)",
     submit = "submit as a scheduler job instead of running here",
     "dry-run" = "print what would run and stop",
-    yes = "do not ask for confirmation", CLI_DESC_APP)
-  p <- cli_parse_cmd(args, "auto", desc, flags = c("resume", "submit", "dry-run", "yes", "browser"))
+    yes = "do not ask for confirmation")
+  p <- cli_parse_cmd(args, "auto", desc, flags = c("resume", "submit", "dry-run", "yes"))
   if (is.null(p)) return(0L)
   o <- p$opts
   if (length(p$pos)) cli_fail(paste0("auto takes no arguments, got: ", paste(p$pos, collapse = " ")))
@@ -964,8 +965,7 @@ cli_cmd_auto <- function(args) {
   results <- integer()
   for (g in todo) {
     message("Exporting group: ", g)
-    results[g] <- tryCatch(cli_export(proj, g, flagged, yes, keep_confirmed = flagged == "keep",
-                                      endpoint = o),
+    results[g] <- tryCatch(cli_export(proj, g, flagged, yes, keep_confirmed = flagged == "keep"),
       mitopilot_needs_confirm = function(e) {
         message("Held '", g, "': needs confirmation (", paste(e$detail, collapse = "; "),
                 "); run 'mitopilot export ", g, " --yes' or 'mitopilot auto --yes' to proceed")

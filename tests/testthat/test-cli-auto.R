@@ -214,14 +214,6 @@ test_that("auto --flagged keep confirms once and tells export it is confirmed", 
   expect_true(got$keep); expect_false(got$yes)
 })
 
-test_that("auto passes the app options on to export", {
-  f <- clean_fixture()
-  calls <- new.env(); got <- NULL
-  local_mocked_bindings(run_pipeline = mock_runs(f, calls), cli_export = function(proj, group, choice, yes = FALSE, keep_confirmed = FALSE, endpoint = NULL) { got <<- endpoint; 0L })
-  suppressMessages(cli_cmd_auto(c("--group", "g1", "--host", "0.0.0.0", "--port", "4991", "--no-browser", "--project", f$path)))
-  expect_equal(got[c("host", "port", "browser")], list(host = "0.0.0.0", port = "4991", browser = FALSE))
-})
-
 test_that("auto --submit adds --yes to the job only when given", {
   f <- auto_fixture("slurm")
   local_mocked_bindings(cli_self_command = function() "/x/mitopilot")

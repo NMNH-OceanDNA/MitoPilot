@@ -52,6 +52,8 @@ cli_run_app <- function(path, launch, endpoint) {
   on.exit(setwd(old_wd), add = TRUE)
   old_opts <- options(MitoPilot.launch = launch, MitoPilot.db = file.path(path, ".sqlite"))
   on.exit(options(old_opts), add = TRUE)
+  .mitopilot_app$launch <- .mitopilot_app$launch + 1L
+  .mitopilot_app$active_sessions <- 0L
   message("Opening the app. Close the browser tab when you are done; this command continues afterwards.")
   ok <- tryCatch({
     cli_shiny_run(run_app(host = endpoint$host, port = endpoint$port, launch.browser = endpoint$browser))
