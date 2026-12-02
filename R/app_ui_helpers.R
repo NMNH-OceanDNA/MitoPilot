@@ -39,7 +39,10 @@ mp_filter_picker <- function(id, label, choices, selected = choices, width = "15
       `select-all-text` = "All",
       `deselect-all-text` = "None",
       `selected-text-format` = "count > 1",
-      `count-selected-text` = "{0} of {1}"
+      `count-selected-text` = "{0} of {1}",
+      # Font Awesome tick: the default glyphicon font does not load on some servers
+      `icon-base` = "fa",
+      `tick-icon` = "fa-check"
     )
   )
 }
