@@ -802,7 +802,7 @@ is_join_member <- function(notes) {
 #' @noRd
 join_copy_row <- function(annotations) {
   grp <- join_group_id(annotations$notes)
-  is.na(grp) | !duplicated(paste(annotations$contig, grp))
+  is.na(grp) | !duplicated(paste(annotations[["contig"]], grp))
 }
 
 #' "contig group" key of each JOIN member, NA for non-members
@@ -811,7 +811,7 @@ join_copy_row <- function(annotations) {
 #' @noRd
 join_group_key <- function(annotations) {
   g <- join_group_id(annotations$notes)
-  ifelse(is.na(g), NA_character_, paste(annotations$contig, g))
+  ifelse(is.na(g), NA_character_, paste(annotations[["contig"]], g))
 }
 
 #' 5'-most (five) and 3'-most (three) member of each JOIN group
