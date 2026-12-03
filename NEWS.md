@@ -2,6 +2,8 @@
 
 Released 2026-11-18. Container: `macguigand/mitopilot:1.6.0`
 
+- **Fix: moving a gene end onto a valid start or stop codon now clears its partial flag.** In the Annotate details alignment editor, a 5' or 3' partial flag set by curation stayed on after the end was moved to a valid codon (or trimmed with poly-A stop), and had to be cleared by hand. The flag, the 5'/3' button, and the table badge now clear on the move. Moving an end onto a codon that is not valid for the gene (possible with "single codon" on) now sets the flag as well. Ends on the edge of a linear contig, and genes that start out of frame, keep their flag. Nudging an rRNA boundary no longer flags that end partial on every move; like curation, the editor now flags an rRNA end only when it sits on the edge of a linear contig (the 5'/3' buttons still flag it by hand). The feature table row now shows the new position, length, and partial badge after every move.
+
 - **Fix: tick marks in the table filter dropdowns showed as empty squares on some servers.** In the Lock, State, and other filter dropdowns, the tick beside each selected choice used a font that did not load in some setups (seen with RStudio Server). The ticks now use the same icon font as the rest of the app.
 
 - **User annotations: GFF files with no `ID` or `Parent` attributes import correctly.** Files such as Geneious exports, where features carry only a `Name`, had every feature named after the first row in the file. Each feature now keeps its own name. Recreate affected projects with `force = TRUE`. `vignette("Your-Own-Annotations")` gains an "Accepted gene names" table.
