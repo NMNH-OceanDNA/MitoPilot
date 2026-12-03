@@ -3353,6 +3353,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       rv$annotations$pos2[selected()] <- pos2
       rv$annotations$length[selected()] <- circ_edit_len(pos1, pos2, rv$editing$assembly)
       rv$annotations$start_codon[selected()] <- unname(codon)
+      sync_partial("5")
     }))
     observeEvent(input$`start-add`, {
       step_one <<- identical(input$`start-add`, "one")
@@ -3415,6 +3416,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       rv$annotations$pos2[selected()] <- pos2
       rv$annotations$length[selected()] <- circ_edit_len(pos1, pos2, rv$editing$assembly)
       rv$annotations$start_codon[selected()] <- unname(codon)
+      sync_partial("5")
     }))
     observeEvent(input$`start-minus`, {
       step_one <<- identical(input$`start-minus`, "one")
@@ -3500,6 +3502,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       rv$annotations$pos2[selected()] <- pos2
       rv$annotations$length[selected()] <- circ_edit_len(pos1, pos2, rv$editing$assembly)
       rv$annotations$stop_codon[selected()] <- unname(codon)
+      sync_partial("3")
     }))
     observeEvent(input$`stop-add`, {
       step_one <<- identical(input$`stop-add`, "one")
@@ -3589,6 +3592,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       rv$annotations$pos2[selected()] <- pos2
       rv$annotations$length[selected()] <- circ_edit_len(pos1, pos2, rv$editing$assembly)
       rv$annotations$stop_codon[selected()] <- unname(codon)
+      sync_partial("3")
     }))
     observeEvent(input$`stop-minus`, {
       step_one <<- identical(input$`stop-minus`, "one")
@@ -3619,6 +3623,42 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       allowed <- rv$editing$params$stop_codons
       ec <- rv$annotations$stop_codon[sel]
       !is.null(allowed) && length(allowed) > 0 && isTRUE(nzchar(ec)) && ec %nin% allowed
+    }
+
+    # Keep the stored partial flag in step with a moved end. PCG: an end on a
+    # codon not allowed for the gene is partial; an end on an allowed codon is
+    # not, unless it sits on the edge of a linear contig or the CDS starts out
+    # of frame. rRNA: partial only on the edge of a linear contig.
+    sync_partial <- function(end) {
+      sel <- selected()
+      five <- end == "5"
+      col <- if (five) "partial_start" else "partial_stop"
+      if (col %nin% names(rv$annotations)) return(invisible(NULL))
+      role <- seg_role(sel)
+      if (!(if (five) role$is_5 else role$is_3)) return(invisible(NULL))
+      codon <- rv$annotations[[if (five) "start_codon" else "stop_codon"]][sel]
+      allowed <- rv$editing$params[[if (five) "start_codons" else "stop_codons"]]
+      on_pos1 <- five == (rv$annotations$direction[sel] != "-")
+      on_edge <- if (on_pos1) {
+        rv$annotations$pos1[sel] == 1L
+      } else {
+        rv$annotations$pos2[sel] == rv$editing$assembly@ranges@width
+      }
+      lin_edge <- !unit_is_circ() && isTRUE(on_edge)
+      keep <- lin_edge ||
+        (five && isTRUE(codon_offset(rv$annotations$codon_start[sel]) > 1L))
+      new <- if (identical(rv$annotations$type[sel], "rRNA")) {
+        as.integer(lin_edge)
+      } else if (if (five) start_codon_invalid(sel) else stop_codon_invalid(sel)) {
+        1L
+      } else if (isTRUE(codon %in% allowed) && !keep) {
+        0L
+      } else {
+        return(invisible(NULL))
+      }
+      if (identical(as.integer(rv$annotations[[col]][sel]) %|NA|% 0L, new)) return(invisible(NULL))
+      rv$annotations[[col]][sel] <- new
+      if (!is.null(rv$alignment)) rv$alignment$partial <- partial_label(sel)
     }
 
     output$partial_ctrls <- renderUI({
@@ -3681,8 +3721,8 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
 
     ## rRNA nucleotide-boundary editor ----
     # rRNAs do not code, so there is no codon search: the user nudges the 5'/3'
-    # boundary by N nucleotides. Moving an end auto-flags it as partial (the exact
-    # boundary is uncertain); the PARTIAL toggle buttons let the user clear it.
+    # boundary by N nucleotides. A moved end is flagged partial only on the edge
+    # of a linear contig; the PARTIAL toggle buttons flag it by hand.
     rrna_step_size <- function(end) {
       if (isTRUE(step_one)) return(1L)
       n <- suppressWarnings(as.integer(input[[paste0("rrna", end, "_step_size")]]))
@@ -3757,18 +3797,9 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       rv$annotations$pos1[sel] <- pos1
       rv$annotations$pos2[sel] <- pos2
       rv$annotations$length[sel] <- circ_edit_len(pos1, pos2, rv$editing$assembly)
-      # rRNA: moving an end means the exact boundary is uncertain, so auto-flag it
-      # partial. For a joined-PCG segment the moved end is usually an internal
-      # splice junction (not a partial gene end), so do not auto-flag.
-      if (is_rrna) {
-        if (end == "5" && "partial_start" %in% names(rv$annotations)) {
-          rv$annotations$partial_start[sel] <- 1L
-        }
-        if (end == "3" && "partial_stop" %in% names(rv$annotations)) {
-          rv$annotations$partial_stop[sel] <- 1L
-        }
-        if (!is.null(rv$alignment)) rv$alignment$partial <- partial_label(sel)
-      }
+      # A joined-PCG segment's moved end is an internal splice junction, not a
+      # gene end, so only rRNA flags are synced.
+      if (is_rrna) sync_partial(end)
       # Keep the edited end in view after the re-alignment (3' = right end).
       rv$editing$stop_aln <- identical(end, "3")
       show_edit_waiter()
@@ -3829,6 +3860,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       }
       rv$annotations$length[selected()] <- rv$annotations$length[selected()] - 1L
       rv$annotations$stop_codon[selected()] <- new_stop
+      sync_partial("3")
       show_edit_waiter()
       shinyjs::delay(50, {
         trigger("re_align")
@@ -3838,6 +3870,8 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
     ## RE-align after edit ----
     init("re_align")
     on("re_align", edit_guard({
+      # Every end move lands here: show the new position and partial badge.
+      reactable::updateReactable("table", data = rv$annotations, selected = selected())
       # rRNA has no protein hit stats to recompute; just rebuild the nt alignment.
       if (!identical(rv$annotations$type[selected()], "rRNA")) {
         ### Calculate new stats (on the full hit set; align_now slices for display)
