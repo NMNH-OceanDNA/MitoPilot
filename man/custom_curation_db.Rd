@@ -15,13 +15,16 @@ custom_curation_db(
 \arguments{
 \item{path}{Path to the project directory (default = current working directory)}
 
-\item{genes_to_add}{Full path to CSV file containing three columns: SeqID = unique name to be used for sequence, Gene = name of gene, FASTA = name of fasta file containing the sequence}
+\item{genes_to_add}{Path to CSV file containing three columns: SeqID = unique name to be used for sequence, Gene = name of gene, FASTA = name of fasta file containing the sequence}
 
-\item{gene_fasta_dir}{Full path to directory containing your gene FASTA files, one file per sequence}
+\item{gene_fasta_dir}{Path to directory containing your gene FASTA files, one file per sequence}
 
-\item{path_to_makeblastdb}{Full path to makeblastdb, only necessary if not already in your PATH}
+\item{path_to_makeblastdb}{Path to the makeblastdb program, or to the folder that holds it. Only necessary if makeblastdb is not already in your PATH}
 
 \item{base_db}{Base NCBI RefSeq database. Only "Metazoa" (Metazoa_RefSeq235) is supported.}
+}
+\value{
+The full path to the new database folder, invisibly.
 }
 \description{
 Generate a custom curation database from user-supplied table of translated (amino acid) mitochondrial gene sequences.
@@ -34,24 +37,7 @@ You should only use high-confidence sequences.
 Poor quality reference data will result in poorly curated gene models.
 }
 \details{
-Values in "Gene" column of your CSV must only include the following gene abbreviations: \cr
-    nad1 = "NADH dehydrogenase subunit 1", \cr
-    nad2 = "NADH dehydrogenase subunit 2", \cr
-    cox1 = "cytochrome c oxidase subunit 1", \cr
-    cox2 = "cytochrome c oxidase subunit 2", \cr
-    cox3 = "cytochrome c oxidase subunit 3", \cr
-    atp8 = "ATP synthase F0 subunit 8", \cr
-    atp6 = "ATP synthase F0 subunit 6", \cr
-    atp9 = "ATP synthase F0 subunit 9", \cr
-    cox3 = "cytochrome c oxidase subunit 3", \cr
-    nad3 = "NADH dehydrogenase subunit 3", \cr
-    nad4l = "NADH dehydrogenase subunit 4L", \cr
-    nad4 = "NADH dehydrogenase subunit 4", \cr
-    nad5 = "NADH dehydrogenase subunit 5", \cr
-    nad6 = "NADH dehydrogenase subunit 6", \cr
-    cob = "cytochrome b", \cr
-    dpo = "DNA-polymerase", \cr
-    lagli = "homing endonuclease", \cr
-    msh1 = "MutS mismatch DNA repair protein", \cr
-    mttb = "trimethylamine methyltransferase"
+Values in the "Gene" column of your CSV must match a gene in the base
+database: atp0, atp6, atp8, cob, cox1, cox2, cox3, dpo, forf, horf, lagli,
+msh1, mttb, nad1, nad2, nad3, nad4, nad4l, nad5, nad6, orf314.
 }

@@ -957,5 +957,16 @@ curate_db_fields <- function(custom, path, bundled_dir) {
       "'", path, "' is not a curation database folder (no featureProt folder found)."
     )))
   }
+  # a FASTA without its BLAST index means makeblastdb never ran on it
+  fas <- list.files(file.path(path, "featureProt"), pattern = "\\.fas$", full.names = TRUE)
+  no_index <- fas[!file.exists(sprintf("%s.pin", fas))]
+  if (length(no_index) > 0) {
+    return(list(error = paste0(
+      "No BLAST index found for: ", paste(basename(no_index), collapse = ", "),
+      ". Rebuild the database with custom_curation_db()."
+    )))
+  }
+  # full path, so the workflow finds it wherever it is launched from
+  path <- normalizePath(path, winslash = "/")
   list(ref_dir = dirname(path), ref_db = basename(path))
 }
