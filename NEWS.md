@@ -1,3 +1,7 @@
+# MitoPilot (development version)
+
+- **Fix: the Annotate workflow failed when a reference database was a folder instead of a `.tar.gz` file.** A custom reference database supplied as a plain folder stopped the run at the `prepare_ref_db` step with "cp: ... are the same file". Folder databases now work again. No container rebuild is needed for this fix.
+
 # MitoPilot 1.6.0
 
 Released 2026-11-18. Container: `macguigand/mitopilot:1.6.0`
