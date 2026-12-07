@@ -70,13 +70,14 @@ test_that("curate BLASTs a JOIN group once and leaves its members in place", {
     )
   ) |> as.data.frame()
 
-  expect_equal(seen, paste0("M", strrep("N", 132L)))
+  # one search for curation, one for the wider display set
+  expect_equal(seen, rep(paste0("M", strrep("N", 132L)), 2L))
   pcg <- res[res$type == "PCG", ]
   expect_equal(pcg$pos1, c(100L, 400L))
   expect_equal(pcg$pos2, c(300L, 600L))
   expect_equal(pcg$stop_codon[2], "TAA")
   expect_equal(pcg$refHits[1], pcg$refHits[2])
-  expect_equal(pcg$join_translation, rep(seen, 2L))
+  expect_equal(pcg$join_translation, seen)
 })
 
 test_that("remote reference prepend gives every JOIN member the same refHits", {
