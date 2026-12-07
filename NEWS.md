@@ -1,5 +1,7 @@
 # MitoPilot (development version)
 
+- **Shift-click row selection is much faster.** Selecting a range of samples with shift-click in the Assemble, Annotate, and Export tables no longer freezes the app for several seconds on large projects.
+
 - **Liftover: clearer messages when a gene cannot be lifted over.** Clicking the greyed-out Liftover button now says why it is unavailable (control region, split gene, or locked assembly). When no acceptable placement is found, a message reports the best match's identity and gap percentages; the empty Liftover window no longer opens.
 
 - **Fix: the Annotate workflow failed when a reference database was a folder instead of a `.tar.gz` file.** A custom reference database supplied as a plain folder stopped the run at the `prepare_ref_db` step with "cp: ... are the same file". Folder databases now work again. No container rebuild is needed for this fix.

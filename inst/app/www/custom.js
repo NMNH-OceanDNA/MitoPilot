@@ -233,10 +233,21 @@ $( document ).ready(function(){
     if (e.shiftKey && anchor != null && anchor < rows.length) {
       var lo = Math.min(anchor, idx);
       var hi = Math.max(anchor, idx);
-      for (var i = lo; i <= hi; i++) {
-        if (i === idx) continue;              // reactable toggles the clicked row
-        var cb = rows[i].querySelector('input.rt-select-input');
-        if (cb && !cb.checked) cb.click();    // additive: only add unchecked rows
+      // One state update for the whole range; per-row clicks re-render the
+      // table and message the server once per row.
+      var inst = window.Reactable && Reactable.getInstance && Reactable.getInstance(id);
+      if (inst && inst.setRowsSelected && inst.page && inst.page.length === rows.length) {
+        var ids = Object.keys(inst.state.selectedRowIds || {});
+        for (var i = lo; i <= hi; i++) {
+          if (i !== idx) ids.push(inst.page[i].id);  // reactable toggles the clicked row
+        }
+        inst.setRowsSelected(ids);
+      } else {
+        for (var j = lo; j <= hi; j++) {
+          if (j === idx) continue;
+          var cb = rows[j].querySelector('input.rt-select-input');
+          if (cb && !cb.checked) cb.click();
+        }
       }
       if (window.getSelection) window.getSelection().removeAllRanges();
       // Keep the anchor so successive shift-clicks re-extend from it.
