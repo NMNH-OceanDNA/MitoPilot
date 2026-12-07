@@ -1267,6 +1267,13 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
           no_gene_db_hits <- TRUE
         }
       }
+      # Optional floor on similarity (off when the box is empty)
+      min_sim <- suppressWarnings(as.numeric(input$min_align_sim))
+      n_before <- nrow(hits)
+      if (length(min_sim) == 1 && !is.na(min_sim) && is.data.frame(hits) && "similarity" %in% names(hits)) {
+        hits <- hits[which(hits$similarity >= min_sim), , drop = FALSE]
+      }
+      sim_hidden_all <- n_before > 0 && nrow(hits) == 0
       hits <- hits |> dplyr::slice_head(n = n_hits)
 
       focal <- focal_for(selected()) |>
@@ -1287,9 +1294,11 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
         new_alignment$seqs <- character(0)
         new_alignment$aln <- Biostrings::AAStringSet(focal)
         new_alignment$alignmentHeight <- 40
-        new_alignment$id <- stringr::str_glue(
-          "<b>Max Similarity:</b> n/a"
-        )
+        new_alignment$id <- if (sim_hidden_all) {
+          stringr::str_glue("<b>No references at {min_sim}% similarity or higher.</b>")
+        } else {
+          stringr::str_glue("<b>Max Similarity:</b> n/a")
+        }
       }else{
         # Label hits with their candidate gene (alongside the taxon) for any ORF
         # whose hits are not restricted to a single assigned gene: unassigned
@@ -3276,6 +3285,8 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
     observeEvent(input$reduce_align, {
       trigger("align_now")
     })
+    min_align_sim <- shiny::debounce(reactive(input$min_align_sim), 600)
+    observeEvent(min_align_sim(), trigger("align_now"), ignoreNULL = FALSE, ignoreInit = TRUE)
 
     ## Edit start-add ----
     # Step magnitude (codons per click) comes from a numeric box (separate for
@@ -5305,6 +5316,16 @@ annotate_details_modal <- function(rv, session = getDefaultReactiveDomain(), tab
             )
           ),
           div(
+            style = "display: flex; align-items: center; gap: 6px; margin-right: 16px; margin-bottom: 15px;",
+            title = "Show only references at least this similar to the gene. Leave empty to show all.",
+            tags$label(`for` = ns("min_align_sim"), style = "margin: 0; font-weight: normal;", "Min similarity %"),
+            div(
+              class = "mp-step-box", style = "width: 80px;",
+              numericInput(ns("min_align_sim"), NULL, value = NA, min = 0, max = 100, step = 1, width = "80px")
+            )
+          ),
+          div(
+            style = "display: none;", # hidden for now, feature kept
             shinyWidgets::prettyCheckbox(
               ns("local_blast"),
               label = "Local BLAST",

@@ -873,6 +873,22 @@ curate_mito_core <- function(
     annotations <- prepend_blast_hit_to_refhits(annotations, blast_ref_file)
   }
 
+  # Wider reference set for the Alignment panel. Curation is done by now, so
+  # these rows (display_only) cannot change a boundary.
+  focal <- dplyr::coalesce(as.character(annotations$join_translation), as.character(annotations$translation))
+  wide_seen <- list() # a JOIN group shares one protein: search it once
+  for (i in which(annotations$type == "PCG" & !is.na(focal) & nzchar(focal))) {
+    gene <- annotations$gene[i]
+    if (!file.exists(gene_dbs(gene)[1])) next
+    annotations$refHits[i] <- tryCatch({
+      hits <- json_parse(annotations$refHits[[i]], TRUE)
+      key <- paste(gene, focal[i])
+      wide <- wide_seen[[key]] %||% get_top_hits(gene_dbs(gene), focal[i], max_blast_hits, strict = FALSE)
+      wide_seen[[key]] <- wide
+      json_string(add_display_hits(hits, wide, max_blast_hits)) %||% annotations$refHits[[i]]
+    }, error = function(e) annotations$refHits[[i]])
+  }
+
   ## Stop codon trimming ----
   for (idx in seq_len(nrow(annotations))) {
     if (annotations$type[idx] != "PCG") next

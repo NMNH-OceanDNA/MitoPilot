@@ -296,7 +296,7 @@ validate_mito_core <- function(
 
     ## Stop if not PCG ----
     if (type != "PCG") next
-    refHits <- json_parse(refHits[[1]], TRUE)
+    refHits <- strict_hits(json_parse(refHits[[1]], TRUE))
 
     ## Internal Stop codons ----
     if (!is.na(join_translation)) translation <- if (join_5p[i]) join_translation else NA

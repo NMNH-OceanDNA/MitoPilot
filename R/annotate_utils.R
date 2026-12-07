@@ -313,6 +313,9 @@ blast_db_arg <- function(ref_db) {
 #' @param query query sequeencs
 #' @param condaenv Conda environment to use for running blastp
 #' @param max_blast_hits Maximum number of top BLAST hits to retain (default = 10)
+#' @param strict keep only hits scoring within 1% of the best one (the set
+#'   curation decides on). FALSE takes the best [BLAST_REF_CANDIDATES] instead,
+#'   for the wider set the Alignment panel shows.
 #'
 #' @noRd
 #'
@@ -320,8 +323,14 @@ get_top_hits <- function(
     ref_db,
     query,
     max_blast_hits = 10,
-    condaenv = "base") {
+    condaenv = "base",
+    strict = TRUE) {
   condaenv <- .mp_condaenv(condaenv)
+  filt <- if (strict) {
+    "-best_hit_score_edge 0.01 -max_target_seqs 1000"
+  } else {
+    paste("-max_target_seqs", BLAST_REF_CANDIDATES)
+  }
   ref_db <- ref_db[nzchar(ref_db) & file.exists(ref_db)]
   if (length(ref_db) == 0L) {
     stop("get_top_hits: no reference database found", call. = FALSE)
@@ -335,10 +344,8 @@ get_top_hits <- function(
       "echo -e '{query}' |",
       "blastp ",
       "-db {db_arg}",
-      "-best_hit_score_edge 0.01",
+      "{filt}",
       "-max_hsps 1",
-      #"-qcov_hsp_perc 80",
-      "-max_target_seqs 1000",
       "-outfmt '6 salltitles evalue'",
       "-query -",
       .sep = " "
@@ -347,10 +354,8 @@ get_top_hits <- function(
   } else {
     hits_refSeq <- stringr::str_glue(
       "-db {db_arg}",
-      "-best_hit_score_edge 0.01",
+      "{filt}",
       "-max_hsps 1",
-      #"-qcov_hsp_perc 50",
-      "-max_target_seqs 1000",
       "-outfmt '6 salltitles evalue'",
       "-query -",
       .sep = " "
@@ -397,18 +402,57 @@ get_top_hits <- function(
     dplyr::mutate(
       target = as.character(ref_seqs[stringr::str_extract(names(ref_seqs), "^\\S+") == acc])[1]
     ) |>
-    dplyr::mutate(
-      pctid = compare_aa(query, target, "pctId"),
-      similarity = compare_aa(query, target, "similarity"),
-      gap_leading = count_end_gaps(query, target, "leading"),
-      gap_trailing = count_end_gaps(query, target, "trailing"),
-      .after = "eval"
-    ) |>
     dplyr::ungroup() |>
-    dplyr::arrange(dplyr::desc(similarity)) |>
-    dplyr::slice_head(n = as.numeric(max_blast_hits))
+    top_similar_hits(query, max_blast_hits)
+}
 
+#' BLAST candidates fetched per query before the top hits by similarity are kept
+#' @noRd
+BLAST_REF_CANDIDATES <- 50
 
+#' Append display-only hits to a gene's curation hits
+#'
+#' The Alignment panel shows every row; curation and validation decide on the
+#' rows that are not `display_only` (see [strict_hits()]).
+#'
+#' @param hits the curation hits (data.frame, may be empty)
+#' @param wide hits from `get_top_hits(strict = FALSE)`
+#' @param n total rows to aim for; curation hits are never dropped
+#' @noRd
+add_display_hits <- function(hits, wide, n) {
+  if (!is.data.frame(hits) || nrow(hits) == 0L) return(hits)
+  hits$display_only <- FALSE
+  extra <- wide[!wide$acc %in% hits$acc & !duplicated(wide$acc), , drop = FALSE]
+  extra <- utils::head(extra, max(0, as.numeric(n) - nrow(hits)))
+  if (nrow(extra) == 0L) return(hits)
+  extra$display_only <- TRUE
+  dplyr::bind_rows(hits, extra)
+}
+
+#' Reference hits curation and validation decide on (drops display-only rows)
+#' @noRd
+strict_hits <- function(hits) {
+  if (!is.data.frame(hits) || !"display_only" %in% names(hits)) return(hits)
+  hits[!(hits$display_only %in% TRUE), setdiff(names(hits), "display_only"), drop = FALSE]
+}
+
+#' Keep the `n` hits most similar to `query` and add their alignment stats
+#'
+#' Ranks every candidate with one vectorized alignment, then computes the
+#' per-hit stats ([recompute_hit_stats()]) for the kept rows only.
+#'
+#' @param hits data.frame with `eval` and `target` columns
+#' @noRd
+top_similar_hits <- function(hits, query, n) {
+  if (nrow(hits) == 0L) return(hits)
+  sc <- pwalign::pairwiseAlignment(
+    pattern = Biostrings::AAStringSet(hits$target), subject = Biostrings::AAString(query),
+    substitutionMatrix = "BLOSUM80", scoreOnly = TRUE
+  )
+  hits <- hits[utils::head(order(-sc), as.numeric(n)), , drop = FALSE]
+  dplyr::bind_cols(hits, recompute_hit_stats(query, hits$target)) |>
+    dplyr::relocate(pctid, similarity, gap_leading, gap_trailing, .after = "eval") |>
+    dplyr::arrange(dplyr::desc(similarity))
 }
 
 #' Build a combined, gene-labeled protein BLAST database for ORF search

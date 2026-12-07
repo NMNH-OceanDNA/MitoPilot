@@ -224,10 +224,9 @@ get_top_hits_local <- function(
 ) {
   stringr::str_glue(
     "-db {ref_db}",
-    "-best_hit_score_edge 0.01",
     "-max_hsps 1",
     "-qcov_hsp_perc 80",
-    "-max_target_seqs 1000",
+    "-max_target_seqs {BLAST_REF_CANDIDATES}",
     "-outfmt '6 salltitles evalue sseq'",
     "-query -",
     .sep = " "
@@ -243,17 +242,7 @@ get_top_hits_local <- function(
         )
     }) |>
     dplyr::arrange(eval) |>
-    dplyr::rowwise() |>
-    dplyr::mutate(
-      pctid = compare_aa(query, target, "pctId"),
-      similarity = compare_aa(query, target, "similarity"),
-      gap_leading = count_end_gaps(query, target, "leading"),
-      gap_trailing = count_end_gaps(query, target, "trailing"),
-      .after = "eval"
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::arrange(dplyr::desc(similarity)) |>
-    dplyr::slice_head(n = as.numeric(max_blast_hits))
+    top_similar_hits(query, max_blast_hits)
 }
 
 #' Update the annotation options
