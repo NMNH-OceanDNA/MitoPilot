@@ -35,7 +35,16 @@ fi
 # alphabetically, so a leftover 1.4.9 would beat a new 1.4.10.
 rm -f docker/MitoPilot_*.tar.gz
 Rscript -e 'devtools::document()'
-Rscript -e 'devtools::build(path="docker", vignettes = FALSE)'
+# Build from a clean copy of the tracked files: R CMD build copies the whole
+# folder first, and dev/ is large and holds broken links that stop the copy.
+pkg_src=$(mktemp -d)
+git ls-files -z | tar --null -T - -c | tar -x -C "$pkg_src"
+Rscript -e 'devtools::build(pkg = commandArgs(TRUE)[1], path = "docker", vignettes = FALSE)' "$pkg_src"
+rm -rf "$pkg_src"
+if ! ls docker/MitoPilot_*.tar.gz >/dev/null 2>&1; then
+  echo "Failed to build the MitoPilot package tarball"
+  exit 1
+fi
 
 # Build image
 docker build -f docker/Dockerfile --progress=plain -t ${repo}:${tag} .
