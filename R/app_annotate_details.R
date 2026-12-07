@@ -2192,22 +2192,36 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
     observeEvent(input$synteny_ref_pick, lift_pick(input$synteny_ref_pick))
     observeEvent(active_ref_acc(), lift_pick(NULL), ignoreNULL = FALSE, ignoreInit = TRUE)
     on("annotations_modal", lift_pick(NULL))
+    # Why the button is greyed out, NA when it is usable
+    lift_why <- function() {
+      p <- lift_pick()
+      why <- if (is.null(p)) NA_character_ else liftover_blocked_reason(rv$blast_ref, p$gene, p$pos1)
+      if (is.na(why) && locked()) why <- "Assembly is locked, annotations cannot be changed"
+      why
+    }
     output$liftover_btn <- renderUI({
       req(rv$blast_ref)
       p <- lift_pick()
       lbl <- if (is.null(p)) "Liftover gene" else paste("Liftover", p$gene)
       ico <- icon("arrow-up-from-bracket")
-      why <- if (is.null(p)) NA_character_ else liftover_blocked_reason(rv$blast_ref, p$gene, p$pos1)
-      if (is.na(why) && locked()) why <- paste("This assembly is locked.", MP_LOCK_DEF("annotate"))
+      why <- lift_why()
       if (is.na(why)) {
         return(actionButton(
           ns("liftover"), lbl, icon = ico, class = "btn-primary",
           title = if (is.null(p)) LIFTOVER_PICK_MSG else paste("Map", p$gene, "from the reference onto this assembly")
         ))
       }
-      tags$span(title = why, style = "display: inline-block;", shinyjs::disabled(
-        actionButton(ns("liftover"), lbl, icon = ico, class = "btn-primary", style = "pointer-events: none;")
-      ))
+      tags$span(
+        title = why, style = "display: inline-block; cursor: help;",
+        onclick = sprintf("Shiny.setInputValue('%s', Date.now(), {priority: 'event'})", ns("liftover_why")),
+        shinyjs::disabled(
+          actionButton(ns("liftover"), lbl, icon = ico, class = "btn-primary", style = "pointer-events: none;")
+        )
+      )
+    })
+    observeEvent(input$liftover_why, {
+      why <- lift_why()
+      if (!is.na(why)) mp_alert(title = "Liftover not available", text = why, type = "info")
     })
     # Back to the details window with the synteny section open again
     lift_back <- function() {
@@ -2261,11 +2275,30 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
           )
         }, error = function(e) e, finally = waiter::waiter_hide())
         if (inherits(st, "error")) {
-          mp_alert(title = "Liftover failed", text = conditionMessage(st), type = "error")
+          mp_alert(
+            title = "Liftover failed",
+            text = sprintf(
+              "Something went wrong while mapping %s from %s onto this assembly. Nothing was changed. Details: %s",
+              p$gene, acc, conditionMessage(st)
+            ),
+            type = "error"
+          )
+        } else if (nrow(st$hits) == 0) {
+          best <- attr(st$hits, "best")
+          mp_alert(
+            title = "No mapping found",
+            text = paste(
+              sprintf("%s from %s could not be placed on this assembly.", st$gene, st$acc),
+              if (is.null(best)) "The gene is longer than the assembly." else sprintf(
+                "The best match had %.1f%% identity and %.1f%% gaps; liftover needs at least %s%% identity and at most %s%% gaps.",
+                best$pctid, best$gap_pct, LIFTOVER_FLOORS$min_pctid, LIFTOVER_FLOORS$max_gap_pct
+              )
+            ),
+            type = "info"
+          )
         } else {
           lift_state(st)
-          any_hit <- nrow(st$hits) > 0
-          ex <- if (any_hit) data.frame(
+          ex <- data.frame(
             row = paste0("lift", seq_len(nrow(st$hits))), gene = st$gene, type = st$ref$type,
             pos1 = st$hits$pos1, pos2 = st$hits$pos2, direction = st$hits$direction
           )
@@ -2276,7 +2309,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
               sprintf("Liftover %s from %s (%s bp)", st$gene, st$acc, format(st$gene_len, big.mark = ",")),
               close = FALSE
             ),
-            if (any_hit) div(
+            div(
               style = "display: flex; gap: 16px; flex-wrap: wrap;",
               numericInput(ns("liftover_min_pctid"), "Min identity % (80 or higher)",
                            LIFTOVER_DEFAULTS$min_pctid, min = 80, max = 100, step = 1, width = "210px"),
@@ -2284,10 +2317,8 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
                            LIFTOVER_DEFAULTS$max_gap_pct, min = 0, max = 10, step = 1, width = "210px")
             ),
             uiOutput(ns("liftover_hits")),
-            if (any_hit) tagList(
-              tags$h5("Alignment"),
-              uiOutput(ns("liftover_aln_ui"))
-            ),
+            tags$h5("Alignment"),
+            uiOutput(ns("liftover_aln_ui")),
             if (!is.null(syn)) div(
               tags$h5("Reference synteny"),
               div(class = "mp-coverage-caption",
@@ -2297,7 +2328,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
             ),
             size = "l",
             footer = mp_footer(
-              primary = if (any_hit) actionButton(ns("liftover_add"), "Add annotation"),
+              primary = actionButton(ns("liftover_add"), "Add annotation"),
               dismiss = NULL,
               extra = actionButton(ns("liftover_cancel"), "Cancel")
             ),
@@ -2361,7 +2392,6 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
     })
     output$liftover_hits <- renderUI({
       st <- req(lift_state())
-      if (nrow(st$hits) == 0) return(tags$p("No acceptable mapping found."))
       thr <- lift_thr()
       tb <- liftover_hit_table(st$hits, isolate(rv$annotations), st$L, thr$min_pctid, thr$max_gap_pct)
       cur <- if (identical(lift_seen, st$nonce)) suppressWarnings(as.integer(isolate(input$liftover_choice)))

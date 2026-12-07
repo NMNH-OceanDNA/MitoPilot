@@ -1,5 +1,7 @@
 # MitoPilot (development version)
 
+- **Liftover: clearer messages when a gene cannot be lifted over.** Clicking the greyed-out Liftover button now says why it is unavailable (control region, split gene, or locked assembly). When no acceptable placement is found, a message reports the best match's identity and gap percentages; the empty Liftover window no longer opens.
+
 - **Fix: the Annotate workflow failed when a reference database was a folder instead of a `.tar.gz` file.** A custom reference database supplied as a plain folder stopped the run at the `prepare_ref_db` step with "cp: ... are the same file". Folder databases now work again. No container rebuild is needed for this fix.
 
 - **`custom_curation_db()` is more forgiving and gives clearer errors.** A relative `path` (such as `"."`) no longer fails with "cannot open file", and the function no longer changes your working directory. `path_to_makeblastdb` can be the program or the folder that holds it. A failed `makeblastdb` or download now stops with a message; before, a failed `makeblastdb` left a database that silently ignored your sequences. A CSV with a missing column, a missing FASTA file, or a gene name that is not in the base database is reported up front, and extra CSV columns are allowed. Nucleotide sequences are rejected, a trailing `*` is removed, and a failed build leaves no half-made folder behind. Gene names follow the base database, so `atp0`, `forf`, `horf`, and `orf314` are accepted and `atp9` is not.
