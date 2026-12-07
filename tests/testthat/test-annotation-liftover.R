@@ -257,3 +257,13 @@ test_that("liftover_alignment: wrapping and minus-strand placements", {
   expect_equal(x$kind, "aa")
   expect_length(x$notes, 0)
 })
+
+test_that("liftover_map: no hit reports the rejected best match", {
+  set.seed(7)
+  junk <- paste(sample(c("A", "C", "G", "T"), 300, TRUE), collapse = "")
+  h <- liftover_map(junk, asm, TRUE)
+  expect_equal(nrow(h), 0)
+  b <- attr(h, "best")
+  expect_true(b$pctid < 80 || b$gap_pct > 10)
+  expect_null(attr(liftover_map(substr(asm, 1001, 1070), asm, TRUE), "best"))
+})
