@@ -44,8 +44,10 @@ process prepare_ref_db {
         fi
     else
         # Already a directory of ref files (no tarball): copy it under <clade>.
-        mkdir -p "!{clade}"
-        cp -rL "!{tarball}"/. "!{clade}"/
+        if [ "!{tarball}" != "!{clade}" ]; then
+            mkdir -p "!{clade}"
+            cp -rL "!{tarball}"/. "!{clade}"/
+        fi
     fi
     '''
 }

@@ -224,10 +224,9 @@ get_top_hits_local <- function(
 ) {
   stringr::str_glue(
     "-db {ref_db}",
-    "-best_hit_score_edge 0.01",
     "-max_hsps 1",
     "-qcov_hsp_perc 80",
-    "-max_target_seqs 1000",
+    "-max_target_seqs {BLAST_REF_CANDIDATES}",
     "-outfmt '6 salltitles evalue sseq'",
     "-query -",
     .sep = " "
@@ -243,17 +242,7 @@ get_top_hits_local <- function(
         )
     }) |>
     dplyr::arrange(eval) |>
-    dplyr::rowwise() |>
-    dplyr::mutate(
-      pctid = compare_aa(query, target, "pctId"),
-      similarity = compare_aa(query, target, "similarity"),
-      gap_leading = count_end_gaps(query, target, "leading"),
-      gap_trailing = count_end_gaps(query, target, "trailing"),
-      .after = "eval"
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::arrange(dplyr::desc(similarity)) |>
-    dplyr::slice_head(n = as.numeric(max_blast_hits))
+    top_similar_hits(query, max_blast_hits)
 }
 
 #' Update the annotation options
@@ -957,5 +946,16 @@ curate_db_fields <- function(custom, path, bundled_dir) {
       "'", path, "' is not a curation database folder (no featureProt folder found)."
     )))
   }
+  # a FASTA without its BLAST index means makeblastdb never ran on it
+  fas <- list.files(file.path(path, "featureProt"), pattern = "\\.fas$", full.names = TRUE)
+  no_index <- fas[!file.exists(sprintf("%s.pin", fas))]
+  if (length(no_index) > 0) {
+    return(list(error = paste0(
+      "No BLAST index found for: ", paste(basename(no_index), collapse = ", "),
+      ". Rebuild the database with custom_curation_db()."
+    )))
+  }
+  # full path, so the workflow finds it wherever it is launched from
+  path <- normalizePath(path, winslash = "/")
   list(ref_dir = dirname(path), ref_db = basename(path))
 }

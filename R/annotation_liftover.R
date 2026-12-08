@@ -25,7 +25,8 @@ liftover_blocked_reason <- function(blast_ref, gene, pos1) {
   NA_character_
 }
 
-#' Map a reference gene onto an assembly; hits passing LIFTOVER_FLOORS, best first
+#' Map a reference gene onto an assembly; hits passing LIFTOVER_FLOORS, best first.
+#' With no hit, attribute "best" holds the rejected best match (pctid, gap_pct).
 #' @noRd
 liftover_map <- function(gene_seq, assembly_seq, circular, max_hits = 3) {
   out <- data.frame(
@@ -64,7 +65,10 @@ liftover_map <- function(gene_seq, assembly_seq, circular, max_hits = 3) {
     y <- strsplit(as.character(asub), "")[[1]]
     pctid <- 100 * sum(x == y & x %in% c("A", "C", "G", "T")) / length(x)
     gap_pct <- 100 * (count_gaps(ap) + count_gaps(asub)) / n
-    if (pctid < LIFTOVER_FLOORS$min_pctid || gap_pct > LIFTOVER_FLOORS$max_gap_pct) break
+    if (pctid < LIFTOVER_FLOORS$min_pctid || gap_pct > LIFTOVER_FLOORS$max_gap_pct) {
+      if (k == 1) attr(out, "best") <- list(pctid = pctid, gap_pct = gap_pct)
+      break
+    }
     if (minus) {
       ap <- Biostrings::reverseComplement(Biostrings::DNAString(as.character(ap)))
       asub <- Biostrings::reverseComplement(Biostrings::DNAString(as.character(asub)))

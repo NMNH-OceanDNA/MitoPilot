@@ -31,6 +31,24 @@ test_that("custom_curation_db only builds on the Metazoa base", {
   expect_error(custom_curation_db(base_db = "Chordata"), "Metazoa_RefSeq235")
 })
 
+test_that("custom_curation_db checks its inputs before downloading", {
+  skip_on_os("windows")
+  td <- tempfile()
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE))
+  mk <- file.path(td, "makeblastdb")
+  writeLines("#!/bin/sh", mk)
+  Sys.chmod(mk, "755")
+  csv <- file.path(td, "genes.csv")
+  expect_error(custom_curation_db(td, csv, td, td), "CSV file not found")
+  writeLines(c("SeqID,Gene", "A,atp6"), csv)
+  # the folder holding makeblastdb is accepted
+  expect_error(suppressMessages(custom_curation_db(td, csv, td, td)), "Missing: FASTA")
+  writeLines(c("SeqID,Gene,FASTA", "A,atp6,nope.fa"), csv)
+  expect_error(suppressMessages(custom_curation_db(td, csv, td, td)), "nope.fa")
+  expect_false(dir.exists(file.path(td, "custom_curation_dbs")))
+})
+
 test_that("get_top_hits errors when BLAST fails instead of returning no hits", {
   skip_if(Sys.which("blastp") == "", "blastp not installed")
   fa <- tempfile(fileext = ".fas")
