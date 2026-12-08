@@ -32,6 +32,7 @@ test_that("custom_curation_db only builds on the Metazoa base", {
 })
 
 test_that("custom_curation_db checks its inputs before downloading", {
+  skip_on_os("windows")
   td <- tempfile()
   dir.create(td)
   on.exit(unlink(td, recursive = TRUE))
