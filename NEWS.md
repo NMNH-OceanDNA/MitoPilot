@@ -1,4 +1,6 @@
-# MitoPilot (development version)
+# MitoPilot 1.6.1
+
+Released 2026-12-08. Container: `macguigand/mitopilot:1.6.1`
 
 - **Alignment panel: more reference sequences, and a similarity filter.** Curation decides gene boundaries from references scoring within 1% of the best match, so the Alignment panel often showed a single reference, or only the sample itself when a custom database included it. Curation now also saves the most similar references beyond that 1% for display, up to the "Max BLAST hits" curation option (10 by default). These extra references are shown in the panel only; automatic curation and validation warnings are unchanged. A new "Min similarity %" box in the panel hides references below a chosen similarity (empty shows all). Existing annotations get the extra references when curation is re-run. The rarely used Local BLAST checkbox in the panel is hidden for now.
 
