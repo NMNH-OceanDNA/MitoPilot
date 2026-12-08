@@ -1,3 +1,7 @@
+# MitoPilot (development version)
+
+- **Docs: reducing read depth.** The [Difficult Assemblies](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html) page has a new section on GetOrganelle's built-in 500x read subsampling, and on lowering it to fix samples that assemble into a NUMT or extra contigs.
+
 # MitoPilot 1.6.1
 
 Released 2026-12-08. Container: `macguigand/mitopilot:1.6.1`
