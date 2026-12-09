@@ -1,5 +1,5 @@
 ---
-title: "Choosing an Assembly Method"
+title: "Choosing an assembly method"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Choosing an Assembly Method}

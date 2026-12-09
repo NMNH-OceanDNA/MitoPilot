@@ -1,5 +1,5 @@
 ---
-title: "Using Your Own Annotations"
+title: "Using your own annotations"
 output:
   rmarkdown::html_vignette:
     toc: true

@@ -1,5 +1,5 @@
 ---
-title: "NOAA SEDNA Setup"
+title: "NOAA SEDNA setup"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{NOAA SEDNA Setup}

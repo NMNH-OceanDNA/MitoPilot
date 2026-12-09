@@ -1,5 +1,5 @@
 ---
-title: "Test Project: Annotate"
+title: "Test project: annotate"
 output:
   rmarkdown::html_vignette:
     toc: true

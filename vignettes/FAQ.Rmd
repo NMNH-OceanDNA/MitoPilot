@@ -1,5 +1,5 @@
 ---
-title: "Frequently Asked Questions"
+title: "Frequently asked questions"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{FAQ}

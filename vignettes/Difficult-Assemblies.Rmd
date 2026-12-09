@@ -1,5 +1,5 @@
 ---
-title: "Difficult Assemblies"
+title: "Difficult assemblies"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Difficult Assemblies}
