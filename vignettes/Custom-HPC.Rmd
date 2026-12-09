@@ -1,5 +1,5 @@
 ---
-title: "HPC Cluster Support"
+title: "HPC cluster support"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Custom HPC Setup}

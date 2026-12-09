@@ -1,5 +1,5 @@
 ---
-title: "Installation and Requirements"
+title: "Installation and requirements"
 output:
   rmarkdown::html_vignette:
     toc: true

@@ -40,7 +40,7 @@ website:
             href: articles/Test-Project-Annotate.Rmd
           - text: 3. Export
             href: articles/Test-Project-Export.Rmd
-      - text: User Guide
+      - text: User guide
         menu:
           - articles/Your-Own-Project.Rmd
           - articles/Your-Own-Assemblies.Rmd
@@ -99,7 +99,7 @@ website:
             - text: 3. Export
               href: articles/Test-Project-Export.Rmd
     - id: guide
-      title: User Guide
+      title: User guide
       collapse-level: 1
       contents:
         - section: Your own data

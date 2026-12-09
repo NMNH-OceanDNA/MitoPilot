@@ -1,5 +1,5 @@
 ---
-title: "Building Custom Databases"
+title: "Building custom databases"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{custom_dbs}

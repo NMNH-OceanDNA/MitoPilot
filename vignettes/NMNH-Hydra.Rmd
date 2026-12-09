@@ -1,5 +1,5 @@
 ---
-title: "Smithsonian Hydra Setup"
+title: "Smithsonian Hydra setup"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Smithsonian Hydra Setup}
