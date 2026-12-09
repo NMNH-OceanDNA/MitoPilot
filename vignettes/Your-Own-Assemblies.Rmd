@@ -1,5 +1,5 @@
 ---
-title: "Using Your Own Assemblies"
+title: "Using your own assemblies"
 output:
   rmarkdown::html_vignette:
     toc: true

@@ -1,5 +1,5 @@
 ---
-title: "Installing Without Containers"
+title: "Installing without containers"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Installing Without Containers}

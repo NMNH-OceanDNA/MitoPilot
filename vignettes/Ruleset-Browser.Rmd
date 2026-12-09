@@ -1,5 +1,5 @@
 ---
-title: "Curation Ruleset Browser"
+title: "Curation ruleset browser"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Curation Ruleset Browser}
