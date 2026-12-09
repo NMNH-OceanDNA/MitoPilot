@@ -376,6 +376,7 @@ ul.task-list li input[type="checkbox"] {
   <ul>
   <li><a href="#resolving-multiple-paths" id="toc-resolving-multiple-paths" class="nav-link active" data-scroll-target="#resolving-multiple-paths">Resolving multiple paths</a></li>
   <li><a href="#joining-or-separating-scaffolds" id="toc-joining-or-separating-scaffolds" class="nav-link" data-scroll-target="#joining-or-separating-scaffolds">Joining or separating scaffolds</a></li>
+  <li><a href="#reducing-read-depth" id="toc-reducing-read-depth" class="nav-link" data-scroll-target="#reducing-read-depth">Reducing read depth</a></li>
   <li><a href="#exporting" id="toc-exporting" class="nav-link" data-scroll-target="#exporting">Exporting</a></li>
   </ul>
 </nav>
@@ -421,6 +422,25 @@ ul.task-list li input[type="checkbox"] {
 <p><strong>Join scaffolds (Path 0).</strong> For any single-path sample with more than one scaffold, the assembly details window offers a <em>“Join scaffolds into one assembly”</em> editor. The reference-guided layout (<strong>Re-map to reference</strong>) orders and orients the scaffolds against a chosen BLAST reference; you can override the order and orientation and mark the assembly circular, then <strong>Build joined assembly (Path 0)</strong>. If the scaffolds carry different BLAST hits, MitoPilot warns you, because joining unrelated sequences produces poor overlaps and an unreliable assembly.</p>
 <p>The <strong>Automatically join multi-scaffold assemblies (Path 0)</strong> checkbox in the assembly options window is a separate, optional convenience rather than a switch for the editor. When it is enabled, the pipeline builds Path 0 <em>automatically</em> during assembly for eligible samples, but only when their scaffolds map to the same reference, so you do not have to join each fragmented sample by hand. It is off by default. Leave it off when your samples may be naturally multipartite or contaminated (see below), so their scaffolds are kept separate rather than auto-joined.</p>
 <p><strong>Keep them separate.</strong> Not every fragmented sample should be joined. Some mitogenomes are naturally <strong>multipartite</strong>, with the genes distributed across several small circular or linear chromosomes, and those scaffolds are separate molecules of one real genome that must not be concatenated. Other times the scaffolds are unrelated: contamination, a <a href="https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment">NUMT</a>, or distinct heteroplasmic variants. In all of these cases, leave the scaffolds separate. Each is annotated and validated on its own, so a single-copy gene present once per molecule is not mistaken for a duplicate, and each is exported as its own record.</p>
+</section>
+<section id="reducing-read-depth" class="level2">
+<h2 class="anchored" data-anchor-id="reducing-read-depth">Reducing read depth</h2>
+<p>More reads are not always better. When a GetOrganelle sample assembles into a <a href="https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment">NUMT</a> instead of the true mitogenome, breaks into extra contigs, or returns a tangled set of paths, re-running it at a lower read depth is worth trying before anything else.</p>
+<p><strong>GetOrganelle already subsamples by default.</strong> It estimates the depth of the reads that match the seed database and, when that estimate is above 500x, uses only enough reads to give a final assembly close to 500x. This is the <code>--reduce-reads-for-coverage</code> option (default 500). It is a soft target, so samples often end up with higher read depth anyway.</p>
+<p><strong>To lower the depth,</strong> add <code>--reduce-reads-for-coverage 200</code> to the <strong>GetOrganelle options</strong> box. Save this as a second options set and assign it to the problem samples only (see <a href="Assembly-Methods.html#mixing-methods-in-one-project">mixing methods in one project</a>), then re-run them. Feel free to experiment with different depth thresholds.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><img src="figures/get-started/assemble-opts-reduce-depth.png" class="img-fluid figure-img"></p>
+<figcaption class="figure-caption">Assembly options window with a new parameter set that adds the reduced read depth flag to the GetOrganelle options</figcaption>
+</figure>
+</div>
+<p><strong>Why it can help.</strong> The GetOrganelle documentation presents read reduction mainly as a way to save computing time, but its <a href="https://github.com/Kinggerm/GetOrganelle/wiki/FAQ">FAQ</a> notes that “there are cases where an increased/decreased number of reads can help complete the assembly”, and its developer has advised reducing the input reads when a run on all reads gave a worse assembly graph (<a href="https://github.com/Kinggerm/GetOrganelle/issues/101">issue 101</a>). The likely reasons:</p>
+<ul>
+<li><strong>Rare off-target sequence drops out.</strong> A deep dataset holds more of everything that is not the mitogenome: NUMT reads, sequencing errors, and low-frequency variants. Subsampling does not change their share of the reads, but it does lower their absolute depth. Assemblers discard sequence seen only a few times, so at lower depth this material falls out while the mitogenome stays well covered.</li>
+<li><strong>The assembly graph is simpler.</strong> Fewer error and variant reads mean fewer side branches, so there are fewer alternative routes to resolve and less chance of following one into a nuclear copy.</li>
+<li><strong>Published benchmarks show the same effect.</strong> <a href="https://doi.org/10.1186/s12859-023-05445-3">Mahar et al.&nbsp;(2023)</a> compared human mitogenome assemblers, GetOrganelle among them, on whole-genome short-read data. They report that “the performance of the majority of tools was enhanced considerably by downsampling the sequencing data”.</li>
+</ul>
+<p><strong>It is not a cure-all.</strong> Too few reads can leave low-coverage regions unassembled. For an assembly that is nearly complete, the GetOrganelle FAQ suggests the opposite: more reads, or <code>--reduce-reads-for-coverage inf</code> to turn the reduction off.</p>
 </section>
 <section id="exporting" class="level2">
 <h2 class="anchored" data-anchor-id="exporting">Exporting</h2>

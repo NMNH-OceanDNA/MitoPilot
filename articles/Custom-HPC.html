@@ -389,7 +389,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li><strong><code>.sif</code> file</strong>: Singularity’s single-file copy of the image. You build it once, then reuse it.</li>
 </ul>
 <p><strong>1. Pull the image once.</strong> From an interactive session or compute node (not the login node):</p>
-<p>The image tag must match your installed MitoPilot version. Get it with <code>packageVersion("MitoPilot")</code>, which for this build of the documentation is 1.6.0.</p>
+<p>The image tag must match your installed MitoPilot version. Get it with <code>packageVersion("MitoPilot")</code>, which for this build of the documentation is 1.6.1.</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb1"><pre class="sourceCode bash code-with-copy"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">singularity</span> pull mitopilot.sif docker://macguigand/mitopilot:<span class="op">&lt;</span>version<span class="op">&gt;</span></span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 </div>
