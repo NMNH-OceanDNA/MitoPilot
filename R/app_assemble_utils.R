@@ -288,6 +288,10 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
               tags$a(href = "https://github.com/RemiAllio/MitoFinder",
                      target = "_blank", rel = "noopener", "MitoFinder"),
               " build the mitogenome from reads."),
+            tagList(
+              tags$a(href = "https://github.com/linzhi2013/MitoZ",
+                     target = "_blank", rel = "noopener", "MitoZ"),
+              " also builds it from reads, with no database; you pick the animal group."),
             "MapToRef maps reads to a reference mitogenome you supply.",
             "Options for the chosen tool appear below."
           ))
@@ -299,7 +303,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
             selectizeInput(
               ns("assembler"),
               label = NULL,
-              choices = c("GetOrganelle", "MitoFinder", "MapToRef"),
+              choices = c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ"),
               selected = current$assembler %||% character(0),
               width = "100%",
               options = list(
@@ -333,6 +337,28 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
             "used to seed the assembly.",
             href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
             id = ns("help_mf_db"), nested = TRUE)),
+        selectizeInput(
+          ns("mitoz_clade"),
+          label = mp_help_label("MitoZ animal group:", mp_help_bullets(
+            "MitoZ only supports the groups listed here. It does not support cnidarians, ctenophores, or flatworms.",
+            "A wrong group makes MitoZ discard the real genome, so pick the closest match.",
+            "Tunicates may assemble poorly."
+          )),
+          choices = c("", .mitoz_clades),
+          selected = if (identical(current$assembler, "MitoZ")) current$mitoz_clade else "",
+          width = "100%",
+          options = list(placeholder = "Pick an animal group", create = FALSE,
+                         maxItems = 1)
+        ) |> shinyjs::disabled(),
+        textInput(
+          ns("mitoz"),
+          label = mp_help_label("MitoZ options:", mp_help_bullets(
+            "Extra command-line flags passed to MitoZ.",
+            "If a sample fails, try adding --slow_search or --min_abundance."
+          )),
+          value = current$mitoz %||% .mitoz_default,
+          width = "100%"
+        ) |> shinyjs::disabled(),
         textInput(
           ns("getOrganelle"),
           label = tagList("GetOrganelle options:", tool_help_icon("getOrganelle")),
@@ -472,21 +498,26 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
     # help_* ids separately, or showing the input later won't bring the help back.
     maptoref_ids <- c("maptoref_mapper",
                       "maptoref", "maptoref_consensus", "maptoref_iter")
+    mitoz_ids <- c("mitoz", "mitoz_clade")
     if(current$assembler == "GetOrganelle"){
       shinyjs::hide(id = "mitofinder")
       shinyjs::hide(id = "mf_db")
-      for (i in maptoref_ids) shinyjs::hide(id = i)
+      for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
     } else if(current$assembler == "MitoFinder"){
       shinyjs::hide(id = "getOrganelle")
       shinyjs::hide(id = "seeds_db")
       shinyjs::hide(id = "labels_db")
-      for (i in maptoref_ids) shinyjs::hide(id = i)
+      for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
     } else if(current$assembler == "MapToRef"){
       shinyjs::hide(id = "getOrganelle")
       shinyjs::hide(id = "seeds_db")
       shinyjs::hide(id = "labels_db")
       shinyjs::hide(id = "mitofinder")
       shinyjs::hide(id = "mf_db")
+      for (i in mitoz_ids) shinyjs::hide(id = i)
+    } else if(current$assembler == "MitoZ"){
+      for (i in c("getOrganelle", "seeds_db", "labels_db", "mitofinder",
+                  "mf_db", maptoref_ids)) shinyjs::hide(id = i)
     }
   } else {
     mp_alert(

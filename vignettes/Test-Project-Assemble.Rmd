@@ -154,11 +154,13 @@ Nothing is editable until you tick **Edit**. The important controls:
 - **CPUs and Memory** per sample. Raise memory if samples fail with out-of-memory
   errors.
 - **Assembler.** [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) by
-  default, [MitoFinder](https://github.com/RemiAllio/MitoFinder), or MapToRef.
+  default, [MitoFinder](https://github.com/RemiAllio/MitoFinder),
+  [MitoZ](https://github.com/linzhi2013/MitoZ), or MapToRef.
   GetOrganelle only assembles reads it recognizes as mitochondrial, which makes
   it fast but dependent on good reference databases. MitoFinder assembles
   everything, which is much slower but can work better for groups with few
-  reference mitogenomes. MapToRef maps your reads to a reference mitogenome you
+  reference mitogenomes. MitoZ also assembles everything and needs you to pick
+  your animal group. MapToRef maps your reads to a reference mitogenome you
   supply and calls the consensus from the reads. See
   [choosing an assembly method](Assembly-Methods.html) for a comparison.
 - **GetOrganelle seed and label databases.** The reference sequences GetOrganelle uses to

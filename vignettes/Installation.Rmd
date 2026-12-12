@@ -67,11 +67,11 @@ Everything on this page happens once per machine. When it is done, go to the
 | [Java](https://www.oracle.com/java/technologies/downloads/) 17 or newer | Required by Nextflow. Must be visible in the same shell that runs Nextflow |
 | [Nextflow](https://www.nextflow.io/docs/latest/install.html) 24.10.x - 25.10.x | See the version note below |
 | [Docker](https://docs.docker.com/engine/install/) or [Singularity / Apptainer](https://docs.sylabs.io/guides/latest/user-guide/quick_start.html) | Docker for a local machine, Singularity or Apptainer on nearly every HPC cluster |
-| Disk space | About 15 GB for the container image, plus room for your data and the Nextflow `work/` directory |
+| Disk space | About 20 GB for the container image, plus room for your data and the Nextflow `work/` directory |
 | Internet access | Reference annotations and taxonomy are fetched from NCBI |
 
 MitoPilot itself installs none of the bioinformatics tools it runs. fastp,
-GetOrganelle, MitoFinder, bowtie2, BLAST+, MITOS2, tRNAscan-SE, ARWEN, ARAGORN,
+GetOrganelle, MitoFinder, MitoZ, bowtie2, BLAST+, MITOS2, tRNAscan-SE, ARWEN, ARAGORN,
 and ORFfinder all live inside the container image, which Nextflow pulls for you
 on the first run.
 

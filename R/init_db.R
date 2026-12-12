@@ -72,7 +72,7 @@
 #' @param orf_max_overlap Maximum overlap with existing annotations, as a fraction
 #'   of the ORF length, before an ORF is discarded (default = 0.1)
 #' @param assembler Assembler, choice of "GetOrganelle" (default), "MitoFinder",
-#'   or "MapToRef"
+#'   "MapToRef", or "MitoZ"
 #' @param mitofinder_db Path to MitoFinder reference db, must be GenBank format (.gb), can be a URL.
 #'   Default is a ten-species fish mitogenome sampler (https://raw.githubusercontent.com/Smithsonian/MitoPilot/refs/heads/main/ref_dbs/MitoFinder/fish_mito_sampler.gb)
 #' @param mitofinder Default MitoFinder command line options
@@ -83,6 +83,10 @@
 #' @param maptoref_consensus Default samtools consensus options for MapToRef
 #'   (default = "-d 3 --min-BQ 20")
 #' @param maptoref_iter Maximum MapToRef iteration passes (default = 5)
+#' @param mitoz Default MitoZ command line options (default = "--assembler megahit")
+#' @param mitoz_clade MitoZ clade, required when assembler is "MitoZ"; one of
+#'   Chordata, Arthropoda, Echinodermata, Annelida-segmented-worms, Bryozoa,
+#'   Mollusca, Nematoda, Nemertea-ribbon-worms, or Porifera-sponges
 #' @param max_paths Maximum number of assembly paths allowed for a sample to
 #'   continue past the Assemble step (default = 10). Samples exceeding this are
 #'   flagged as failed and skipped by downstream steps in WF1.
@@ -131,6 +135,8 @@ new_db <- function(
     maptoref = .mtr_default_bowtie2,
     maptoref_consensus = .mtr_default_consensus,
     maptoref_iter = 5L,
+    mitoz = .mitoz_default,
+    mitoz_clade = NULL,
     max_paths = 10,
     max_scaffolds = 10,
     min_assembly_length = 500,
@@ -175,8 +181,15 @@ new_db <- function(
                                mapping_ncbi = mapping_ncbi), "Mapping file")
 
   # Validate assembler choice
-  if (assembler %nin% c("GetOrganelle", "MitoFinder", "MapToRef")) {
-    stop("Assembler not supported, valid options: [GetOrganelle, MitoFinder, MapToRef]")
+  if (assembler %nin% c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ")) {
+    stop("Assembler not supported, valid options: [GetOrganelle, MitoFinder, MapToRef, MitoZ]")
+  }
+  if (assembler == "MitoZ" &&
+      !(length(mitoz_clade) == 1L && !is.na(mitoz_clade) && mitoz_clade %in% .mitoz_clades)) {
+    stop("mitoz_clade must be one of: ", paste(.mitoz_clades, collapse = ", "))
+  }
+  if (length(mitoz) != 1L || is.na(mitoz) || grepl(.mitoz_bad_chars_re, mitoz)) {
+    stop("mitoz options must not contain quotes, $, backticks, backslashes, or shell operators")
   }
   if (!maptoref_mapper %in% .mtr_mappers) {
     stop("maptoref_mapper must be bowtie2, bwa-mem, or bwa-aln")
@@ -397,6 +410,8 @@ new_db <- function(
       maptoref_consensus TEXT,
       maptoref_iter INTEGER,
       maptoref_topology TEXT,
+      mitoz TEXT,
+      mitoz_clade TEXT,
       PRIMARY KEY (assemble_opts)
     );"
   )
@@ -421,7 +436,9 @@ new_db <- function(
         maptoref = maptoref,
         maptoref_consensus = maptoref_consensus,
         maptoref_iter = as.integer(maptoref_iter),
-        maptoref_topology = NA_character_
+        maptoref_topology = NA_character_,
+        mitoz = mitoz,
+        mitoz_clade = if (is.null(mitoz_clade)) NA_character_ else mitoz_clade
       ),
       in_place = TRUE,
       copy = TRUE,

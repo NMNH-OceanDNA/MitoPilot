@@ -1,0 +1,6 @@
+name: mitoz
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - mitoz=3.6

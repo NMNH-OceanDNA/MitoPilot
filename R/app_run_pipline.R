@@ -69,6 +69,19 @@ pipeline_server <- function(id) {
       cmd
     }
 
+    # TRUE (after an error alert) when an Assemble run is queued with a MitoZ set lacking a group
+    mitoz_blocked <- function() {
+      if (!identical(session$userData$mode, "Assemble")) return(FALSE)
+      bad <- mitoz_missing_clade(session$userData$con)
+      if (!length(bad)) return(FALSE)
+      mp_alert(
+        title = "Cannot start",
+        text = paste0("Pick an animal group for MitoZ in: ", paste(bad, collapse = ", ")),
+        type = "error"
+      )
+      TRUE
+    }
+
     # New base when this one's Nextflow log already exists (a second launch
     # from the same modal); returns the run's Nextflow log path
     claim_run_base <- function(in_app = FALSE) {
@@ -364,6 +377,7 @@ pipeline_server <- function(id) {
 
     # The "Start Nextflow" button calls the shared function.
     observeEvent(input$start, {
+      if (mitoz_blocked()) return()
       start_nf_process()
     })
 
@@ -384,6 +398,7 @@ pipeline_server <- function(id) {
 
     # Headless: write the script only (user submits it manually)
     observeEvent(input$save_script, {
+      if (mitoz_blocked()) return()
       tryCatch({
         script_path <- write_headless_script()
         mp_alert(
@@ -403,6 +418,7 @@ pipeline_server <- function(id) {
 
     # Headless: write the script, remember it, and submit to the scheduler
     observeEvent(input$submit_headless, {
+      if (mitoz_blocked()) return()
       tryCatch({
         script_path <- write_headless_script()
         res <- run_submit(script_path, headless_exec(), headless_work_dir())
@@ -423,6 +439,7 @@ pipeline_server <- function(id) {
 
     # create Hydra job script and submit
     observeEvent(input$submit_job, {
+      if (mitoz_blocked()) return()
       req(!job_submitting())
       job_submitting(TRUE)
       shinyjs::disable(ns("submit_job"))

@@ -3,7 +3,7 @@
 # Usage: bash install_mitopilot_native.sh --prefix DIR [options]
 #   --prefix DIR           install location; everything goes under this directory
 #   --manager micromamba|mamba|conda|pixi   (default: micromamba, downloaded into DIR/bin)
-#   --no-optional          skip MitoFinder, ARWEN, ORFfinder (built by default)
+#   --no-optional          skip MitoFinder, ARWEN, ORFfinder, MitoZ (built by default)
 #   --skip-blast-db        do not download the local BLAST database
 #   --blast-db-url URL     override the BLAST DB tarball URL
 #   --mitopilot-ref REF    GitHub ref to install instead of the source tree this
@@ -56,14 +56,14 @@ if [ "$dry" = 0 ]; then mkdir -p "$prefix"; fi
 if [ -d "$prefix" ]; then prefix="$(cd "$prefix" && pwd)"; fi
 
 envs="mitopilot mitos trnascan aragorn bamreadcount"
-[ "$with_optional" = 1 ] && envs="$envs orffinder mitofinder"
+[ "$with_optional" = 1 ] && envs="$envs orffinder mitofinder mitoz"
 
 say() { printf '==> %s\n' "$*"; }
 
 say "prefix: $prefix"
 say "manager: $manager"
 say "envs: $envs"
-[ "$with_optional" = 1 ] && say "optional tools: ARWEN, MitoFinder, ORFfinder"
+[ "$with_optional" = 1 ] && say "optional tools: ARWEN, MitoFinder, ORFfinder, MitoZ"
 [ "$skip_blast" = 1 ] || say "BLAST DB: $blast_url"
 [ "$skip_mp" = 1 ] || say "MitoPilot R package: ${mp_source:-github Smithsonian/MitoPilot@$mp_ref}"
 say "activate.sh: $prefix/activate.sh"
@@ -140,6 +140,21 @@ WRAP
     chmod +x "$prefix/envs/orffinder/bin/ORFfinder"
     "$prefix/envs/orffinder/bin/patchelf" --set-rpath '$ORIGIN/../lib' "$prefix/envs/orffinder/bin/ORFfinder"
   fi
+  # MitoZ's taxon filter reads $HOME/.etetoolkit/taxa.sqlite and downloads it
+  # when missing; build it once now so runs need no network.
+  if [ ! -s "$prefix/opt/etetoolkit/taxa.sqlite" ]; then
+    say "building MitoZ taxonomy database"
+    ete_home="$(mktemp -d "$prefix/opt/etehome.XXXXXX")"
+    rm -rf "$prefix/opt/etetoolkit"
+    if ( cd "$ete_home" && HOME="$ete_home" "$prefix/envs/mitoz/bin/python" -c 'from ete3 import NCBITaxa; NCBITaxa()' ) \
+        && [ -s "$ete_home/.etetoolkit/taxa.sqlite" ]; then
+      mv "$ete_home/.etetoolkit" "$prefix/opt/etetoolkit"
+    else
+      echo "MitoZ taxonomy database download failed; continuing without MitoZ (rerun the installer to retry)" >&2
+      rm -rf "$prefix/envs/mitoz" "$prefix/opt/etetoolkit"
+    fi
+    rm -rf "$ete_home"
+  fi
 fi
 
 # 4. BLAST DB --------------------------------------------------------------------
@@ -190,7 +205,7 @@ $act
 # force the main env to the front; satellites append once.
 mp_path_add() { case ":\$PATH:" in *":\$1:"*) ;; *) PATH="\$PATH:\$1";; esac; }
 PATH="\$MITOPILOT_NATIVE_PREFIX/envs/mitopilot/bin:\$PATH"
-for e in mitos trnascan aragorn bamreadcount orffinder mitofinder; do
+for e in mitos trnascan aragorn bamreadcount orffinder mitofinder mitoz; do
   [ -d "\$MITOPILOT_NATIVE_PREFIX/envs/\$e/bin" ] && mp_path_add "\$MITOPILOT_NATIVE_PREFIX/envs/\$e/bin"
 done
 [ -d "\$MITOPILOT_NATIVE_PREFIX/opt/mitofinder_bin" ] && mp_path_add "\$MITOPILOT_NATIVE_PREFIX/opt/mitofinder_bin"
@@ -198,6 +213,7 @@ done
 # job scheduler seen when the installer ran (edit if your cluster differs)
 $sched_lines
 unset -f mp_path_add
+[ -s "\$MITOPILOT_NATIVE_PREFIX/opt/etetoolkit/taxa.sqlite" ] && export MITOZ_ETE_DIR="\$MITOPILOT_NATIVE_PREFIX/opt/etetoolkit"
 export PATH MITOPILOT_NATIVE_PREFIX
 export MITOPILOT_NO_CONDA=1
 export NXF_HOME="\${NXF_HOME:-\$MITOPILOT_NATIVE_PREFIX/nextflow_home}"

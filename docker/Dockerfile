@@ -113,6 +113,20 @@ RUN mamba create -y -n orffinder -c conda-forge curl libuv elfutils patchelf && 
     chmod +x /opt/conda/envs/orffinder/bin/ORFfinder && \
     /opt/conda/envs/orffinder/bin/patchelf --set-rpath '$ORIGIN/../lib' /opt/conda/envs/orffinder/bin/ORFfinder
 
+# Install MitoZ 3.6 (de novo assembler) into its own conda env, like mitos.
+# Its taxon filter uses ete3, which reads $HOME/.etetoolkit/taxa.sqlite and
+# downloads NCBI taxonomy when it is missing, so build that database once here.
+# Callers link $HOME/.etetoolkit to $MITOZ_ETE_DIR. Placed after the slow
+# renv/MitoFinder layers so edits here rebuild cheaply.
+RUN mamba create -y -n mitoz -c conda-forge -c bioconda mitoz=3.6 && \
+    mkdir /tmp/etehome && cd /tmp/etehome && \
+    HOME=/tmp/etehome /opt/conda/envs/mitoz/bin/python -c 'from ete3 import NCBITaxa; NCBITaxa()' && \
+    mv /tmp/etehome/.etetoolkit /opt/etetoolkit && \
+    chmod -R a+rX /opt/etetoolkit && \
+    cd / && rm -rf /tmp/etehome && \
+    mamba clean -afy
+ENV MITOZ_ETE_DIR=/opt/etetoolkit
+
 # Install MitoPilot — kept last so R code edits only invalidate this layer
 COPY docker/MitoPilot_*.tar.gz /pkg.tar.gz
 RUN R -e 'remotes::install_local("/pkg.tar.gz",upgrade="never")'

@@ -578,8 +578,18 @@ check_user_annotations <- function(mapping, assembly_path, annotation_path, iss,
   }
   ok1 <- function(nm) { v <- get(nm); length(v) == 1L && !is.na(v) }
 
-  if (ok1("assembler") && get("assembler") %nin% c("GetOrganelle", "MitoFinder", "MapToRef")) {
-    iss$err("parameters: assembler must be GetOrganelle, MitoFinder, or MapToRef")
+  if (ok1("assembler") && get("assembler") %nin% c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ")) {
+    iss$err("parameters: assembler must be GetOrganelle, MitoFinder, MapToRef, or MitoZ")
+  }
+  if (ok1("assembler") && get("assembler") == "MitoZ") {
+    mz <- get("mitoz_clade")
+    if (!(length(mz) == 1L && !is.na(mz) && mz %in% .mitoz_clades)) {
+      iss$err("parameters: mitoz_clade must be one of ", .lst(.mitoz_clades))
+    }
+  }
+  mzo <- get("mitoz")
+  if (length(mzo) == 1L && !is.na(mzo) && grepl(.mitoz_bad_chars_re, mzo)) {
+    iss$err("parameters: mitoz must not contain quotes, $, backticks, backslashes, or shell operators")
   }
   if (ok1("maptoref_mapper") && get("maptoref_mapper") %nin% .mtr_mappers) {
     iss$err("parameters: maptoref_mapper must be one of ", .lst(.mtr_mappers))

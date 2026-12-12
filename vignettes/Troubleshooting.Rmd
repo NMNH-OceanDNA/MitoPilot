@@ -125,3 +125,11 @@ Alternatively, submit the Nextflow job with fewer samples at time.
 ```{bash eval=FALSE}
 export NXF_OPTS="-Xms500m -Xmx8g"
 ```
+
+### "MitoZ is not installed in this image/environment"
+
+A sample set to the MitoZ assembler failed because the container image (or
+native install) has no MitoZ. Images older than the release that added MitoZ do
+not include it. Update the container image to the version matching your
+MitoPilot package, or for a native install re-run the installer without
+`--no-optional`. Other samples in the same run are not affected.

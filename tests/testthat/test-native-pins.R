@@ -32,6 +32,6 @@ test_that("every spec pin is present in the YAMLs", {
   spec <- c("r-base=4.5.2", "fastp=0.23.4", "spades=4.1.0", "getorganelle=1.7.7.1",
             "bowtie2=2.5.4", "bwa=0.7.19", "samtools=1.24", "minimap2=2.28",
             "blast=2.16.0", "mitos=2.1.10", "trnascan-se=2.0.12", "aragorn=1.2.41",
-            "bam-readcount=1.0.1", "openjdk=21", "nextflow=25.10.4", "python=2.7")
+            "bam-readcount=1.0.1", "openjdk=21", "nextflow=25.10.4", "python=2.7", "mitoz=3.6")
   expect_true(all(spec %in% yaml_pins()))
 })

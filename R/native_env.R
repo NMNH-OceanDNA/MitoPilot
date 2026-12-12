@@ -116,7 +116,7 @@ native_check <- function(prefix = Sys.getenv("MITOPILOT_NATIVE_PREFIX"), strict 
             "bowtie2", "bwa", "samtools", "minimap2", "blastn", "blastdbcmd",
             "makeblastdb", "runmitos", "tRNAscan-SE", "aragorn", "bam-readcount",
             "parallel", "file")
-  optional <- c("mitofinder", "arwen", "ORFfinder")
+  optional <- c("mitofinder", "arwen", "ORFfinder", "mitoz")
   version_flag <- c(R = "--version", Rscript = "--version", nextflow = "-version",
                     java = "-version", fastp = "--version",
                     "get_organelle_from_reads.py" = "--version", bowtie2 = "--version",
@@ -124,7 +124,7 @@ native_check <- function(prefix = Sys.getenv("MITOPILOT_NATIVE_PREFIX"), strict 
                     blastn = "-version", blastdbcmd = "-version", makeblastdb = "-version",
                     runmitos = "--version", "tRNAscan-SE" = "-h", aragorn = "-h",
                     "bam-readcount" = "--version", parallel = "--version", file = "--version",
-                    mitofinder = "--version", arwen = "-h")
+                    mitofinder = "--version", arwen = "-h", mitoz = "--version")
   tools <- c(core, optional)
   path <- vapply(tools, function(t) unname(Sys.which(t)), character(1))
   version <- vapply(tools, function(t) {

@@ -107,7 +107,7 @@ Options:
 | Flag | Effect |
 |---|---|
 | `--manager pixi` | Use pixi instead of micromamba; `mamba` and `conda` also accepted |
-| `--no-optional` | Skip MitoFinder, ARWEN, and NCBI ORFfinder (saves about 2 GB; these are off by default in projects anyway) |
+| `--no-optional` | Skip MitoFinder, ARWEN, NCBI ORFfinder, and MitoZ (MitoZ alone adds about 5 GB: a 4.4 GB environment plus a 0.9 GB taxonomy database; these tools are off by default in projects anyway) |
 | `--skip-blast-db` | Skip the 289 MB database; reference search falls back to NCBI over the network |
 | `--blast-db-url URL` | Download the database from another location (for example a mirror inside your cluster) |
 | `--mitopilot-ref 1.5.10` | Install a MitoPilot tag from GitHub instead of the source tree the script came from |
@@ -117,14 +117,18 @@ Options:
 
 Re-running the script is safe; finished steps are skipped.
 
+The MitoZ environment is a large download and slow to solve. If the install
+fails partway, run the same command again: environments that are already built
+are skipped, not rebuilt (with `--manager pixi` they are re-synced instead).
+
 The install script sets strict channel priority (conda-forge over bioconda). If you
 build the environments by hand from `inst/native/envs/*.yml`, pass
 `--channel-priority strict` or set `CONDA_CHANNEL_PRIORITY=strict`.
 
 **What the install directory contains.** `envs/` holds one environment per tool group
 (`mitopilot` for R, Java, Nextflow, and the assembly tools, plus `mitos`,
-`trnascan`, `aragorn`, `bamreadcount`, `orffinder`, and `mitofinder`), `ref_dbs/` the BLAST database, `opt/` the hand-built
-optional tools, `nextflow_home/` Nextflow's plugin and engine cache, and
+`trnascan`, `aragorn`, `bamreadcount`, `orffinder`, `mitofinder`, and `mitoz`), `ref_dbs/` the BLAST database, `opt/` the hand-built
+optional tools and MitoZ's taxonomy database (built at install time so runs need no network), `nextflow_home/` Nextflow's plugin and engine cache, and
 `activate.sh`. The environments are created by path, not by name, so
 `conda env list` shows them without names. That is deliberate: everything
 stays under one directory you can move or delete, and nothing lands among

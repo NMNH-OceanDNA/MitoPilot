@@ -219,8 +219,10 @@ genuinely linear, so that export labels them "complete genome" rather than "part
 
 #### Assembly
 
-**`assembler`** chooses `"GetOrganelle"` (default), `"MitoFinder"`, or
-`"MapToRef"`. See [choosing an assembly method](Assembly-Methods.html) for more info.
+**`assembler`** chooses `"GetOrganelle"` (default), `"MitoFinder"`, `"MitoZ"`,
+or `"MapToRef"`. See [choosing an assembly method](Assembly-Methods.html) for more info.
+MitoZ also needs **`mitoz_clade`**, your animal group from MitoZ's list (for
+example `mitoz_clade = "Mollusca"`); there is no default.
 MapToRef sets the reference per sample through the mapping file, as
 described [above](#the-mapping-file), so it has no database argument here.
 

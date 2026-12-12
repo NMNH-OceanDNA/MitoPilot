@@ -38,6 +38,7 @@ params {
     minDepth = <<MIN_DEPTH>>                // Skip samples with less than this read depth
     ncbi_api_key = '<<NCBI_API_KEY>>'       // Optional NCBI API key for BLAST + GenBank fetch (https://www.ncbi.nlm.nih.gov/datasets/docs/v2/api/api-keys/)
     mitos_condaenv = 'mitos'
+    mitoz_condaenv = 'mitoz'
     trnaScan_condaenv = 'trnascan-se'
     aragorn_condaenv = 'aragorn'
     orffinder_condaenv = 'orffinder'

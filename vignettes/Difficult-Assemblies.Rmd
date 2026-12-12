@@ -15,14 +15,15 @@ before annotation and export.
 
 What you see depends partly on the assembler. MitoPilot can assemble with
 [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) (the default),
-[MitoFinder](https://github.com/RemiAllio/MitoFinder), or MapToRef, set by the
+[MitoFinder](https://github.com/RemiAllio/MitoFinder),
+[MitoZ](https://github.com/linzhi2013/MitoZ), or MapToRef, set by the
 `assembler` option at project setup (see
 [choosing an assembly method](Assembly-Methods.html)). GetOrganelle explores an assembly graph
 and can return several alternative **paths** through it, each possibly split
 into scaffolds. MitoFinder returns a **single path**, but can still report
-several **scaffolds** when it recovers more than one mitochondrial contig.
-MapToRef, like MitoFinder, returns one path. N runs mark regions the reads did
-not cover. Against a reference from a different order, most of the product can
+several **scaffolds** when it recovers more than one mitochondrial contig, and
+MitoZ behaves the same way. MapToRef also returns one path. N runs in it mark
+regions the reads did not cover. Against a reference from a different order, most of the product can
 be N (the test samples came out 60 to 75 percent N against a zebrafish
 reference) and a note says the reference may be too divergent; use a closer
 reference or a de novo assembler. Mapping cannot see rearrangements, so
@@ -50,8 +51,8 @@ be allowed to proceed to annotation.
 
 ## Resolving multiple paths
 
-Multiple paths come only from GetOrganelle; MitoFinder and MapToRef always
-return a single path. When a GetOrganelle sample assembles into more than one path, it is flagged
+Multiple paths come only from GetOrganelle; MitoFinder, MitoZ, and MapToRef
+always return a single path. When a GetOrganelle sample assembles into more than one path, it is flagged
 in the Assemble module ("Unable to resolve single assembly from reads"). Open the
 assembly details to see each path. Because the paths are alternative hypotheses
 about one genome, you should reduce them to a single assembly before continuing.
@@ -150,6 +151,32 @@ reasons:
 unassembled. For an assembly that is nearly complete, the GetOrganelle FAQ
 suggests the opposite: more reads, or `--reduce-reads-for-coverage inf` to turn
 the reduction off.
+
+## MitoZ finds no mitogenome
+
+When a [MitoZ](Assembly-Methods.html#mitoz) sample comes back with no assembly,
+MitoPilot has usually already retried MitoZ's search step once with
+`--slow_search`. MitoZ's quick search can wrongly reject the real mitochondrial
+contig (we saw this in testing on a full-length fish mitogenome), and MitoZ's own
+help says the quick search is only valid for contigs of about 3 kb or longer. The
+slow search fixes both. This automatic retry happens only when MitoZ assembles
+with MEGAHIT, its default. The sample's assembler log says whether the slow
+search ran and what it found.
+
+If the log instead shows that the assembly step was killed, the sample most
+likely ran out of memory. That case is not retried automatically: give the
+sample's options set more memory and re-run it.
+
+If the slow search also finds nothing, check these, in order:
+
+- **The animal group.** MitoZ throws away contigs whose best matches are not in
+  the chosen group, so a wrong group loses the real mitogenome.
+- **Low coverage.** MitoZ ignores contigs below a minimum read depth
+  (`--min_abundance`, default 10). For a low-coverage sample, add a lower value,
+  such as `--min_abundance 3`, to the **MitoZ options** box in a new options set,
+  assign it to the sample, and re-run it.
+- **Another method.** If MitoZ still fails, try GetOrganelle with a custom seed
+  database for your group, or MapToRef with a close reference.
 
 ## Exporting
 

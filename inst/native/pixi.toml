@@ -64,6 +64,9 @@ libjpeg-turbo = "*"
 [feature.mitos.dependencies]
 mitos = "=2.1.10"
 
+[feature.mitoz.dependencies]
+mitoz = "=3.6"
+
 [feature.trnascan.dependencies]
 trnascan-se = "=2.0.12"
 
@@ -97,3 +100,4 @@ aragorn = { features = ["aragorn"], no-default-feature = true }
 bamreadcount = { features = ["bamreadcount"], no-default-feature = true }
 orffinder = { features = ["orffinder"], no-default-feature = true }
 mitofinder = { features = ["mitofinder"], no-default-feature = true }
+mitoz = { features = ["mitoz"], no-default-feature = true }

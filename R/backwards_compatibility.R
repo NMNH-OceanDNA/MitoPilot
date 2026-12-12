@@ -14,7 +14,8 @@
 #'   \item \code{assemble_opts}: "assembler", "mitofinder_db"/"mitofinder",
 #'     "max_paths", "max_scaffolds", "min_assembly_length", "join_scaffolds",
 #'     and the MapToRef columns "maptoref_ref", "maptoref_mapper", "maptoref",
-#'     "maptoref_consensus", "maptoref_iter", "maptoref_topology".
+#'     "maptoref_consensus", "maptoref_iter", "maptoref_topology", and the MitoZ
+#'     columns "mitoz", "mitoz_clade".
 #'   \item \code{curate_opts}: "max_blast_hits", "ref_dir", "ref_db",
 #'     "linear_complete" (and rewriting the legacy in-container Mitos2 ref path
 #'     to the GitHub-hosted reference db).
@@ -208,6 +209,8 @@ backwards_compatibility <- function(
       "maptoref_consensus" %in% names(assemble_opts_table) &&
       "maptoref_iter" %in% names(assemble_opts_table) &&
       "maptoref_topology" %in% names(assemble_opts_table) &&
+      "mitoz" %in% names(assemble_opts_table) &&
+      "mitoz_clade" %in% names(assemble_opts_table) &&
       "problematic" %in% names(annotate_table) &&
       "partial" %in% names(annotate_table) &&
       "genetic_code" %in% names(samples_table) &&
@@ -1486,6 +1489,20 @@ backwards_compatibility <- function(
       )
   }
 
+  # if mitoz columns don't exist, add them
+  if (!("mitoz" %in% names(assemble_opts_table))) {
+    message("added 'mitoz' column to assemble_opts table")
+    DBI::dbExecute(con, "ALTER TABLE assemble_opts ADD COLUMN mitoz TEXT")
+    DBI::dbExecute(con, "UPDATE assemble_opts SET mitoz = ? WHERE mitoz IS NULL",
+                   params = list(.mitoz_default))
+    assemble_opts_table$mitoz <- .mitoz_default
+  }
+  if (!("mitoz_clade" %in% names(assemble_opts_table))) {
+    message("added 'mitoz_clade' column to assemble_opts table")
+    DBI::dbExecute(con, "ALTER TABLE assemble_opts ADD COLUMN mitoz_clade TEXT")
+    assemble_opts_table$mitoz_clade <- NA_character_
+  }
+
   # if max_paths column doesn't exist, add it
   if(!("max_paths" %in% names(assemble_opts_table))){
     message("added 'max_paths' column to assemble_opts table")
@@ -2392,6 +2409,10 @@ schema_gaps <- function(con) {
                  "maptoref_iter", "maptoref_topology") %in%
                DBI::dbListFields(con, "assemble_opts")))) {
     gaps <- c(gaps, "the assemble_opts table lacks the MapToRef option columns")
+  }
+  if (!is_user_asmb(con) &&
+      !has(all(c("mitoz", "mitoz_clade") %in% DBI::dbListFields(con, "assemble_opts")))) {
+    gaps <- c(gaps, "the assemble_opts table lacks the MitoZ option columns")
   }
   if (!has(all(c("maptoref_ref", "maptoref_topology") %in% DBI::dbListFields(con, "assemble")))) {
     gaps <- c(gaps, "the assemble table lacks the per-sample MapToRef reference columns")

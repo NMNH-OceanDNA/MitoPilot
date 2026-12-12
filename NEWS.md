@@ -1,5 +1,9 @@
 # MitoPilot (development version)
 
+- **New assembler: MitoZ.** [MitoZ](https://github.com/linzhi2013/MitoZ) is now a fourth choice in the Assembly options window and in `new_project(assembler = "MitoZ", mitoz_clade = ...)`. It assembles all reads with MEGAHIT and needs no reference database, so it is another option to try for samples that GetOrganelle and MitoFinder both fail on. You must pick your animal group from MitoZ's list (Chordata, Arthropoda, Echinodermata, Annelida-segmented-worms, Bryozoa, Mollusca, Nematoda, Nemertea-ribbon-worms, or Porifera-sponges); it is never filled in for you, and an options set without one cannot be saved or run. Other groups, such as cnidarians, ctenophores, and flatworms, are not supported, and a wrong group makes MitoZ discard the real mitogenome. MitoZ is slow on real genome skims (an hour or more per sample). If its quick search finds nothing, MitoPilot retries with `--slow_search` automatically. Results continue through coverage, BLAST, annotation, and curation like any other assembler. See [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html#mitoz). MitoZ is GPLv3; please cite Meng et al. (2019) *Nucleic Acids Research* 47(11):e63, <https://doi.org/10.1093/nar/gkz173>.
+
+- **Container image is larger.** Adding MitoZ and its offline taxonomy database grows the image from about 14.2 GB to about 19.6 GB. Images built before this change have no MitoZ; a MitoZ sample run in one fails with "MitoZ is not installed in this image/environment". The native install adds MitoZ as an optional tool (skipped with `--no-optional`).
+
 - **Docs: reducing read depth.** The [Difficult Assemblies](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html) page has a new section on GetOrganelle's built-in 500x read subsampling, and on lowering it to fix samples that assemble into a NUMT or extra contigs.
 
 # MitoPilot 1.6.1

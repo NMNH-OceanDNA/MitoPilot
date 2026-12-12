@@ -34,6 +34,8 @@ new_db(
   maptoref = .mtr_default_bowtie2,
   maptoref_consensus = .mtr_default_consensus,
   maptoref_iter = 5L,
+  mitoz = .mitoz_default,
+  mitoz_clade = NULL,
   max_paths = 10,
   max_scaffolds = 10,
   min_assembly_length = 500,
@@ -108,7 +110,7 @@ fastp default. Editable later in the preprocess-options modal.}
 \item{assemble_memory}{default memory (GB) for assembly}
 
 \item{assembler}{Assembler, choice of "GetOrganelle" (default), "MitoFinder",
-or "MapToRef"}
+"MapToRef", or "MitoZ"}
 
 \item{seeds_db}{Path to the gotOrganelle seeds database, can be a URL, cannot have same file name as labels_db.
 Default is a fish database built from RefSeq. https://raw.githubusercontent.com/smithsonian/MitoPilot/main/ref_dbs/getOrganelle/seeds/fish_mito_seeds.fasta}
@@ -133,6 +135,12 @@ Default is a ten-species fish mitogenome sampler (https://raw.githubusercontent.
 (default = "-d 3 --min-BQ 20")}
 
 \item{maptoref_iter}{Maximum MapToRef iteration passes (default = 5)}
+
+\item{mitoz}{Default MitoZ command line options (default = "--assembler megahit")}
+
+\item{mitoz_clade}{MitoZ clade, required when assembler is "MitoZ"; one of
+Chordata, Arthropoda, Echinodermata, Annelida-segmented-worms, Bryozoa,
+Mollusca, Nematoda, Nemertea-ribbon-worms, or Porifera-sponges}
 
 \item{max_paths}{Maximum number of assembly paths allowed for a sample to
 continue past the Assemble step (default = 10). Samples exceeding this are

@@ -19,7 +19,8 @@ params.sqlRead =  'SELECT a.ID, a.assemble_opts, opts.cpus, opts.memory, ' +
                   // Per-sample reference; a value on the set is not read.
                   "NULLIF(TRIM(a.maptoref_ref), ''), " +
                   'opts.maptoref, opts.maptoref_consensus, ' +
-                  'opts.maptoref_iter, a.maptoref_topology, opts.maptoref_mapper ' +
+                  'opts.maptoref_iter, a.maptoref_topology, opts.maptoref_mapper, ' +
+                  'opts.mitoz, opts.mitoz_clade ' +
                   'FROM assemble a ' +
                   'JOIN assemble_opts opts ' +
                   'ON a.assemble_opts = opts.assemble_opts ' +
@@ -126,7 +127,9 @@ workflow ASSEMBLE {
                         maptoref_iter: (it[22] == null ? 5 : (it[22] as Integer)), // MapToRef iteration cap
                         maptoref_topology: (it[23] ?: ""),                      // MapToRef reference topology (per sample)
                         maptoref_value: ((it[19] ?: "").toString().trim()),     // raw reference: path, URL, or accession
-                        maptoref_mapper: (it[24] ?: "bowtie2")                  // MapToRef read mapper
+                        maptoref_mapper: (it[24] ?: "bowtie2"),                 // MapToRef read mapper
+                        mitoz: (it[25] ?: ""),                                  // MitoZ options
+                        mitoz_clade: (it[26] ?: "")                             // MitoZ animal group
                     ],
                     [
                         it[4],                                                  // getOrganelle seeds_db

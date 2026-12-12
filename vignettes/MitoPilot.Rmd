@@ -168,7 +168,7 @@ although it is slightly outdated.
 # Before you begin
 
 MitoPilot needs R, Java, Nextflow, and a container runtime (Docker locally, or
-Singularity/Apptainer on a cluster), plus about 15 GB of disk for the container
+Singularity/Apptainer on a cluster), plus about 20 GB of disk for the container
 image. [Installation and Requirements](Installation.html) has the full list and
 the install commands. Work through that page first, then come back here.
 

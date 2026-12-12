@@ -20,10 +20,11 @@ vignette: >
 .alert-danger { border-color: #DC3545; background-color: #F8D7DA; }
 </style>
 
-MitoPilot can build a mitogenome from your reads in three ways. Two of them,
-[GetOrganelle](https://github.com/Kinggerm/GetOrganelle) and
-[MitoFinder](https://github.com/RemiAllio/MitoFinder), assemble the genome
-*de novo* from read overlaps, with no prior model of the sequence. The third,
+MitoPilot can build a mitogenome from your reads in four ways. Three of them,
+[GetOrganelle](https://github.com/Kinggerm/GetOrganelle),
+[MitoFinder](https://github.com/RemiAllio/MitoFinder), and
+[MitoZ](https://github.com/linzhi2013/MitoZ), assemble the genome
+*de novo* from read overlaps, with no prior model of the sequence. The fourth,
 **MapToRef**, aligns the reads to a reference mitogenome you supply and builds a
 consensus sequence from the read pileup.
 
@@ -34,19 +35,20 @@ same whichever you pick.
 
 ## At a glance
 
-| | GetOrganelle (default) | MitoFinder | MapToRef |
-|---|---|---|---|
-| **How it works** | Recruits mitochondrial reads with seed sequences, then assembles them | Assembles all reads, then identifies mitochondrial contigs against a reference database | Aligns reads to one reference mitogenome, then calls a consensus from the pileup |
-| **Needs** | Seed and label databases for your group (fish defaults ship with MitoPilot) | A GenBank file of reference mitogenomes for your group (fish defaults ship with MitoPilot) | One complete mitogenome per sample, from a close relative |
-| **Speed and memory** | Fast, low memory | Slowest, highest memory | Fast, low memory |
-| **Output** | One or more assembly paths, possibly split into scaffolds | One path, possibly several scaffolds | Always one path, one sequence |
-| **Best for** | Most projects, especially clean whole-genome shotgun data | Groups with few reference mitogenomes, or when GetOrganelle fails to recruit reads | Low-coverage, short, or degraded reads; large batches of samples with a close reference |
-| **Watch out for** | Depends on good seeds; tangled graphs yield several competing paths | Runtime; can recover NUMTs or contaminants | Cannot detect rearrangements or novel sequence; a distant reference gives a gappy, reference-biased consensus |
+| | GetOrganelle (default) | MitoFinder | MitoZ | MapToRef |
+|---|---|---|---|---|
+| **How it works** | Recruits mitochondrial reads with seed sequences, then assembles them | Assembles all reads, then identifies mitochondrial contigs against a reference database | Assembles all reads, then identifies mitochondrial contigs with built-in gene profiles and a taxonomy check | Aligns reads to one reference mitogenome, then calls a consensus from the pileup |
+| **Needs** | Seed and label databases for your group (fish defaults ship with MitoPilot) | A GenBank file of reference mitogenomes for your group (fish defaults ship with MitoPilot) | No database; you pick your animal group from MitoZ's list | One complete mitogenome per sample, from a close relative |
+| **Speed and memory** | Fast, low memory | Slowest, highest memory | Slow (an hour or more per sample on real genome skims) | Fast, low memory |
+| **Output** | One or more assembly paths, possibly split into scaffolds | One path, possibly several scaffolds | One path, possibly several scaffolds | Always one path, one sequence |
+| **Best for** | Most projects, especially clean whole-genome shotgun data | Groups with few reference mitogenomes, or when GetOrganelle fails to recruit reads | Samples that GetOrganelle and MitoFinder both fail on, in a supported group | Low-coverage, short, or degraded reads; large batches of samples with a close reference |
+| **Watch out for** | Depends on good seeds; tangled graphs yield several competing paths | Runtime; can recover NUMTs or contaminants | Runtime; only nine animal groups are supported, and a wrong group loses the genome | Cannot detect rearrangements or novel sequence; a distant reference gives a gappy, reference-biased consensus |
 
 <div class="alert alert-tip">
 <strong>Tip.</strong> Start with GetOrganelle. Switch to MitoFinder when
 GetOrganelle returns nothing or fragments, and you have a decent reference
-database for your group. Use MapToRef when you already have a mitogenome from
+database for your group. Try MitoZ when both fail and your group is one MitoZ
+supports. Use MapToRef when you already have a mitogenome from
 the same or a very closely related species and your reads are low coverage,
 short, or damaged (e.g. ancient DNA), or when you want the fastest
 processing of many similar samples.
@@ -103,6 +105,45 @@ contig, they appear as separate **scaffolds** of that path. Inspect them in the
 assembly details window: fragments of one genome can be joined, while a
 [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment) or
 contaminant should be marked ignored.
+
+## MitoZ
+
+[MitoZ](https://github.com/linzhi2013/MitoZ) assembles all reads with MEGAHIT,
+then finds the mitochondrial contigs using its own gene profiles and a check
+that each contig's best matches come from your animal group. MitoPilot runs
+only MitoZ's assembly step; annotation is still done by MitoPilot. No reference
+database is needed, which makes MitoZ another option to try for samples that
+GetOrganelle and MitoFinder both fail on.
+
+Two things to set:
+
+- **MitoZ animal group.** Required, and never filled in for you. MitoZ supports
+  only these groups: Chordata, Arthropoda, Echinodermata,
+  Annelida-segmented-worms, Bryozoa, Mollusca, Nematoda, Nemertea-ribbon-worms,
+  and Porifera-sponges. Other groups, such as cnidarians, ctenophores, and
+  flatworms, are not supported. Pick carefully: a wrong group makes MitoZ throw
+  the real mitogenome away as contamination. Tunicates are chordates but may
+  assemble poorly (untested). An options set with MitoZ and no group cannot be
+  saved or run. A project that mixes groups needs one options set per group.
+- **MitoZ options.** Extra flags passed to MitoZ. The default is
+  `--assembler megahit`. MitoPilot sets the group, genetic code, threads,
+  memory, and read length itself, and converts the **Memory** setting to
+  MitoZ's units.
+
+MitoZ assembles every read, with no subsampling, so it is slow on real genome
+skims: expect an hour or more per sample. If MitoZ's quick search finds no
+mitogenome, MitoPilot automatically repeats the search with `--slow_search`
+(MEGAHIT only) and says so in the sample's log. See
+[handling difficult assemblies](Difficult-Assemblies.html#mitoz-finds-no-mitogenome)
+for what to try next.
+
+Like MitoFinder, MitoZ returns a single path; several mitochondrial contigs
+appear as separate scaffolds. Each keeps MitoZ's own circular or linear call.
+
+MitoZ is free software under the GPLv3 licence. If you use it, please cite
+Meng G, Li Y, Yang C, Liu S (2019) MitoZ: a toolkit for animal mitochondrial
+genome assembly, annotation and visualization. *Nucleic Acids Research*
+47(11):e63. <https://doi.org/10.1093/nar/gkz173>
 
 ## MapToRef
 
@@ -163,8 +204,8 @@ after it has run, the window flags the change and the sample is re-queued.
 ## Mixing methods in one project
 
 Options are saved as named sets, and each sample points at one, so a project can
-use GetOrganelle for most samples and MitoFinder or MapToRef for the difficult
-ones. Make a second set in the Assembly options (tick **Edit**, change the
+use GetOrganelle for most samples and MitoFinder, MitoZ, or MapToRef for the
+difficult ones. Make a second set in the Assembly options (tick **Edit**, change the
 assembler, give the set a new **Parameter set name**, click **Save**), then
 assign it to the samples that need it. The MapToRef reference is still set per
 sample. See the [Assemble walkthrough](Test-Project-Assemble.html#set-the-options)

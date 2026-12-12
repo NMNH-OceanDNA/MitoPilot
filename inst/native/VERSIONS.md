@@ -15,6 +15,7 @@ Mirrors docker/Dockerfile for MitoPilot 1.5.10. Update both together.
 | samtools | 1.24 | mitopilot | bioconda |
 | minimap2 | 2.28 | mitopilot | bioconda |
 | BLAST+ | 2.16.0 | mitopilot | bioconda |
+| MitoZ | 3.6 | mitoz | bioconda |
 | MITOS2 | 2.1.10 | mitos | bioconda |
 | tRNAscan-SE | 2.0.12 | trnascan | bioconda |
 | ARAGORN | 1.2.41 | aragorn | bioconda |

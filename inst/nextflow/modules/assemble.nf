@@ -1,3 +1,5 @@
+params.mitoz_condaenv = 'mitoz'
+
 process assemble {
 
     // debug true
@@ -23,6 +25,8 @@ process assemble {
     shell:
     workingDir = "${id}/assemble"
     outDir = "${workingDir}/${opts_id}"
+    mitozArgs = [id, reads[0], reads[1], outDir, opts.mitoz_clade, genetic_code.intValue(), opts.cpus, opts.memory, opts.mitoz, params.mitoz_condaenv]
+        .collect { "'" + (it == null ? '' : it.toString()).replace("'", "'\\''") + "'" }.join(' ')
 
     '''
     mkdir -p !{workingDir}
@@ -101,6 +105,25 @@ process assemble {
             export topology=$(awk '/Circularization:/ {print ($2 == "Yes" ? "circular" : "linear")}' !{workingDir}/!{id}/*_Final_Results/!{id}.infos)   
             parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.{#}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_{#}.fasta' ::: "${files[@]}"
         fi
+    elif [ "!{opts.assembler}" = "MitoZ" ]; then
+        mkdir -p !{outDir}
+        rc=0
+        Rscript -e 'a <- commandArgs(TRUE); f <- tryCatch(getExportedValue("MitoPilot", "mitoz_assemble"), error = function(e) stop("MitoZ is not installed in this image/environment", call. = FALSE)); f(id = a[1], fq1 = a[2], fq2 = a[3], out_dir = a[4], clade = a[5], genetic_code = as.integer(a[6]), cpus = as.integer(a[7]), memory = as.numeric(a[8]), extra = a[9], condaenv = a[10])' \
+            !{mitozArgs} 2> mitoz_rscript.err || rc=$?
+        cat mitoz_rscript.err >&2
+        if [ "$rc" -eq 1 ]; then
+            rm -f !{outDir}/!{id}_assembly_*.fasta
+            echo ">No assembly found" > !{outDir}/!{id}_assembly_0.fasta
+            cat mitoz_rscript.err >> !{outDir}/assembler.log.txt
+            touch !{outDir}/!{id}_summary.txt
+            tar -czf !{outDir}/!{id}_reads.tar.gz -T /dev/null
+            touch !{outDir}/opts.txt
+        elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+        fi
+        ### work dir info for troubleshooting ####
+        echo "Nextflow assemble working directory:" > !{outDir}/NF_work_dir_assemble.txt
+        echo "$PWD" >> !{outDir}/NF_work_dir_assemble.txt
     elif [ "!{opts.assembler}" = "MapToRef" ]; then
         mkdir -p !{outDir}
         export NCBI_API_KEY='!{params.ncbi_api_key ?: ""}'

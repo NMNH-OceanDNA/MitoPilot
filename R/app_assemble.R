@@ -893,12 +893,22 @@ assemble_server <- function(id) {
         updateTextInput(inputId = "maptoref", value = cur$maptoref)
         updateTextInput(inputId = "maptoref_consensus", value = cur$maptoref_consensus)
         updateNumericInput(inputId = "maptoref_iter", value = cur$maptoref_iter)
+        updateTextInput(inputId = "mitoz", value = cur$mitoz %||% .mitoz_default %|NA|% .mitoz_default)
+        updateSelectizeInput(
+          inputId = "mitoz_clade",
+          selected = if (identical(cur$assembler, "MitoZ") && !is.na(cur$mitoz_clade)) {
+            cur$mitoz_clade
+          } else {
+            ""
+          }
+        )
         updateSelectizeInput(
           inputId = "assembler",
           selected = cur$assembler
         )
         maptoref_ids <- c("maptoref_mapper",
                           "maptoref", "maptoref_consensus", "maptoref_iter")
+        mitoz_ids <- c("mitoz", "mitoz_clade")
         # Each help line lives inside its input's container, so toggling the
         # input shows/hides its help too (no separate help_* toggles needed).
         if (cur$assembler == "GetOrganelle") {
@@ -907,21 +917,26 @@ assemble_server <- function(id) {
           shinyjs::show(id = "getOrganelle")
           shinyjs::show(id = "seeds_db")
           shinyjs::show(id = "labels_db")
-          for (i in maptoref_ids) shinyjs::hide(id = i)
+          for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
         } else if (cur$assembler == "MitoFinder") {
           shinyjs::show(id = "mitofinder")
           shinyjs::show(id = "mf_db")
           shinyjs::hide(id = "getOrganelle")
           shinyjs::hide(id = "seeds_db")
           shinyjs::hide(id = "labels_db")
-          for (i in maptoref_ids) shinyjs::hide(id = i)
+          for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
         } else if (cur$assembler == "MapToRef") {
           shinyjs::hide(id = "mitofinder")
           shinyjs::hide(id = "mf_db")
           shinyjs::hide(id = "getOrganelle")
           shinyjs::hide(id = "seeds_db")
           shinyjs::hide(id = "labels_db")
+          for (i in mitoz_ids) shinyjs::hide(id = i)
           for (i in maptoref_ids) shinyjs::show(id = i)
+        } else if (cur$assembler == "MitoZ") {
+          for (i in c("mitofinder", "mf_db", "getOrganelle", "seeds_db",
+                      "labels_db", maptoref_ids)) shinyjs::hide(id = i)
+          for (i in mitoz_ids) shinyjs::show(id = i)
         }
       }
     })
@@ -934,6 +949,8 @@ assemble_server <- function(id) {
       shinyjs::toggleState("labels_db", condition = input$edit_assemble_opts)
       shinyjs::toggleState("mf_db", condition = input$edit_assemble_opts)
       shinyjs::toggleState("mitofinder", condition = input$edit_assemble_opts)
+      shinyjs::toggleState("mitoz", condition = input$edit_assemble_opts)
+      shinyjs::toggleState("mitoz_clade", condition = input$edit_assemble_opts)
       shinyjs::toggleState("max_paths", condition = input$edit_assemble_opts)
       shinyjs::toggleState("max_scaffolds", condition = input$edit_assemble_opts)
       shinyjs::toggleState("min_assembly_length", condition = input$edit_assemble_opts)
@@ -1010,27 +1027,33 @@ assemble_server <- function(id) {
     observeEvent(input$assembler, {
       maptoref_ids <- c("maptoref_mapper",
                         "maptoref", "maptoref_consensus", "maptoref_iter")
+      mitoz_ids <- c("mitoz", "mitoz_clade")
       if (input$assembler == "GetOrganelle") {
         shinyjs::hide(id = "mitofinder")
         shinyjs::hide(id = "mf_db")
         shinyjs::show(id = "getOrganelle")
         shinyjs::show(id = "seeds_db")
         shinyjs::show(id = "labels_db")
-        for (i in maptoref_ids) shinyjs::hide(id = i)
+        for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
       } else if (input$assembler == "MitoFinder") {
         shinyjs::show(id = "mitofinder")
         shinyjs::show(id = "mf_db")
         shinyjs::hide(id = "getOrganelle")
         shinyjs::hide(id = "seeds_db")
         shinyjs::hide(id = "labels_db")
-        for (i in maptoref_ids) shinyjs::hide(id = i)
+        for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
       } else if (input$assembler == "MapToRef") {
         shinyjs::hide(id = "mitofinder")
         shinyjs::hide(id = "mf_db")
         shinyjs::hide(id = "getOrganelle")
         shinyjs::hide(id = "seeds_db")
         shinyjs::hide(id = "labels_db")
+        for (i in mitoz_ids) shinyjs::hide(id = i)
         for (i in maptoref_ids) shinyjs::show(id = i)
+      } else if (input$assembler == "MitoZ") {
+        for (i in c("mitofinder", "mf_db", "getOrganelle", "seeds_db",
+                    "labels_db", maptoref_ids)) shinyjs::hide(id = i)
+        for (i in mitoz_ids) shinyjs::show(id = i)
       }
     })
     ## Save Changes ----
@@ -1047,6 +1070,11 @@ assemble_server <- function(id) {
                          "contain a quote, dollar sign, backtick, or backslash."),
             type = "error"
           )
+          return()
+        }
+        mz_problem <- mitoz_opts_problem(input$assembler, input$mitoz_clade, input$mitoz)
+        if (!is.null(mz_problem)) {
+          mp_alert(title = "Check MitoZ options", text = mz_problem, type = "error")
           return()
         }
         dplyr::tbl(session$userData$con, "assemble_opts") |>
@@ -1078,7 +1106,18 @@ assemble_server <- function(id) {
                 .mtr_default_consensus
               },
               maptoref_iter = as.integer(input$maptoref_iter %||% 5L) %|NA|% 5L,
-              maptoref_topology = NA_character_
+              maptoref_topology = NA_character_,
+              mitoz = if (identical(input$assembler, "MitoZ") &&
+                          nzchar(trimws(input$mitoz %||% ""))) {
+                input$mitoz
+              } else {
+                .mitoz_default
+              },
+              mitoz_clade = if (identical(input$assembler, "MitoZ")) {
+                input$mitoz_clade
+              } else {
+                NA_character_
+              }
             ),
             in_place = TRUE,
             copy = TRUE,
