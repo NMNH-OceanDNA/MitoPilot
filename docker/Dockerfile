@@ -91,6 +91,8 @@ RUN R -e 'renv::restore()'
 # install MitoFinder
 RUN git clone https://github.com/RemiAllio/MitoFinder.git /opt/MitoFinder
 RUN cd /opt/MitoFinder;./install.sh;cd ~
+# bundled SPAdes 3.15.3 breaks on python >= 3.10
+RUN sed -i 's/collections\.Hashable/collections.abc.Hashable/' /opt/MitoFinder/metaspades/share/spades/pyyaml3/constructor.py
 RUN chmod -R 777 /opt/MitoFinder
 ENV PATH="/opt/MitoFinder:${PATH}"
 
