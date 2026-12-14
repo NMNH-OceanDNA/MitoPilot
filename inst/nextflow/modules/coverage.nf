@@ -40,6 +40,8 @@ process coverage {
     elif [ "!{assembler}" = "MitoFinder" ] || [ "!{assembler}" = "MapToRef" ] || [ "!{assembler}" = "MitoZ" ]; then
         tar -xzf !{reads}    
         Rscript -e "MitoPilot::coverage('!{assembly}', '!{id}_preprocess_R1.fastq.gz', '!{id}_preprocess_R2.fastq.gz', 'NA', !{task.cpus}, '!{outDir}')"
+    elif [ "!{assembler}" = "AutoFull" ]; then
+        Rscript -e "MitoPilot::coverage('!{assembly}', '!{reads[0]}', '!{reads[1]}', 'NA', !{task.cpus}, '!{outDir}')"
     fi   
     
     ### work dir info for troubleshooting ####

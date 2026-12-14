@@ -6,6 +6,7 @@ params.sqlWrite =   'UPDATE assemblies SET depth = ?, gc = ?, errors = ?, time_s
 workflow COVERAGE {
     take:
         input
+        rows_done
     
     main:
         
@@ -50,6 +51,8 @@ workflow COVERAGE {
                     it[0].split('\\.'),                // id, path, scaffold
                 ).flatten()
             }
+            .combine(rows_done)
+            .map { it -> it[0..-2] }
             .sqlInsert(statement: params.sqlWrite, db: 'sqlite')
 
     emit:

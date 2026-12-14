@@ -78,9 +78,8 @@ stale_assemble_dirs <- function(con, dir_out, ids = NULL, pending_only = TRUE) {
       return(empty)
     }
   }
-  # Mirrors the WF2 gate: annotate_workflow.nf selects from assemblies joined to
-  # assemble and annotate, requiring assemble_lock = 1, ignore = 0 and an
-  # annotation that is switched on and unlocked.
+  # Candidate rows: assemblies joined to assemble with ignore = 0; the WF2 gate
+  # additionally needs a lock and an annotation that is switched on and unlocked.
   sql <- paste(
     "SELECT DISTINCT b.ID AS ID, b.assemble_opts AS assemble_opts, a.path AS path",
     "FROM assemble b JOIN assemblies a ON a.ID = b.ID",

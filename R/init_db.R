@@ -356,8 +356,22 @@ new_db <- function(
       poor_blast_ref TEXT,
       join_notes TEXT,
       join_switch INTEGER,
+      auto_set TEXT,
+      auto_pick TEXT,
       time_stamp INTEGER,
       PRIMARY KEY (ID)
+    );"
+  )
+  DBI::dbExecute(
+    con,
+    "CREATE TABLE auto_candidates (
+      ID TEXT NOT NULL,
+      assemble_opts TEXT NOT NULL,
+      block INTEGER,
+      status TEXT,
+      notes TEXT,
+      time_stamp INTEGER,
+      PRIMARY KEY (ID, assemble_opts)
     );"
   )
   dplyr::tbl(con, "assemble") |>
@@ -412,6 +426,8 @@ new_db <- function(
       maptoref_topology TEXT,
       mitoz TEXT,
       mitoz_clade TEXT,
+      auto_members TEXT,
+      auto_next_block INTEGER,
       PRIMARY KEY (assemble_opts)
     );"
   )

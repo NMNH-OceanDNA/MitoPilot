@@ -15,7 +15,8 @@ mitoz_assemble(
   memory,
   extra = .mitoz_default,
   condaenv = "mitoz",
-  ete_dir = Sys.getenv("MITOZ_ETE_DIR", "/opt/etetoolkit")
+  ete_dir = Sys.getenv("MITOZ_ETE_DIR", "/opt/etetoolkit"),
+  path_offset = 0L
 )
 }
 \arguments{
@@ -40,6 +41,8 @@ same flag; `--fq1`, `--fq2`, `--outprefix`, and `--workdir` are refused.}
 \item{condaenv}{Name of the conda env holding MitoZ.}
 
 \item{ete_dir}{Directory holding the ete3 taxonomy database (`taxa.sqlite`).}
+
+\item{path_offset}{Added to the path number (`<id>_assembly_<offset + 1>.fasta`).}
 }
 \value{
 invisibly `out_dir`. Writes `<id>_assembly_<n>.fasta`,

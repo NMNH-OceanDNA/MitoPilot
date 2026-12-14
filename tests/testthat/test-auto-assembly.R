@@ -1,0 +1,531 @@
+auto_test_db <- function(dir) {
+  mapping <- file.path(dir, "mapping.csv")
+  utils::write.csv(
+    data.frame(ID = "S1", Taxon = "Danio rerio",
+               R1 = "S1_R1.fastq.gz", R2 = "S1_R2.fastq.gz"),
+    mapping, row.names = FALSE
+  )
+  db <- file.path(dir, ".sqlite")
+  suppressWarnings(new_db(db_path = db, mapping_fn = mapping))
+  db
+}
+
+auto_add_set <- function(con, name, assembler = "GetOrganelle", max_paths = 10L,
+                         mitoz_clade = NA_character_) {
+  DBI::dbExecute(con, "INSERT INTO assemble_opts (assemble_opts, assembler, max_paths, mitoz_clade)
+                       VALUES (?, ?, ?, ?)",
+                 params = list(name, assembler, max_paths, mitoz_clade))
+}
+
+test_that("auto_members_parse and format round-trip", {
+  m <- auto_members_parse("1=a;3=b")
+  expect_equal(m$block, c(1L, 3L))
+  expect_equal(m$set, c("a", "b"))
+  expect_equal(auto_members_format(m), "1=a;3=b")
+  expect_equal(nrow(auto_members_parse("")), 0L)
+  expect_equal(nrow(auto_members_parse(NA_character_)), 0L)
+})
+
+test_that("auto_members_set keeps blocks and never reuses them", {
+  r <- auto_members_set("1=a;2=b", c("b", "c"), 3L)
+  expect_equal(r$members, "2=b;3=c")
+  expect_equal(r$next_block, 4L)
+})
+
+test_that("auto_member_errors flags bad member lists", {
+  d <- withr::local_tempdir()
+  con <- DBI::dbConnect(RSQLite::SQLite(), auto_test_db(d))
+  on.exit(DBI::dbDisconnect(con))
+  auto_add_set(con, "mf", "MitoFinder")
+  auto_add_set(con, "mtr", "MapToRef")
+  auto_add_set(con, "auto1", "Auto")
+  auto_add_set(con, "big", max_paths = 150L)
+  auto_add_set(con, "nopaths", max_paths = NA_integer_)
+  auto_add_set(con, "mz", "MitoZ")
+  auto_add_set(con, "mz2", "MitoZ", mitoz_clade = "Chordata")
+
+  expect_length(auto_member_errors(con, c("default", "mf")), 0L)
+  expect_length(auto_member_errors(con, c("default", "mz2")), 0L)
+  expect_match(auto_member_errors(con, "default"), "at least two", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "mtr")), "MapToRef", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "auto1")), "Auto", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "nope")), "nope", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "big")), "99", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "nopaths")), "99", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "mz")), "animal group", all = FALSE)
+  auto_add_set(con, "a;b")
+  auto_add_set(con, "c=d")
+  expect_match(auto_member_errors(con, c("default", "a;b")), "cannot contain", all = FALSE)
+  expect_match(auto_member_errors(con, c("default", "c=d")), "cannot contain", all = FALSE)
+})
+
+test_that("new databases carry the auto columns and table", {
+  d <- withr::local_tempdir()
+  con <- DBI::dbConnect(RSQLite::SQLite(), auto_test_db(d))
+  on.exit(DBI::dbDisconnect(con))
+  expect_true(all(c("auto_members", "auto_next_block") %in% DBI::dbListFields(con, "assemble_opts")))
+  expect_true(all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")))
+  expect_true("auto_candidates" %in% DBI::dbListTables(con))
+  expect_equal(DBI::dbListFields(con, "auto_candidates"),
+               c("ID", "assemble_opts", "block", "status", "notes", "time_stamp"))
+  expect_length(schema_gaps(con), 0L)
+})
+
+test_that("schema_gaps flags missing auto schema and backwards_compatibility adds it", {
+  d <- withr::local_tempdir()
+  db <- auto_test_db(d)
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "ALTER TABLE assemble_opts DROP COLUMN auto_members")
+  DBI::dbExecute(con, "ALTER TABLE assemble_opts DROP COLUMN auto_next_block")
+  DBI::dbExecute(con, "ALTER TABLE assemble DROP COLUMN auto_set")
+  DBI::dbExecute(con, "ALTER TABLE assemble DROP COLUMN auto_pick")
+  DBI::dbExecute(con, "DROP TABLE auto_candidates")
+  before_o <- DBI::dbReadTable(con, "assemble_opts")
+  before_a <- DBI::dbReadTable(con, "assemble")
+  expect_true(any(grepl("auto", schema_gaps(con))))
+  DBI::dbDisconnect(con)
+  writeLines(paste0("process.container = 'macguigand/mitopilot:",
+                    utils::packageVersion("MitoPilot"), "'"), file.path(d, ".config"))
+
+  suppressMessages(backwards_compatibility(path = d, update_config = FALSE))
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  on.exit(DBI::dbDisconnect(con))
+  expect_false(any(grepl("auto", schema_gaps(con))))
+  expect_equal(DBI::dbReadTable(con, "assemble_opts")[names(before_o)], before_o)
+  expect_equal(DBI::dbReadTable(con, "assemble")[names(before_a)], before_a)
+  expect_true(all(is.na(DBI::dbReadTable(con, "assemble_opts")$auto_members)))
+  expect_true("auto_candidates" %in% DBI::dbListTables(con))
+})
+
+test_that("auto_members_format of no members is empty and round-trips", {
+  none <- auto_members_parse("")
+  expect_identical(auto_members_format(none), "")
+  expect_equal(nrow(auto_members_parse(auto_members_format(none))), 0L)
+})
+
+auto_use_db <- function(dir) {
+  mapping <- file.path(dir, "mapping.csv")
+  utils::write.csv(
+    data.frame(ID = paste0("S", 1:4), Taxon = "Danio rerio",
+               R1 = paste0("S", 1:4, "_R1.fastq.gz"), R2 = paste0("S", 1:4, "_R2.fastq.gz")),
+    mapping, row.names = FALSE
+  )
+  db <- file.path(dir, ".sqlite")
+  suppressWarnings(new_db(db_path = db, mapping_fn = mapping))
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  auto_add_set(con, "mf", "MitoFinder")
+  auto_add_set(con, "other", "GetOrganelle")
+  auto_add_set(con, "auto1", "Auto")
+  DBI::dbExecute(con, "UPDATE assemble_opts SET auto_members = '1=default;2=mf', auto_next_block = 3
+                       WHERE assemble_opts = 'auto1'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 2, assemble_lock = 0")
+  # S1 ordinary on mf; S2 unpicked Auto; S3 picked Auto (mf); S4 ordinary on other
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'mf' WHERE ID = 'S1'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'auto1', auto_set = 'auto1' WHERE ID = 'S2'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'mf', auto_set = 'auto1', auto_pick = 'mf' WHERE ID = 'S3'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'other' WHERE ID = 'S4'")
+  DBI::dbExecute(con, "INSERT INTO auto_candidates (ID, assemble_opts, block, status)
+                       VALUES ('S2', 'default', 1, 'ok'), ('S2', 'mf', 2, 'ok'),
+                              ('S3', 'default', 1, 'ok'), ('S3', 'mf', 2, 'ok')")
+  con
+}
+
+auto_row <- function(con, id) {
+  DBI::dbGetQuery(con, "SELECT assemble_opts, auto_set, auto_pick, assemble_switch FROM assemble WHERE ID = ?",
+                  params = list(id))
+}
+
+test_that("auto_samples_using finds direct, unpicked Auto, and picked Auto samples", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  expect_setequal(auto_samples_using(con, "mf"), c("S1", "S2", "S3"))
+  expect_setequal(auto_samples_using(con, "default"), c("S2", "S3"))
+  expect_setequal(auto_samples_using(con, "auto1"), c("S2", "S3"))
+  expect_setequal(auto_samples_using(con, "other"), "S4")
+  expect_length(auto_samples_using(con, "nope"), 0L)
+  expect_length(auto_samples_using(con, NULL), 0L)
+  expect_identical(auto_sets_containing(con, "mf"), "auto1")
+  expect_length(auto_sets_containing(con, "other"), 0L)
+})
+
+test_that("a locked picked sample is found as a user of a member edited through Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'S3'")
+  # Editing 'default' from S4's selection: S3 is reached only through auto1
+  users <- setdiff(auto_samples_using(con, "default"), "S4")
+  lock <- DBI::dbGetQuery(con, "SELECT ID, assemble_lock FROM assemble")
+  expect_true("S3" %in% users)
+  expect_true(any(lock$assemble_lock[lock$ID %in% users] == 1))
+  expect_false(any(lock$assemble_lock[lock$ID %in% auto_samples_using(con, "other")] == 1))
+})
+
+test_that("auto_assign reruns Auto samples as Auto and handles set changes", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  # Edit of mf selected from S1: S2 and S3 are indirect
+  auto_assign(con, "S1", "mf", rerun = c("S2", "S3"))
+  expect_equal(auto_row(con, "S1"), data.frame(assemble_opts = "mf", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(auto_row(con, "S2"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates")$n, 4L)
+
+  # Ordinary set onto an Auto sample: leaves Auto, its candidates go
+  auto_assign(con, "S2", "other")
+  expect_equal(auto_row(con, "S2"), data.frame(assemble_opts = "other", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT DISTINCT ID FROM auto_candidates")$ID, "S3")
+
+  # Auto set onto an ordinary sample
+  auto_assign(con, "S4", "auto1")
+  expect_equal(auto_row(con, "S4"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+})
+
+test_that("auto_member_picks gives defaults or the saved members by assembler", {
+  opts <- data.frame(assemble_opts = c("default", "mf", "mf2", "mz", "mtr", "auto1"),
+                     assembler = c("GetOrganelle", "MitoFinder", "MitoFinder", "MitoZ",
+                                   "MapToRef", "Auto"))
+  expect_equal(auto_member_picks(opts, NA),
+               list(GetOrganelle = "default", MitoFinder = "mf", MitoZ = character(0)))
+  expect_equal(auto_member_picks(opts, "1=mf2;2=default;4=mz;5=mf"),
+               list(GetOrganelle = "default", MitoFinder = c("mf2", "mf"), MitoZ = "mz"))
+})
+
+test_that("mitoz_missing_clade covers MitoZ members of Auto sets in use", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_add_set(con, "mz_none", "MitoZ")
+  DBI::dbExecute(con, "UPDATE assemble_opts SET auto_members = '1=default;3=mz_none' WHERE assemble_opts = 'auto1'")
+  expect_length(mitoz_missing_clade(con), 0L)
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 1 WHERE ID = 'S2'")
+  expect_identical(mitoz_missing_clade(con), "mz_none")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'S2'")
+  expect_length(mitoz_missing_clade(con), 0L)
+})
+
+test_that("Auto assembly steps sort with the assemble step on the progress board", {
+  expect_identical(resolve_process_name("WF1:ASSEMBLE:assemble_auto_MitoFinder"),
+                   "assemble_auto_MitoFinder")
+  expect_identical(resolve_process_name("WF1\u2026GetOrganelle"), "assemble_auto_GetOrganelle")
+  expect_identical(resolve_process_name("WF1:ASSEMBLE:assemble"), "assemble")
+  board <- list(list(line = "pre", name = "preprocess"),
+                list(line = "annot", name = "annotate"),
+                list(line = "mz", name = resolve_process_name("WF1...e_auto_MitoZ")),
+                list(line = "cov", name = "coverage"))
+  expect_identical(render_progress_board(board), c("pre", "mz", "cov", "annot"))
+})
+
+test_that("saving a different member leaves Auto; saving the current set keeps or returns to Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  # unpicked S2 chooses member mf: normal change of set
+  auto_assign(con, "S2", "mf")
+  expect_equal(auto_row(con, "S2"), data.frame(assemble_opts = "mf", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S2'")$n, 0L)
+  # picked S3 chooses a different member: leaves Auto on it
+  auto_assign(con, "S3", "default")
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "default", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S3'")$n, 0L)
+})
+
+test_that("an unpicked Auto sample saved with its own Auto set stays Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_assign(con, "S2", "auto1")
+  expect_equal(auto_row(con, "S2"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S2'")$n, 2L)
+})
+
+test_that("a picked sample saved with its current member set goes back to Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_assign(con, c("S1", "S3"), "mf")
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(auto_row(con, "S1"), data.frame(assemble_opts = "mf", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S3'")$n, 2L)
+})
+
+test_that("auto_rerun_ids picks selected samples whose current set is the saved set", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  expect_identical(auto_rerun_ids(con, c("S1", "S3", "S4"), "mf"), "S3")
+  expect_length(auto_rerun_ids(con, c("S2", "S1"), "mf"), 0L)
+  expect_identical(auto_rerun_ids(con, c("S2", "S3"), "auto1"), "S2")
+  expect_length(auto_rerun_ids(con, c("S1", "S3"), "other"), 0L)
+})
+
+test_that("a selected picked sample saved with a set outside its Auto set leaves Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_assign(con, "S3", "other")
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "other", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S3'")$n, 0L)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S2'")$n, 2L)
+})
+
+test_that("too few members on a project with one usable set says what to do next", {
+  d <- withr::local_tempdir()
+  con <- DBI::dbConnect(RSQLite::SQLite(), auto_test_db(d))
+  on.exit(DBI::dbDisconnect(con))
+  expect_match(auto_member_errors(con, "default"), "make another option set first", all = FALSE)
+  auto_add_set(con, "mf", "MitoFinder")
+  expect_false(any(grepl("make another", auto_member_errors(con, "default"))))
+})
+
+test_that("auto_picked_rerun counts picked samples a save sends back to Auto", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  expect_identical(auto_picked_rerun(con, "S3", "mf"), 1L)
+  expect_identical(auto_picked_rerun(con, "S3", "default"), 0L)
+  expect_identical(auto_picked_rerun(con, "S3", "other"), 0L)
+  expect_identical(auto_picked_rerun(con, c("S1", "S4"), "mf"), 0L)
+  expect_identical(auto_picked_rerun(con, "S1", "mf", indirect = c("S2", "S3")), 1L)
+  expect_match(auto_picked_msg(1L), "1 sample already picked from an Auto run will run as Auto again")
+})
+
+# S1 ordinary (path 1); S2 unpicked Auto on auto1: default block 1 (paths 101, 102),
+# mf block 2 (path 201, two pieces), mz block 3 failed, go2 block 4 never ran.
+auto_pick_db <- function(dir) {
+  mapping <- file.path(dir, "mapping.csv")
+  utils::write.csv(
+    data.frame(ID = c("S1", "S2"), Taxon = "Danio rerio",
+               R1 = c("S1_R1.fastq.gz", "S2_R1.fastq.gz"), R2 = c("S1_R2.fastq.gz", "S2_R2.fastq.gz")),
+    mapping, row.names = FALSE
+  )
+  db <- file.path(dir, ".sqlite")
+  suppressWarnings(new_db(db_path = db, mapping_fn = mapping))
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  auto_add_set(con, "mf", "MitoFinder")
+  auto_add_set(con, "mz", "MitoZ", mitoz_clade = "Chordata")
+  auto_add_set(con, "go2", "GetOrganelle")
+  auto_add_set(con, "auto1", "Auto")
+  DBI::dbExecute(con, "UPDATE assemble_opts SET auto_members = '1=default;2=mf;3=mz;4=go2', auto_next_block = 5
+                       WHERE assemble_opts = 'auto1'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 2, assemble_lock = 0, paths = 1,
+                       topology = 'circular', blast_accession = 'ACCS'")
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'auto1', auto_set = 'auto1', paths = 3,
+                       topology = 'circular;linear', assemble_notes = '' WHERE ID = 'S2'")
+  asm <- data.frame(
+    ID = c("S1", "S2", "S2", "S2", "S2"), path = c(1L, 101L, 102L, 201L, 201L),
+    scaffold = c(1L, 1L, 1L, 1L, 2L), topology = c("circular", "circular", "circular", "linear", "linear"),
+    length = c(16500L, 16500L, 16400L, 12000L, 4000L), ignore = 0L,
+    depth = c("10 10", "100 200", "50 50", "#40 #60", "20 20"), sequence = "ACGT"
+  )
+  DBI::dbAppendTable(con, "assemblies", asm)
+  DBI::dbAppendTable(con, "assembly_blast", data.frame(
+    ID = c("S1", "S2", "S2", "S2"), path = c(1L, 101L, 102L, 201L),
+    blast_accession = c("ACCS", "ACCS", "ACCS", "ACC2"),
+    blast_species = c("Danio rerio", "Danio rerio", "Danio rerio", "Danio kyathit"),
+    blast_pident = c(100, 99.5, 98, 97.2)
+  ))
+  DBI::dbExecute(con, "DELETE FROM annotate")
+  DBI::dbAppendTable(con, "annotate", data.frame(
+    ID = c("S1", "S2", "S2", "S2", "S2", "S2"), path = c(1L, 1L, 101L, 102L, 201L, 201L),
+    scaffold = c(1L, 1L, 1L, 1L, 1L, 2L), annotate_switch = 1L, annotate_lock = 0L,
+    annotate_opts = "default"
+  ))
+  DBI::dbAppendTable(con, "blast_ref_candidates", data.frame(
+    ID = "S2", path = c(101L, 201L, 201L), scaffold = 1L, rank = c(1L, 1L, 2L),
+    accession = c("ACCS", "ACC2", "ACC3")
+  ))
+  DBI::dbAppendTable(con, "export", data.frame(ID = "S2", path = 101L, scaffold = 1L))
+  DBI::dbExecute(con, "INSERT INTO auto_candidates (ID, assemble_opts, block, status, notes)
+                       VALUES ('S2', 'default', 1, 'ok', NULL), ('S2', 'mf', 2, 'ok', NULL),
+                              ('S2', 'mz', 3, 'failed', 'failed assembly')")
+  out <- file.path(dir, "out")
+  auto_dir <- file.path(out, "S2", "assemble", "auto1")
+  for (a in c("ACCS", "ACC2", "ACC3", "ACC9")) {
+    dir.create(file.path(auto_dir, paste0("blast_ref_", a)), recursive = TRUE)
+    writeLines("{}", file.path(auto_dir, paste0("blast_ref_", a), "remote_blast_ref.json"))
+  }
+  for (f in c("blast_db_VERSION.txt", "blast_genbank_101.txt", "blast_genbank_201.txt")) {
+    writeLines("x", file.path(auto_dir, f))
+  }
+  for (p in c("default", "mf", "mz")) dir.create(file.path(out, "S2", "assemble", p), recursive = TRUE)
+  for (f in c("S2_assembly_101.fasta", "S2_assembly_102.fasta")) {
+    writeLines(">S2.101.1", file.path(out, "S2", "assemble", "default", f))
+  }
+  writeLines(">S2.201.1", file.path(out, "S2", "assemble", "mf", "S2_assembly_201.fasta"))
+  # left by an earlier plain run of mf
+  writeLines(">S2.1.1", file.path(out, "S2", "assemble", "mf", "S2_assembly_1.fasta"))
+  dir.create(file.path(out, "S1", "assemble", "default"), recursive = TRUE)
+  writeLines(">S1.1.1", file.path(out, "S1", "assemble", "default", "S1_assembly_1.fasta"))
+  list(con = con, out = out)
+}
+
+test_that("auto_candidates_summary lists every member with its result", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  s <- auto_candidates_summary(f$con, "S2")
+  expect_equal(s$set, c("default", "mf", "mz", "go2"))
+  expect_equal(s$assembler, c("GetOrganelle", "MitoFinder", "MitoZ", "GetOrganelle"))
+  expect_equal(s$status, c("ok", "ok", "failed", "no result"))
+  expect_equal(s$pieces, c(1L, 2L, NA, NA))
+  expect_equal(s$lengths[1:2], c("16500 / 16400", "12000; 4000"))
+  expect_equal(s$topology[1:2], c("circular", "linear"))
+  expect_equal(s$mean_depth[1:2], c(100, 35))
+  expect_equal(s$relative[1:2], c("Danio rerio", "Danio kyathit"))
+  expect_equal(s$pident[1:2], c(99.5, 97.2))
+  expect_equal(s$notes[1:3], c("Unable to resolve single assembly from reads",
+                               "Output contains disconnected contigs (fragmented)",
+                               "failed assembly"))
+  expect_match(s$notes[4], "no result", ignore.case = TRUE)
+  expect_equal(nrow(auto_candidates_summary(f$con, "S1")), 0L)
+})
+
+test_that("a candidate row from another block does not count for a member", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "UPDATE auto_candidates SET block = 7 WHERE ID = 'S2' AND assemble_opts = 'mf'")
+  s <- auto_candidates_summary(f$con, "S2")
+  expect_equal(s$status[s$set == "mf"], "no result")
+  expect_equal(s$status[s$set == "default"], "ok")
+})
+
+test_that("auto_unpicked and auto_unpicked_counts find unpicked Auto samples", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  expect_identical(auto_unpicked(f$con, c("S1", "S2")), "S2")
+  expect_identical(auto_unpicked(f$con, "S1"), character(0))
+  expect_equal(auto_unpicked_counts(f$con), data.frame(ID = "S2", auto_n = 2L))
+  # a block whose rows are gone is not counted
+  DBI::dbExecute(f$con, "DELETE FROM assemblies WHERE ID = 'S2' AND path = 201")
+  expect_equal(auto_unpicked_counts(f$con)$auto_n, 1L)
+  # all failed: still listed, with no usable result
+  DBI::dbExecute(f$con, "UPDATE auto_candidates SET status = 'failed' WHERE ID = 'S2'")
+  expect_equal(auto_unpicked_counts(f$con), data.frame(ID = "S2", auto_n = 0L))
+  # projects without the Auto columns (user assemblies)
+  DBI::dbExecute(f$con, "ALTER TABLE assemble DROP COLUMN auto_pick")
+  expect_identical(auto_unpicked(f$con, c("S1", "S2")), character(0))
+  expect_equal(nrow(auto_unpicked_counts(f$con)), 0L)
+})
+
+test_that("auto_pick_candidate keeps one block everywhere and points the sample at it", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  s1_before <- DBI::dbGetQuery(f$con, "SELECT * FROM assemblies WHERE ID = 'S1'")
+  expect_true(auto_pick_candidate(f$con, f$out, "S2", "mf"))
+  for (t in DBI::dbListTables(f$con)) {
+    if (!all(c("ID", "path") %in% DBI::dbListFields(f$con, t))) next
+    p <- DBI::dbGetQuery(f$con, paste0("SELECT path FROM ", t, " WHERE ID = 'S2'"))$path
+    expect_true(all(p %/% 100 == 2), info = t)
+  }
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT path, scaffold FROM annotate WHERE ID = 'S2' ORDER BY scaffold"),
+               data.frame(path = c(201L, 201L), scaffold = 1:2))
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT * FROM assemblies WHERE ID = 'S1'"), s1_before)
+  expect_equal(nrow(DBI::dbGetQuery(f$con, "SELECT * FROM annotate WHERE ID = 'S1'")), 1L)
+  a <- DBI::dbGetQuery(f$con, "SELECT assemble_opts, auto_set, auto_pick, paths, scaffolds, length,
+                                      topology, assemble_notes FROM assemble WHERE ID = 'S2'")
+  expect_equal(a, data.frame(assemble_opts = "mf", auto_set = "auto1", auto_pick = "mf", paths = 1L,
+                             scaffolds = 2L, length = "12000;4000", topology = "linear",
+                             assemble_notes = "Output contains disconnected contigs (fragmented)"))
+  mf <- file.path(f$out, "S2", "assemble", "mf")
+  expect_true(all(file.exists(file.path(mf, c("blast_db_VERSION.txt", "blast_genbank_201.txt",
+                                               "blast_ref_ACC2/remote_blast_ref.json",
+                                               "blast_ref_ACC3/remote_blast_ref.json",
+                                               "blast_ref_ACCS/remote_blast_ref.json")))))
+  expect_false(dir.exists(file.path(mf, "blast_ref_ACC9")))
+  expect_identical(auto_unpicked(f$con, "S2"), character(0))
+  expect_equal(nrow(stale_assemble_dirs(f$con, f$out, ids = "S2", pending_only = FALSE)), 0L)
+  # picked: no second pick
+  expect_error(auto_pick_candidate(f$con, f$out, "S2", "default"))
+})
+
+test_that("auto_pick_candidate refuses failed, missing, and locked candidates", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  before <- DBI::dbGetQuery(f$con, "SELECT ID, path, scaffold FROM assemblies ORDER BY ID, path, scaffold")
+  expect_error(auto_pick_candidate(f$con, f$out, "S2", "mz"), "cannot be picked")
+  expect_error(auto_pick_candidate(f$con, f$out, "S2", "go2"), "cannot be picked")
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'S2'")
+  expect_error(auto_pick_candidate(f$con, f$out, "S2", "mf"), "locked")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT ID, path, scaffold FROM assemblies ORDER BY ID, path, scaffold"),
+               before)
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_opts FROM assemble WHERE ID = 'S2'")$assemble_opts, "auto1")
+})
+
+test_that("the pick creates a missing member folder and copies into it", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  mf <- file.path(f$out, "S2", "assemble", "mf")
+  unlink(mf, recursive = TRUE)
+  expect_no_warning(auto_pick_candidate(f$con, f$out, "S2", "mf"))
+  expect_true(dir.exists(mf))
+  expect_true(file.exists(file.path(mf, "blast_genbank_201.txt")))
+  expect_true(file.exists(file.path(mf, "blast_ref_ACC2", "remote_blast_ref.json")))
+})
+
+test_that("a failed copy after the pick is reported and the pick stands", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  unlink(file.path(f$out, "S2", "assemble", "mf"), recursive = TRUE)
+  file.create(file.path(f$out, "S2", "assemble", "mf"))
+  expect_warning(auto_pick_candidate(f$con, f$out, "S2", "mf"), "could not be copied")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT auto_pick FROM assemble WHERE ID = 'S2'")$auto_pick, "mf")
+})
+
+test_that("changing the pick sends the sample back to its Auto set", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_pick_candidate(f$con, f$out, "S2", "mf")
+  auto_assign(f$con, character(0), NA, rerun = "S2")
+  expect_equal(auto_row(f$con, "S2"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                                 auto_pick = NA_character_, assemble_switch = 1L))
+  expect_identical(auto_unpicked(f$con, "S2"), "S2")
+})
+
+test_that("auto_table_actions swaps the row buttons only for finished unpicked Auto samples", {
+  df <- data.frame(ID = c("S1", "S2", "S3", "S4"), assemble_switch = c(2, 2, 4, 3),
+                   auto_n = c(NA, 2L, 2L, 0L), assemble_notes = c("note", "", "", "failed"),
+                   output = "output", view = "details", blast_hits = "All BLAST Hits")
+  out <- auto_table_actions(df)
+  expect_equal(out[1, ], df[1, ])
+  expect_equal(out$view, c("details", "pick", "details", "pick"))
+  expect_equal(out$output, c("output", NA, "output", "output"))
+  expect_equal(out$blast_hits, c("All BLAST Hits", "none", "All BLAST Hits", "none"))
+  expect_equal(out$assemble_notes, c("note", "Auto: 2 results, pick one", "", "failed"))
+})
+
+# The SQL text of a Groovy `params.<name> = '...' + "..." + ...` assignment
+nf_sql <- function(module, name) {
+  nf <- readLines(app_sys("nextflow", "modules", module), warn = FALSE)
+  i <- grep(paste0("^params\\.", name, "\\s*="), nf)
+  j <- i
+  while (grepl("\\+\\s*$", nf[j]) || grepl("^\\s*//", nf[j])) j <- j + 1
+  body <- nf[i:j][!grepl("^\\s*//", nf[i:j])]
+  lit <- unlist(regmatches(body, gregexpr("'[^']*'|\"[^\"]*\"", body)))
+  paste(substr(lit, 2, nchar(lit) - 1), collapse = "")
+}
+
+test_that("the Auto member query is built from the start of sqlRead", {
+  rd <- nf_sql("assemble_workflow.nf", "sqlRead")
+  expect_true(startsWith(rd, "SELECT a.ID, a.assemble_opts,"))
+  src <- paste(readLines(app_sys("nextflow", "modules", "assemble_workflow.nf"), warn = FALSE), collapse = "\n")
+  expect_match(src, ".replace('SELECT a.ID, a.assemble_opts,', 'SELECT a.ID, opts.assemble_opts,')", fixed = TRUE)
+})
+
+test_that("annotation never admits an unpicked Auto sample, with or without the Auto columns", {
+  q <- nf_sql("annotate_workflow.nf", "sqlRead")
+  expect_match(q, "auto_set IS NOT NULL AND auto_pick IS NULL", fixed = TRUE)
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1")
+  expect_setequal(unique(DBI::dbGetQuery(f$con, q)$ID), "S1")
+  DBI::dbExecute(f$con, "UPDATE assemble SET auto_pick = 'default' WHERE ID = 'S2'")
+  expect_setequal(unique(DBI::dbGetQuery(f$con, q)$ID), c("S1", "S2"))
+  # user-assembly projects carry no Auto columns
+  DBI::dbExecute(f$con, "UPDATE assemble SET auto_pick = NULL")
+  DBI::dbExecute(f$con, "ALTER TABLE assemble DROP COLUMN auto_pick")
+  DBI::dbExecute(f$con, "ALTER TABLE assemble DROP COLUMN auto_set")
+  expect_setequal(unique(DBI::dbGetQuery(f$con, q)$ID), c("S1", "S2"))
+})

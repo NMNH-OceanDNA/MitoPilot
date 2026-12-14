@@ -24,14 +24,19 @@ mitoz_opts_problem <- function(assembler, clade, flags) {
 mitoz_missing_clade <- function(con) {
   cols <- tryCatch(DBI::dbListFields(con, "assemble_opts"), error = function(e) character(0))
   if (!"mitoz_clade" %in% cols) return(character(0))
-  DBI::dbGetQuery(con, paste(
-    "SELECT DISTINCT o.assemble_opts FROM assemble a",
+  used <- DBI::dbGetQuery(con, paste(
+    "SELECT DISTINCT o.* FROM assemble a",
     "JOIN assemble_opts o ON a.assemble_opts = o.assemble_opts",
-    "WHERE a.assemble_switch IN (1, 4) AND a.assemble_lock = 0",
-    "AND o.assembler = 'MitoZ'",
-    "AND (o.mitoz_clade IS NULL OR TRIM(o.mitoz_clade) = '')",
-    "ORDER BY o.assemble_opts"
-  ))$assemble_opts
+    "WHERE a.assemble_switch IN (1, 4) AND a.assemble_lock = 0"
+  ))
+  sets <- c(used$assemble_opts,
+            unlist(lapply(used$auto_members[used$assembler %in% "Auto"],
+                          function(x) auto_members_parse(x)$set)))
+  intersect(DBI::dbGetQuery(con, paste(
+    "SELECT assemble_opts FROM assemble_opts WHERE assembler = 'MitoZ'",
+    "AND (mitoz_clade IS NULL OR TRIM(mitoz_clade) = '')",
+    "ORDER BY assemble_opts"
+  ))$assemble_opts, sets)
 }
 
 .mitoz_gencodes <- c(1:6, 9:16, 21:31, 33)
@@ -84,7 +89,7 @@ mitoz_args <- function(clade, genetic_code, cpus, memory, read_length, extra) {
 
 #' Write MitoZ's mitogenome FASTA in MitoPilot's assembly format
 #' @noRd
-mitoz_format_assemblies <- function(mitoz_fa, id, out_dir) {
+mitoz_format_assemblies <- function(mitoz_fa, id, out_dir, path_offset = 0L) {
   unlink(Sys.glob(file.path(out_dir, paste0(id, "_assembly_*.fasta"))))
   ok <- length(mitoz_fa) == 1L && !is.na(mitoz_fa) && file.exists(mitoz_fa)
   lines <- if (ok) readLines(mitoz_fa, warn = FALSE) else character()
@@ -95,8 +100,8 @@ mitoz_format_assemblies <- function(mitoz_fa, id, out_dir) {
     return(invisible(f))
   }
   topo <- ifelse(grepl("\\stopology=circular(\\s|$)", lines[hdr]), "circular", "linear")
-  lines[hdr] <- paste0(">", id, ".1.", seq_along(topo), " ", topo)
-  f <- file.path(out_dir, paste0(id, "_assembly_1.fasta"))
+  lines[hdr] <- paste0(">", id, ".", path_offset + 1L, ".", seq_along(topo), " ", topo)
+  f <- file.path(out_dir, paste0(id, "_assembly_", path_offset + 1L, ".fasta"))
   writeLines(lines, f)
   invisible(f)
 }
@@ -120,6 +125,7 @@ mitoz_format_assemblies <- function(mitoz_fa, id, out_dir) {
 #'   same flag; `--fq1`, `--fq2`, `--outprefix`, and `--workdir` are refused.
 #' @param condaenv Name of the conda env holding MitoZ.
 #' @param ete_dir Directory holding the ete3 taxonomy database (`taxa.sqlite`).
+#' @param path_offset Added to the path number (`<id>_assembly_<offset + 1>.fasta`).
 #'
 #' @return invisibly `out_dir`. Writes `<id>_assembly_<n>.fasta`,
 #'   `<id>_summary.txt`, `<id>_reads.tar.gz`, `assembler.log.txt`, and
@@ -131,7 +137,8 @@ mitoz_format_assemblies <- function(mitoz_fa, id, out_dir) {
 #' @export
 mitoz_assemble <- function(id, fq1, fq2, out_dir, clade, genetic_code, cpus, memory,
                            extra = .mitoz_default, condaenv = "mitoz",
-                           ete_dir = Sys.getenv("MITOZ_ETE_DIR", "/opt/etetoolkit")) {
+                           ete_dir = Sys.getenv("MITOZ_ETE_DIR", "/opt/etetoolkit"),
+                           path_offset = 0L) {
   if (length(clade) != 1L || is.na(clade) || !nzchar(trimws(clade))) {
     stop("MitoZ animal group not set", call. = FALSE)
   }
@@ -192,7 +199,7 @@ mitoz_assemble <- function(id, fq1, fq2, out_dir, clade, genetic_code, cpus, mem
         else "MitoPilot: the slow search found a mitogenome.\n", file = log, append = TRUE)
   }
 
-  mitoz_format_assemblies(fa, id, out_dir)
+  mitoz_format_assemblies(fa, id, out_dir, path_offset)
   file.create(file.path(out_dir, paste0(id, "_summary.txt")))
   reads <- c(fq1, fq2)
   tarball <- file.path(normalizePath(out_dir), paste0(id, "_reads.tar.gz"))

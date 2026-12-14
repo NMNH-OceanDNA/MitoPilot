@@ -211,6 +211,11 @@ backwards_compatibility <- function(
       "maptoref_topology" %in% names(assemble_opts_table) &&
       "mitoz" %in% names(assemble_opts_table) &&
       "mitoz_clade" %in% names(assemble_opts_table) &&
+      "auto_members" %in% names(assemble_opts_table) &&
+      "auto_next_block" %in% names(assemble_opts_table) &&
+      "auto_set" %in% names(assemble_table) &&
+      "auto_pick" %in% names(assemble_table) &&
+      "auto_candidates" %in% DBI::dbListTables(con) &&
       "problematic" %in% names(annotate_table) &&
       "partial" %in% names(annotate_table) &&
       "genetic_code" %in% names(samples_table) &&
@@ -1503,6 +1508,36 @@ backwards_compatibility <- function(
     assemble_opts_table$mitoz_clade <- NA_character_
   }
 
+  # if auto columns and table don't exist, add them
+  for (col in c("auto_members", "auto_next_block")) {
+    if (!(col %in% names(assemble_opts_table))) {
+      message("added '", col, "' column to assemble_opts table")
+      DBI::dbExecute(con, paste0("ALTER TABLE assemble_opts ADD COLUMN ", col, " ",
+                                 if (col == "auto_members") "TEXT" else "INTEGER"))
+    }
+  }
+  for (col in c("auto_set", "auto_pick")) {
+    if (!(col %in% names(assemble_table))) {
+      message("added '", col, "' column to assemble table")
+      DBI::dbExecute(con, paste0("ALTER TABLE assemble ADD COLUMN ", col, " TEXT"))
+    }
+  }
+  if (!DBI::dbExistsTable(con, "auto_candidates")) {
+    message("created 'auto_candidates' table")
+    DBI::dbExecute(
+      con,
+      "CREATE TABLE auto_candidates (
+        ID TEXT NOT NULL,
+        assemble_opts TEXT NOT NULL,
+        block INTEGER,
+        status TEXT,
+        notes TEXT,
+        time_stamp INTEGER,
+        PRIMARY KEY (ID, assemble_opts)
+      );"
+    )
+  }
+
   # if max_paths column doesn't exist, add it
   if(!("max_paths" %in% names(assemble_opts_table))){
     message("added 'max_paths' column to assemble_opts table")
@@ -2413,6 +2448,12 @@ schema_gaps <- function(con) {
   if (!is_user_asmb(con) &&
       !has(all(c("mitoz", "mitoz_clade") %in% DBI::dbListFields(con, "assemble_opts")))) {
     gaps <- c(gaps, "the assemble_opts table lacks the MitoZ option columns")
+  }
+  if (!is_user_asmb(con) &&
+      !has(all(c("auto_members", "auto_next_block") %in% DBI::dbListFields(con, "assemble_opts")) &&
+             all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")) &&
+             DBI::dbExistsTable(con, "auto_candidates"))) {
+    gaps <- c(gaps, "the project lacks the Auto assembly columns and 'auto_candidates' table")
   }
   if (!has(all(c("maptoref_ref", "maptoref_topology") %in% DBI::dbListFields(con, "assemble")))) {
     gaps <- c(gaps, "the assemble table lacks the per-sample MapToRef reference columns")

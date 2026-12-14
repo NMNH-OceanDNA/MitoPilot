@@ -452,10 +452,13 @@ assemble_server <- function(id) {
               html = TRUE,
               width = 95,
               align = "center",
-              cell = rt_icon_bttn_text(
-                ns("all_blast_hits"), "fas fa-list", "All BLAST Hits",
-                title = "Show every BLAST hit for this sample", icon_only = TRUE
-              )
+              cell = JS(sprintf(
+                "function(ci) { return ci.value === 'none' ? null : (%s)(ci); }",
+                rt_icon_bttn_text(
+                  ns("all_blast_hits"), "fas fa-list", "All BLAST Hits",
+                  title = "Show every BLAST hit for this sample", icon_only = TRUE
+                )
+              ))
             ),
             view = colDef(
               show = TRUE,
@@ -466,13 +469,19 @@ assemble_server <- function(id) {
               sortable = FALSE,
               name = mp_col_name("view"),
               html = TRUE,
-              width = 70,
+              width = if (any(!is.na(tbl_data$auto_set))) 150 else 70,
               align = "center",
-              cell = rt_icon_bttn_text(
-                ns("details"), "fas fa-square-arrow-up-right fa-xs",
-                label = "Details",
-                title = "Open the details window for this sample", icon_only = TRUE
-              )
+              cell = JS(sprintf(
+                "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (%s)(ci); }",
+                rt_icon_bttn_text(ns("compare_pick"), "fas fa-scale-balanced fa-xs",
+                                  label = "Compare and pick",
+                                  title = "Compare the Auto results and pick one"),
+                rt_icon_bttn_text(
+                  ns("details"), "fas fa-square-arrow-up-right fa-xs",
+                  label = "Details",
+                  title = "Open the details window for this sample", icon_only = TRUE
+                )
+              ))
             ),
             output = colDef(
               show = TRUE,
@@ -514,7 +523,8 @@ assemble_server <- function(id) {
               assemble_switch > 1 ~ "All BLAST Hits",
               .default = NA_character_
             )
-          ),
+          ) |>
+          auto_table_actions(),
         selected = reactable::getReactableState("table", "selected"),
         page = reactable::getReactableState("table", "page")
       )
@@ -938,6 +948,11 @@ assemble_server <- function(id) {
                       "labels_db", maptoref_ids)) shinyjs::hide(id = i)
           for (i in mitoz_ids) shinyjs::show(id = i)
         }
+        picks <- auto_member_picks(rv$assemble_opts, cur$auto_members[1])
+        for (a in names(picks)) {
+          updateSelectizeInput(inputId = paste0("auto_", a), selected = picks[[a]])
+        }
+        auto_fields_toggle(cur$assembler)
       }
     })
     observeEvent(input$edit_assemble_opts, ignoreInit = T, {
@@ -956,13 +971,14 @@ assemble_server <- function(id) {
       shinyjs::toggleState("min_assembly_length", condition = input$edit_assemble_opts)
       shinyjs::toggleState("join_scaffolds", condition = input$edit_assemble_opts)
       for (i in c("maptoref_mapper",
-                  "maptoref", "maptoref_consensus", "maptoref_iter")) {
+                  "maptoref", "maptoref_consensus", "maptoref_iter",
+                  "auto_GetOrganelle", "auto_MitoFinder", "auto_MitoZ")) {
         shinyjs::toggleState(i, condition = input$edit_assemble_opts)
       }
-      # Check if editing opts that apply beyond selection
-      if (input$edit_assemble_opts && input$assemble_opts %in% rv$data$assemble_opts) {
+      # Check if editing opts that apply beyond selection (Auto samples included)
+      if (input$edit_assemble_opts) {
         rv$updating_indirect <- rv$data |>
-          dplyr::filter(assemble_opts == input$assemble_opts) |>
+          dplyr::filter(ID %in% auto_samples_using(session$userData$con, input$assemble_opts)) |>
           dplyr::anti_join(rv$updating, by = "ID")
         # Prevent editing opts that apply to locked samples
         if (nrow(rv$updating_indirect) > 0L && any(rv$updating_indirect$assemble_lock == 1)) {
@@ -980,18 +996,23 @@ assemble_server <- function(id) {
           )
           req(F)
         }
-        # Confirm editing opts that apply beyond selection
-        if (nrow(rv$updating_indirect) > 0L) {
+        # Confirm editing opts that apply beyond selection, or that rerun picked samples as Auto
+        n_ind <- nrow(rv$updating_indirect)
+        picked <- auto_picked_rerun(session$userData$con, rv$updating$ID, input$assemble_opts,
+                                    indirect = rv$updating_indirect$ID)
+        if (n_ind > 0L || picked > 0L) {
           mp_confirm(
             "editing_assemble_opts_indirect",
-            title = "Edit beyond the selection",
-            text = paste0(
-              "These assembly options also apply to ",
-              mp_n(nrow(rv$updating_indirect), "sample"),
-              " outside the current selection, which this edit will change too."
-            ),
+            title = if (n_ind > 0L) "Edit beyond the selection" else "Run as Auto again",
+            text = trimws(paste0(
+              if (n_ind > 0L) paste0(
+                "These assembly options also apply to ", mp_n(n_ind, "sample"),
+                " outside the current selection, which this edit will change too."
+              ),
+              if (picked > 0L) paste0(" ", auto_picked_msg(picked))
+            )),
             action_label = "Continue",
-            skippable = TRUE
+            skippable = picked == 0L
           )
         }
       } else {
@@ -1055,9 +1076,26 @@ assemble_server <- function(id) {
                     "labels_db", maptoref_ids)) shinyjs::hide(id = i)
         for (i in mitoz_ids) shinyjs::show(id = i)
       }
+      auto_fields_toggle(input$assembler)
     })
     ## Save Changes ----
+    observeEvent(input$save_picked_confirm, {
+      if (isTRUE(input$save_picked_confirm)) {
+        rv$picked_ok <- TRUE
+        shinyjs::click("update_assemble_opts")
+      }
+    })
     observeEvent(input$update_assemble_opts, ignoreInit = T, {
+      # Plain save that reruns picked samples as Auto: confirm first (the Edit route asked already)
+      if (!isTRUE(input$edit_assemble_opts) && !isTRUE(rv$picked_ok)) {
+        picked <- auto_picked_rerun(session$userData$con, rv$updating$ID, input$assemble_opts)
+        if (picked > 0L) {
+          mp_confirm("save_picked_confirm", title = "Run as Auto again",
+                     text = auto_picked_msg(picked), action_label = "Continue")
+          return()
+        }
+      }
+      rv$picked_ok <- NULL
       ## Add to params table if new or editing ----
       if (input$edit_assemble_opts) {
         if (identical(input$assembler, "MapToRef") &&
@@ -1077,48 +1115,83 @@ assemble_server <- function(id) {
           mp_alert(title = "Check MitoZ options", text = mz_problem, type = "error")
           return()
         }
-        dplyr::tbl(session$userData$con, "assemble_opts") |>
-          dplyr::rows_upsert(
-            data.frame(
-              assemble_opts = req(input$assemble_opts),
-              cpus = req(input$assemble_opts_cpus),
-              memory = req(input$assemble_opts_memory),
-              getOrganelle = req(input$getOrganelle),
-              seeds_db = req(input$seeds_db),
-              labels_db = req(input$labels_db),
-              assembler = req(input$assembler),
-              mitofinder_db = req(input$mf_db),
-              mitofinder = req(input$mitofinder),
-              max_paths = as.integer(req(input$max_paths)),
-              max_scaffolds = as.integer(req(input$max_scaffolds)),
-              min_assembly_length = as.integer(req(input$min_assembly_length)),
-              join_scaffolds = as.integer(isTRUE(input$join_scaffolds)),
-              maptoref_ref = NA_character_,
-              maptoref_mapper = input$maptoref_mapper %||% "bowtie2",
-              maptoref = if (nzchar(trimws(input$maptoref %||% ""))) {
-                input$maptoref
-              } else {
-                .mtr_mapper_defaults[[input$maptoref_mapper %||% "bowtie2"]]
-              },
-              maptoref_consensus = if (nzchar(trimws(input$maptoref_consensus %||% ""))) {
-                input$maptoref_consensus
-              } else {
-                .mtr_default_consensus
-              },
-              maptoref_iter = as.integer(input$maptoref_iter %||% 5L) %|NA|% 5L,
-              maptoref_topology = NA_character_,
-              mitoz = if (identical(input$assembler, "MitoZ") &&
-                          nzchar(trimws(input$mitoz %||% ""))) {
-                input$mitoz
-              } else {
-                .mitoz_default
-              },
-              mitoz_clade = if (identical(input$assembler, "MitoZ")) {
-                input$mitoz_clade
-              } else {
-                NA_character_
-              }
+        con <- session$userData$con
+        in_auto <- auto_sets_containing(con, input$assemble_opts)
+        if (length(in_auto) && (input$assembler %in% c("MapToRef", "Auto") ||
+                                !isTRUE(input$max_paths <= 99))) {
+          mp_alert(
+            title = "Check assembly options",
+            text = paste0(
+              "This set is part of Auto set ", paste(in_auto, collapse = ", "),
+              ". A set in Auto cannot use MapToRef or Auto, and needs a maximum ",
+              "number of assembly paths of 99 or less."
             ),
+            type = "error"
+          )
+          return()
+        }
+        auto <- NULL
+        if (identical(input$assembler, "Auto")) {
+          members <- c(input$auto_GetOrganelle, input$auto_MitoFinder, input$auto_MitoZ)
+          err <- c(
+            if (input$assemble_opts %in% members) "An Auto set cannot include itself.",
+            auto_member_errors(con, members)
+          )
+          if (length(err)) {
+            mp_alert(title = "Check Auto sets", text = paste(err, collapse = " "), type = "error")
+            return()
+          }
+          old <- rv$assemble_opts[rv$assemble_opts$assemble_opts == input$assemble_opts, ]
+          auto <- auto_members_set(old$auto_members[1], members,
+                                   old$auto_next_block[1] %|NA|% 1L)
+        }
+        opts_row <- data.frame(
+          assemble_opts = req(input$assemble_opts),
+          cpus = req(input$assemble_opts_cpus),
+          memory = req(input$assemble_opts_memory),
+          getOrganelle = req(input$getOrganelle),
+          seeds_db = req(input$seeds_db),
+          labels_db = req(input$labels_db),
+          assembler = req(input$assembler),
+          mitofinder_db = req(input$mf_db),
+          mitofinder = req(input$mitofinder),
+          max_paths = as.integer(req(input$max_paths)),
+          max_scaffolds = as.integer(req(input$max_scaffolds)),
+          min_assembly_length = as.integer(req(input$min_assembly_length)),
+          join_scaffolds = as.integer(isTRUE(input$join_scaffolds)),
+          maptoref_ref = NA_character_,
+          maptoref_mapper = input$maptoref_mapper %||% "bowtie2",
+          maptoref = if (nzchar(trimws(input$maptoref %||% ""))) {
+            input$maptoref
+          } else {
+            .mtr_mapper_defaults[[input$maptoref_mapper %||% "bowtie2"]]
+          },
+          maptoref_consensus = if (nzchar(trimws(input$maptoref_consensus %||% ""))) {
+            input$maptoref_consensus
+          } else {
+            .mtr_default_consensus
+          },
+          maptoref_iter = as.integer(input$maptoref_iter %||% 5L) %|NA|% 5L,
+          maptoref_topology = NA_character_,
+          mitoz = if (identical(input$assembler, "MitoZ") &&
+                      nzchar(trimws(input$mitoz %||% ""))) {
+            input$mitoz
+          } else {
+            .mitoz_default
+          },
+          mitoz_clade = if (identical(input$assembler, "MitoZ")) {
+            input$mitoz_clade
+          } else {
+            NA_character_
+          }
+        )
+        if (!is.null(auto)) {
+          opts_row$auto_members <- auto$members
+          opts_row$auto_next_block <- auto$next_block
+        }
+        dplyr::tbl(con, "assemble_opts") |>
+          dplyr::rows_upsert(
+            opts_row,
             in_place = TRUE,
             copy = TRUE,
             by = "assemble_opts"
@@ -1127,22 +1200,12 @@ assemble_server <- function(id) {
           dplyr::collect()
       }
       ## Update Assembly Table ----
-      # Captured before the write, rv$updating is cleared below.
-      prior <- dplyr::bind_rows(rv$updating, rv$updating_indirect) |>
+      # Captured before the write, rv$updating is cleared below. Indirect samples keep their set.
+      prior <- rv$updating |>
         dplyr::select(dplyr::any_of(c("ID", "assemble_opts")))
-      update <- data.frame(
-        ID = c(rv$updating$ID, rv$updating_indirect$ID),
-        assemble_opts = input$assemble_opts,
-        assemble_switch = 1
-      )
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = "ID"
-        )
+      upd_ids <- c(rv$updating$ID, rv$updating_indirect$ID)
+      auto_assign(session$userData$con, rv$updating$ID, input$assemble_opts,
+                  rerun = rv$updating_indirect$ID)
       # Re-read rather than patch: the set's assembler and the MapToRef ref
       # cell both depend on the new assignment.
       rv$data <- fetch_data()
@@ -1160,7 +1223,12 @@ assemble_server <- function(id) {
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_assemble_table")
-      mp_opts_saved_toast(nrow(update), input$assemble_opts)
+      n_set <- sum(rv$data$ID %in% upd_ids & rv$data$assemble_opts %in% input$assemble_opts)
+      if (n_set > 0L) mp_opts_saved_toast(n_set, input$assemble_opts)
+      if (length(upd_ids) > n_set) {
+        mp_toast(paste0(mp_n(length(upd_ids) - n_set, "sample"),
+                        " will run as Auto again and set to Ready to run."))
+      }
       if (nrow(unpublished) > 0L) {
         shown <- unpublished |> dplyr::slice(seq_len(min(nrow(unpublished), 10)))
         items <- lapply(seq_len(nrow(shown)), function(i) {
@@ -1398,12 +1466,11 @@ assemble_server <- function(id) {
 
     # Open output folder ----
     observeEvent(input$output, ignoreInit = T, {
-      pth <- file.path(
-        session$userData$dir_out,
-        rv$data$ID[as.numeric(input$output)],
-        "assemble",
-        rv$data$assemble_opts[as.numeric(input$output)]
-      )
+      i <- as.numeric(input$output)
+      pth <- file.path(session$userData$dir_out, rv$data$ID[i], "assemble")
+      if (!isTRUE(rv$data$assemble_opts[i] == rv$data$auto_set[i])) {
+        pth <- file.path(pth, rv$data$assemble_opts[i])
+      }
       open_path(pth)
     })
 
@@ -1420,8 +1487,46 @@ assemble_server <- function(id) {
       blast_hits_modal(rv)
     })
 
+    # Compare and pick (Auto) ----
+    observeEvent(input$compare_pick, ignoreInit = T, {
+      rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
+      rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id)
+      auto_compare_modal(rv$auto_cmp, rv$auto_id)
+    })
+    observeEvent(input$auto_use, ignoreInit = T, {
+      rv$auto_use_set <- rv$auto_cmp$set[as.numeric(input$auto_use)]
+      mp_confirm("auto_use_confirm", title = "Use this result",
+                 text = paste0("Keep the result of '", rv$auto_use_set, "' for ", rv$auto_id,
+                               "? The other results are removed from its records. ",
+                               "To pick again later, the sample has to run as Auto again."),
+                 action_label = "Use this")
+    })
+    observeEvent(input$auto_use_confirm, {
+      req(isTRUE(input$auto_use_confirm))
+      warn <- NULL
+      ok <- tryCatch(withCallingHandlers(
+        auto_pick_candidate(session$userData$con, session$userData$dir_out, rv$auto_id, rv$auto_use_set),
+        warning = function(w) {
+          warn <<- conditionMessage(w)
+          invokeRestart("muffleWarning")
+        }
+      ), error = function(e) {
+        mp_alert("Not picked", conditionMessage(e), type = "error")
+        FALSE
+      })
+      req(isTRUE(ok))
+      removeModal()
+      trigger("refresh_assemble")
+      if (is.null(warn)) {
+        mp_toast(paste0(rv$auto_id, " now uses '", rv$auto_use_set, "'."), type = "success")
+      } else {
+        mp_alert("Picked, with a problem", warn, type = "warning")
+      }
+    })
+
     # CSV Export ----
-    .export_cols_drop <- c("ignore_flags", "min_assembly_length", "output", "view", "blast_hits", "poor_blast_ref")
+    .export_cols_drop <- c("ignore_flags", "min_assembly_length", "output", "view", "blast_hits", "poor_blast_ref",
+                           "auto_n")
 
     observe({
       shinyjs::toggleState("export_selected", condition = length(selected()) > 0)

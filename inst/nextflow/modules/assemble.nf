@@ -25,10 +25,34 @@ process assemble {
     shell:
     workingDir = "${id}/assemble"
     outDir = "${workingDir}/${opts_id}"
-    mitozArgs = [id, reads[0], reads[1], outDir, opts.mitoz_clade, genetic_code.intValue(), opts.cpus, opts.memory, opts.mitoz, params.mitoz_condaenv]
+    pathOffset = (opts.path_offset ?: 0) as int
+    pathNum = pathOffset ? '{= $_ = $job->seq() + ' + pathOffset + ' =}' : '{#}'
+    pathOne = 1 + pathOffset
+    mitozArgs = [id, reads[0], reads[1], outDir, opts.mitoz_clade, genetic_code.intValue(), opts.cpus, opts.memory, opts.mitoz, params.mitoz_condaenv, pathOffset]
         .collect { "'" + (it == null ? '' : it.toString()).replace("'", "'\\''") + "'" }.join(' ')
 
     '''
+    if [ !{pathOffset} -gt 0 ]; then
+        # Auto member: a failed assembler still leaves an empty result. A
+        # signal death stays a task failure (retried, and never cached).
+        top=$PWD
+        auto_fail() {
+            rc=$?
+            [ "$rc" -eq 0 ] && return
+            if [ "$rc" -ge 137 ] && [ "$rc" -le 140 ]; then exit "$rc"; fi
+            cd "$top"
+            mkdir -p !{outDir}
+            rm -f !{outDir}/!{id}_assembly_*.fasta
+            echo ">No assembly found" > !{outDir}/!{id}_assembly_0.fasta
+            echo "MitoPilot: assembler exited with status $rc" >> !{outDir}/assembler.log.txt
+            touch !{outDir}/!{id}_summary.txt !{outDir}/opts.txt
+            [ -f !{outDir}/!{id}_reads.tar.gz ] || tar -czf !{outDir}/!{id}_reads.tar.gz -T /dev/null
+            echo "Nextflow assemble working directory:" > !{outDir}/NF_work_dir_assemble.txt
+            echo "$top" >> !{outDir}/NF_work_dir_assemble.txt
+            exit 0
+        }
+        trap auto_fail EXIT
+    fi
     mkdir -p !{workingDir}
     if [ "!{opts.assembler}" = "GetOrganelle" ]; then
         mkdir -p !{workingDir}
@@ -57,7 +81,7 @@ process assemble {
         if [ ${#files[@]} -eq 0 ]; then
             echo ">No assembly found" > !{outDir}/!{id}_assembly_0.fasta
         else
-            parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.{#}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_{#}.fasta' ::: "${files[@]}"
+            parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.!{pathNum}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_!{pathNum}.fasta' ::: "${files[@]}"
         fi
     elif [ "!{opts.assembler}" = "MitoFinder" ]; then
         cd !{workingDir}
@@ -99,16 +123,16 @@ process assemble {
             for file in "${files[@]}"; do
                cat "$file" >> !{outDir}/temp.fasta
             done
-            awk -v topo="$topology" '/^>/ {print ">!{id}.1." ++count[">"] " " topo} !/^>/ {print}' !{outDir}/temp.fasta > !{outDir}/!{id}_assembly_1.fasta
+            awk -v topo="$topology" '/^>/ {print ">!{id}.!{pathOne}." ++count[">"] " " topo} !/^>/ {print}' !{outDir}/temp.fasta > !{outDir}/!{id}_assembly_!{pathOne}.fasta
             rm !{outDir}/temp.fasta
         else
             export topology=$(awk '/Circularization:/ {print ($2 == "Yes" ? "circular" : "linear")}' !{workingDir}/!{id}/*_Final_Results/!{id}.infos)   
-            parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.{#}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_{#}.fasta' ::: "${files[@]}"
+            parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.!{pathNum}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_!{pathNum}.fasta' ::: "${files[@]}"
         fi
     elif [ "!{opts.assembler}" = "MitoZ" ]; then
         mkdir -p !{outDir}
         rc=0
-        Rscript -e 'a <- commandArgs(TRUE); f <- tryCatch(getExportedValue("MitoPilot", "mitoz_assemble"), error = function(e) stop("MitoZ is not installed in this image/environment", call. = FALSE)); f(id = a[1], fq1 = a[2], fq2 = a[3], out_dir = a[4], clade = a[5], genetic_code = as.integer(a[6]), cpus = as.integer(a[7]), memory = as.numeric(a[8]), extra = a[9], condaenv = a[10])' \
+        Rscript -e 'a <- commandArgs(TRUE); f <- tryCatch(getExportedValue("MitoPilot", "mitoz_assemble"), error = function(e) stop("MitoZ is not installed in this image/environment", call. = FALSE)); f(id = a[1], fq1 = a[2], fq2 = a[3], out_dir = a[4], clade = a[5], genetic_code = as.integer(a[6]), cpus = as.integer(a[7]), memory = as.numeric(a[8]), extra = a[9], condaenv = a[10], path_offset = as.integer(a[11]))' \
             !{mitozArgs} 2> mitoz_rscript.err || rc=$?
         cat mitoz_rscript.err >&2
         if [ "$rc" -eq 1 ]; then

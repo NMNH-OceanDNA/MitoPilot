@@ -176,10 +176,20 @@ workflow BLAST_GENBANK {
                         qualifying << [header: header, seq: seq.toString()]
                     }
                     if (qualifying.size() < 1) continue
+                    def targetText = qualifying.collect { "${it.header}\n${it.seq}" }.join('\n') + '\n'
                     def targetDirStr = "${workflow.workDir}/blast_select_targets"
                     new File(targetDirStr).mkdirs()
                     def targetFasta = new File("${targetDirStr}/${id}.${path_idx}.blast_target.fasta")
-                    targetFasta.text = qualifying.collect { "${it.header}\n${it.seq}" }.join('\n') + '\n'
+                    targetFasta.text = targetText
+                    // Auto member paths (block >= 1): search a copy in a folder named by
+                    // its content, so an edited member is searched again under 'lenient'
+                    // caching. The copy above stays for the result parse below.
+                    if (path_idx >= 100) {
+                        def contentDir = new File("${targetDirStr}/${targetText.md5()}")
+                        contentDir.mkdirs()
+                        targetFasta = new File(contentDir, targetFasta.name)
+                        targetFasta.text = targetText
+                    }
                     targets << [path_idx, targetFasta.toPath()]
                 }
                 tuple(id, opts_id, targets)

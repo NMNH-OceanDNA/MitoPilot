@@ -195,8 +195,9 @@ workflow SCAFFOLD_JOIN {
         // tuple(id, missing_inputs) - join-eligible samples that never reached
         // the join because an upstream step failed for them.
         dropped
-        // tuple(id, assemble_opts, join_scaffolds, blast_accession) - samples the
-        // app queued for a join-only redo (assemble.join_switch = 1).
+        // tuple(id, assemble_opts, join_scaffolds, blast_accession[, paths]) - samples the
+        // app queued for a join-only redo (assemble.join_switch = 1). paths: the
+        // sample's current path numbers, comma-separated (absent for user assemblies).
         redo
 
     main:
@@ -211,7 +212,10 @@ workflow SCAFFOLD_JOIN {
         // different option set after it assembled has its output under the OLD
         // name and resolves to nothing here. That is reported below, not skipped.
         redo
-            .map { id, opts, join_scaffolds, blast_accession ->
+            .map { row ->
+                def (id, opts, join_scaffolds, blast_accession) = row
+                // Only the recorded paths: older files of the same set may share the folder
+                def keep = (row.size() > 4 ? row[4] : null)?.toString()?.tokenize(',')
                 def dir = "${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts}"
                 def base = file(dir)
                 def fastas = []
@@ -225,9 +229,11 @@ workflow SCAFFOLD_JOIN {
                     // the original fragmented assembly, so both globs exclude it.
                     fastas = asFileList(file("${dir}/${id}_assembly_*.fasta"))
                         .findAll { f -> f.name != "${id}_assembly_0.fasta" }
+                        .findAll { f -> !keep || keep.collect { p -> "${id}_assembly_${p}.fasta".toString() }.contains(f.name) }
                         .sort { f -> f.name }
                     covs = asFileList(file("${dir}/${id}_assembly_*_coverageStats.csv"))
                         .findAll { f -> f.name != "${id}_assembly_0_coverageStats.csv" }
+                        .findAll { f -> !keep || keep.collect { p -> "${id}_assembly_${p}_coverageStats.csv".toString() }.contains(f.name) }
                         .sort { f -> f.name }
                     // The published reference cache is the per-accession JSON
                     // bundle (blast_ref_sequence.txt never leaves the task work

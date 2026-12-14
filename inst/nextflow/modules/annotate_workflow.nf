@@ -22,7 +22,12 @@ params.sqlRead =    'SELECT DISTINCT a.ID, a.path, a.scaffold, b.assemble_opts, 
                     'JOIN samples f ON a.ID = f.ID ' +
                     'WHERE b.assemble_lock = 1 ' +
                     'AND a.ignore = 0 ' +
-                    'AND an.annotate_switch = 1 AND an.annotate_lock = 0'
+                    'AND an.annotate_switch = 1 AND an.annotate_lock = 0 ' +
+                    // Unpicked Auto samples wait for a pick. User-assembly projects have no
+                    // auto columns, so the names fall back to the NULL defaults there.
+                    'AND NOT EXISTS (SELECT 1 FROM (SELECT NULL AS auto_set, NULL AS auto_pick) d ' +
+                    'WHERE EXISTS (SELECT 1 FROM assemble x WHERE x.ID = a.ID ' +
+                    'AND auto_set IS NOT NULL AND auto_pick IS NULL))'
 
 workflow ANNOTATE {
     // Placeholder for the optional MitoFinder reference. It lives under launchDir,

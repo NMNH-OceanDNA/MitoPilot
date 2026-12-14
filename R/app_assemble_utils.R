@@ -68,6 +68,7 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::left_join(kept_counts, by = "ID") |>
     dplyr::left_join(kept_single, by = "ID") |>
     dplyr::left_join(length_ignore, by = "ID") |>
+    dplyr::left_join(auto_unpicked_counts(db), by = "ID") |>
     dplyr::mutate(
       length = dplyr::coalesce(length_per_scaffold, length),
       paths_n = dplyr::coalesce(paths_n, abs(paths)),
@@ -125,7 +126,8 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::relocate(output, view, .after = dplyr::last_col()) |>
     dplyr::relocate(blast_hits, .after = blast_accession) |>
     dplyr::relocate(paths_n, scaffolds_n, .after = scaffolds) |>
-    dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon)
+    dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon) |>
+    auto_table_actions()
 }
 
 #' Update the preprocessing options
@@ -230,6 +232,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
   current <- list()
   if (length(unique(rv$updating$assemble_opts)) == 1) {
     current <- rv$assemble_opts[rv$assemble_opts$assemble_opts == rv$updating$assemble_opts[1], ]
+    auto_picks <- auto_member_picks(rv$assemble_opts, current$auto_members[1])
 
     showModal(
       modalDialog(
@@ -254,6 +257,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
           )
         ),
         div(
+          id = ns("res_row"),
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           div(
             style = "flex: 1",
@@ -293,6 +297,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
                      target = "_blank", rel = "noopener", "MitoZ"),
               " also builds it from reads, with no database; you pick the animal group."),
             "MapToRef maps reads to a reference mitogenome you supply.",
+            "Auto runs several option sets on each sample so you can compare the results and keep one.",
             "Options for the chosen tool appear below."
           ))
         ),
@@ -303,7 +308,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
             selectizeInput(
               ns("assembler"),
               label = NULL,
-              choices = c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ"),
+              choices = c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ", "Auto"),
               selected = current$assembler %||% character(0),
               width = "100%",
               options = list(
@@ -312,6 +317,29 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
               )
             ) |> shinyjs::disabled()
           )
+        ),
+        div(
+          id = ns("auto_box"),
+          lapply(names(auto_picks), function(a) {
+            sets <- rv$assemble_opts$assemble_opts[rv$assemble_opts$assembler %in% a]
+            box <- selectizeInput(
+              ns(paste0("auto_", a)),
+              label = paste0(a, " sets:"),
+              choices = sets,
+              selected = auto_picks[[a]],
+              multiple = TRUE,
+              width = "100%",
+              options = list(placeholder = "Skip")
+            ) |> shinyjs::disabled()
+            if (length(sets)) return(box)
+            tagAppendChild(box, opts_help(paste0(
+              "This project has no ", a, " option sets yet. To include ", a,
+              ", make one first: type a new set name above, pick ", a, ", and save."
+            ), nested = TRUE))
+          }),
+          opts_help("Each sample runs every set picked here, all at once. Leave a row empty ",
+                    "to skip that assembler, or pick more than one set to run it more than ",
+                    "once. Pick at least two sets in all.")
         ),
         # Each tool's help line is appended INSIDE its input's container (not as a
         # standalone <p>), so it shows/hides together with the field: shinyjs::hide
@@ -438,6 +466,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
         ) |> shinyjs::disabled()
         ),
         div(
+          id = ns("max_row"),
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           div(
             style = "flex: 1",
@@ -461,7 +490,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
           )
         ),
         opts_help("Samples above the max paths or max scaffolds threshold are ",
-                  "marked as failed."),
+                  "marked as failed.", id = ns("help_max")),
         div(
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           div(
@@ -487,7 +516,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
           "Only when the scaffolds share a BLAST hit.",
           "The join editor in Assembly details works with this on or off.",
           label = "Automatically join multi-scaffold assemblies"
-        ),
+        ) |> tagAppendAttributes(id = ns("join_box")),
         size = "m",
         footer = mp_footer(primary = actionButton(ns("update_assemble_opts"), "Save"))
       )
@@ -519,6 +548,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
       for (i in c("getOrganelle", "seeds_db", "labels_db", "mitofinder",
                   "mf_db", maptoref_ids)) shinyjs::hide(id = i)
     }
+    auto_fields_toggle(current$assembler)
   } else {
     mp_alert(
       title = "Multiple assembly parameter sets selected",
@@ -528,6 +558,18 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
       ),
       type = "warning"
     )
+  }
+}
+
+# Auto shows its member rows and only the minimum length; other assemblers hide the rows.
+auto_fields_toggle <- function(assembler) {
+  auto <- identical(assembler, "Auto")
+  shinyjs::toggle(id = "auto_box", condition = auto)
+  for (i in c("res_row", "max_row", "help_max", "join_box")) shinyjs::toggle(id = i, condition = !auto)
+  if (auto) {
+    for (i in c("getOrganelle", "seeds_db", "labels_db", "mitofinder", "mf_db", "mitoz",
+                "mitoz_clade", "maptoref_mapper", "maptoref", "maptoref_consensus",
+                "maptoref_iter")) shinyjs::hide(id = i)
   }
 }
 
@@ -908,6 +950,43 @@ refresh_assemble_summary <- function(con, id) {
   invisible(out)
 }
 
+#' "Compare and pick" window for one unpicked Auto sample
+#'
+#' @param s [auto_candidates_summary()] of the sample
+#' @param id sample ID
+#' @param session current shiny session
+#'
+#' @noRd
+auto_compare_modal <- function(s, id, session = getDefaultReactiveDomain()) {
+  s$status <- unname(c(ok = "Usable", failed = "Failed", `no result` = "No result")[s$status])
+  s <- cbind(use = ifelse(s$status == "Usable", "Use this", NA_character_), s)
+  showModal(modalDialog(
+    title = mp_modal_title(paste("Compare and pick:", id)),
+    size = "xl",
+    p("Each row is what one option set made for this sample. Keep one with Use this. ",
+      "The others are then removed from this sample's records; their files stay in their own folders."),
+    reactable::reactable(
+      s, compact = TRUE, striped = TRUE, sortable = FALSE,
+      columns = list(
+        set = colDef(name = "Option set"),
+        assembler = colDef(name = "Assembler"),
+        status = colDef(name = "Result"),
+        pieces = colDef(name = "Pieces", align = "center", width = 70),
+        lengths = colDef(name = "Lengths (bp)", minWidth = 120),
+        topology = colDef(name = "Circular or linear"),
+        mean_depth = colDef(name = "Mean depth", align = "center"),
+        relative = colDef(name = "Closest GenBank relative", minWidth = 150),
+        pident = colDef(name = "Identity (%)", align = "center"),
+        notes = colDef(name = "Notes", minWidth = 150),
+        use = colDef(name = "", html = TRUE, width = 100, align = "center",
+                     cell = rt_icon_bttn_text(session$ns("auto_use"), "fas fa-check", label = "Use this",
+                                              title = "Keep this result for the sample"))
+      )
+    ),
+    footer = mp_footer(dismiss = "Close")
+  ))
+}
+
 #' Set-state modal, shared by both Assemble variants
 #'
 #' Words, order and consequences all come from `MP_STATE_META`, so the filter
@@ -1032,6 +1111,23 @@ assemble_lock_begin <- function(rv, rows, unit = "assembly",
     )
     if (skipped) assemble_lock_finish(rv, session)
     return(invisible(NULL))
+  }
+  unpicked <- auto_unpicked(session$userData$con, upd$ID)
+  if (length(unpicked) > 0L) {
+    upd <- upd |> dplyr::filter(!ID %in% unpicked)
+    mp_alert(
+      title = "Pick a result first",
+      text = paste0(
+        "Not locked: ", paste(unpicked, collapse = ", "), ". ",
+        if (length(unpicked) == 1L) "This sample" else "These samples",
+        " ran as Auto, and no result has been picked yet. ",
+        "Use Compare and pick in the Assemble table, then lock."
+      ),
+      type = "warning", session = session
+    )
+    if (nrow(upd) == 0L) {
+      return(invisible(NULL))
+    }
   }
   # Locking hands the sample to WF2, which rebuilds the published output path
   # from assemble_opts. Samples whose output is not on disk are held back.

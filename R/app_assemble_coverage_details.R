@@ -54,6 +54,16 @@ assembly_coverage_details_server <- function(id, rv) {
     }
 
     on("coverage_modal", {
+      if (length(auto_unpicked(session$userData$con, rv$updating$ID)) > 0L) {
+        mp_alert("Pick a result first", paste(
+          rv$updating$ID, if (isTRUE(rv$updating$assemble_switch == 4)) {
+            "ran as Auto but is still running or did not finish, so its details are not available. Run the pipeline update again."
+          } else {
+            "ran as Auto and no result has been picked yet, so its details are not available. Use Compare and pick in the Assemble table."
+          }
+        ), type = "info")
+        return()
+      }
       rv$alignment <- NULL
       # Navigation state kept separate from rv$alignment so block changes don't
       # invalidate (and re-render) the msaR widget, which would reset its scroll.
@@ -205,6 +215,10 @@ assembly_coverage_details_server <- function(id, rv) {
               actionButton(ns("unlock"), "Unlock", icon = icon("lock-open"), class = "btn-default",
                            title = "Unlock this sample and keep the window open")
             },
+            if (!locked() && isTRUE(!is.na(rv$updating$auto_pick))) {
+              actionButton(ns("auto_repick"), "Change the pick", icon = icon("rotate"), class = "btn-default",
+                           title = "Run this sample as Auto again, then pick another result")
+            },
             actionButton(ns("close_modal"), "Close", class = "btn-default"),
             if (!locked()) {
               actionButton(ns("lock"), "Lock", icon = icon("lock"), class = "btn-default",
@@ -253,6 +267,20 @@ assembly_coverage_details_server <- function(id, rv) {
         assemble_lock_finish(rv)
         redraw_if_unlocked()
       }
+    })
+
+    # Change the pick of an Auto sample: rerun it as Auto ----
+    observeEvent(input$auto_repick, {
+      mp_confirm("auto_repick_confirm", title = "Change the pick",
+                 text = paste(auto_picked_msg(1L), "It is set to Ready to run; pick again after the next update."),
+                 action_label = "Run as Auto again", danger = TRUE)
+    })
+    observeEvent(input$auto_repick_confirm, {
+      req(isTRUE(input$auto_repick_confirm), !locked())
+      auto_assign(session$userData$con, character(0), NA, rerun = rv$updating$ID)
+      removeModal()
+      trigger("refresh_assemble")
+      mp_toast(paste(rv$updating$ID, "will run as Auto on the next update."))
     })
 
     # MapToRef coverage viewer (renders only for MapToRef samples) ----

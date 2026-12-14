@@ -26,7 +26,8 @@ MitoPilot can build a mitogenome from your reads in four ways. Three of them,
 [MitoZ](https://github.com/linzhi2013/MitoZ), assemble the genome
 *de novo* from read overlaps, with no prior model of the sequence. The fourth,
 **MapToRef**, aligns the reads to a reference mitogenome you supply and builds a
-consensus sequence from the read pileup.
+consensus sequence from the read pileup. **Auto** runs several of the
+*de novo* methods side by side and lets you keep the best result.
 
 The method is chosen per sample in the **Assembly Opts.** window of the Assemble
 module, or for the whole project with the `assembler` argument of
@@ -200,6 +201,60 @@ depth (zero-coverage positions highlighted red), the reference's gene annotation
 the reference and consensus sequences, and, below 1,000 bp of zoom, the individual 
 reads with mismatches, indels, and strand. If you change a sample's reference 
 after it has run, the window flags the change and the sample is re-queued.
+
+## Auto
+
+Auto is for samples where you are not sure which assembler suits your data. It
+runs several option sets on the same reads at the same time, takes every result
+through read depth and the GenBank search, and lets you keep one. It is a way to
+compare methods from the start, not a rescue for failed samples.
+
+**Setting it up.** Auto uses option sets you already have. In the Assembly
+options window, type a new set name, pick **Auto** as the assembler, and choose
+sets in the GetOrganelle, MitoFinder, and MitoZ rows. Pick at least two sets in
+all. Leave a row empty to skip that assembler, or pick two sets of the same
+assembler to compare their settings. MapToRef sets cannot be part of Auto, and
+each chosen set needs a maximum number of assembly paths of 99 or less. Auto is
+not available in projects that start from your own assemblies. If
+the project has no MitoFinder or MitoZ set yet, make one first; the window says
+so. The Auto set's **Min assembly length** applies to every
+result, and everything else comes from each chosen set. Then assign the Auto set
+to samples like any other set.
+
+**Picking a result.** When the run finishes, an Auto sample's notes read
+"Auto: 2 results, pick one", and its row has a **Compare and pick** button in
+place of the usual buttons. The window lists each set's result: pieces, lengths,
+circular or linear, mean read depth, closest GenBank relative and identity, and
+notes. A set that failed is listed with the reason, and the other results stay
+usable. **Use this** keeps that result and removes the others from the sample's
+records; their files stay in their own folders. From then on the sample is an
+ordinary sample on the kept set: you can lock it, annotate it, and redo the
+scaffold join. Until you pick, the sample cannot be locked or annotated. The
+sample's reference is chosen across all results, so it can differ from a run of
+the kept set alone; change it with **Set as reference** if needed.
+
+**Changing the pick.** The assembly details window of a picked sample has a
+**Change the pick** button. It sets the sample back to Ready to run as Auto;
+pick again after the next update. With resume on, the assembly steps come from
+the cache, so this is quick. Edits made to the earlier pick are lost. If the sample still shows "In progress"
+after the rerun, run the update again. Editing an
+option set that is part of an Auto set also sends the samples using it back to
+Ready to run, after a warning.
+
+**Costs.**
+
+- Every chosen set runs on every Auto sample, so expect the time and disk of
+  all of them. Each result keeps its own files, reads archive included, in
+  `out/<ID>/assemble/<set>/`. The GenBank search takes longer with more results.
+- No scaffold joining before a pick, so a fragmented result is compared
+  unjoined. Redo the join after picking if needed.
+- Path numbers show which set a result came from: each set in the Auto set
+  gets its own hundred, so the first set's paths are 101, 102, and so on, the
+  second set's 201, and so on. A set added later gets the next free hundred.
+  Results keep these numbers after the pick.
+- Read depth for every Auto result comes from all trimmed reads, so GetOrganelle
+  depth differs from an ordinary GetOrganelle run, which counts only the reads
+  GetOrganelle recruited.
 
 ## Mixing methods in one project
 

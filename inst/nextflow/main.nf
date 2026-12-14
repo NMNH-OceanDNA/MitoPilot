@@ -35,7 +35,7 @@ workflow WF1 {
     // COVERAGE runs for samples with a usable assembly regardless of whether
     // BLAST is requested; BLAST_GENBANK only runs for samples that still need
     // BLAST (status=4). See ASSEMBLE emit comments.
-    COVERAGE(ASSEMBLE.out.cov)
+    COVERAGE(ASSEMBLE.out.cov, ASSEMBLE.out.rows_done)
     BLAST_GENBANK(ASSEMBLE.out.blast.map{ it -> tuple(it[0], it[1], it[4]) })
     // Join-eligible samples are withheld from the reference fetch's 4 -> 2
     // promotion: SCAFFOLD_JOIN owns their final state. Every other sample keeps

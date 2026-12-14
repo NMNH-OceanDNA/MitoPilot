@@ -361,3 +361,20 @@ test_that(".mitoz_bin finds the native env before conda", {
   withr::local_options(MitoPilot.mitoz_bin = "/fake")
   expect_equal(.mitoz_bin("mitoz"), "/fake")
 })
+
+test_that("path_offset shifts the MitoZ path number", {
+  d <- withr::local_tempdir()
+  f <- fake_mitoz(d)
+  run_fake(d, f, path_offset = 200L)
+  out <- file.path(d, "out")
+  expect_true(file.exists(file.path(out, "S1_assembly_201.fasta")))
+  expect_false(file.exists(file.path(out, "S1_assembly_1.fasta")))
+  expect_equal(readLines(file.path(out, "S1_assembly_201.fasta")),
+               c(">S1.201.1 circular", "ACGTACGT"))
+})
+
+test_that("path_offset leaves the empty-result placeholder at path 0", {
+  d <- withr::local_tempdir()
+  mitoz_format_assemblies(file.path(d, "missing.fa"), "ID", d, path_offset = 300L)
+  expect_equal(readLines(file.path(d, "ID_assembly_0.fasta")), ">No assembly found")
+})

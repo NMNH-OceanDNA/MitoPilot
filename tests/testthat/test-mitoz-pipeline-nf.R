@@ -16,7 +16,8 @@ test_that("sqlRead appends the MitoZ columns after every existing column", {
   expect_equal(cols[1:25][c(1, 8, 20, 25)],
                c("a.ID", "opts.assembler", "NULLIF(TRIM(a.maptoref_ref), '')", "opts.maptoref_mapper"))
   expect_equal(cols[26:27], c("opts.mitoz", "opts.mitoz_clade"))
-  expect_length(cols, 27L)
+  expect_equal(cols[28], "(SELECT GROUP_CONCAT(DISTINCT p.path) FROM assemblies p WHERE p.ID = a.ID AND p.path > 0)")
+  expect_length(cols, 28L)
   wf <- paste(nf_text("assemble_workflow.nf"), collapse = "\n")
   expect_match(wf, "mitoz:\\s*\\(it\\[25\\] \\?: \"\"\\)")
   expect_match(wf, "mitoz_clade:\\s*\\(it\\[26\\] \\?: \"\"\\)")

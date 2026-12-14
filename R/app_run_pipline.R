@@ -7,7 +7,8 @@
 # keyed by frame POSITION (see progress_update), never by this list.
 MITOPILOT_PROCESS_ORDER <- c(
   # WF1 (Assemble)
-  "preprocess", "assemble", "coverage", "coverage_userAsmb",
+  "preprocess", "assemble", "assemble_auto_GetOrganelle", "assemble_auto_MitoFinder",
+  "assemble_auto_MitoZ", "coverage", "coverage_userAsmb",
   "blast_genbank", "blast_ref_fetch", "blast_ref_stamp", "scaffold_join",
   # WF2 (Annotate)
   "annotate", "curate", "validate", "write_curated_result", "orf",
@@ -173,6 +174,7 @@ pipeline_server <- function(id) {
           dplyr::filter(assemble_lock == 1 &
                           annotate_switch == 1) |>
           dplyr::pull(ID)
+        samples <- samples[!samples %in% auto_unpicked(session$userData$con, samples)]
       }
       if (length(samples) == 0) {
         why_txt <- if (session$userData$mode == "Assemble") {

@@ -30,7 +30,7 @@ MitoPilot is a package for the assembly and annotation of mitochondrial genomes 
 
 1. Mitogenome assembly
    - [fastp](https://github.com/OpenGene/fastp) for quality control and adapter trimming
-   - [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) (default), [MitoFinder](https://github.com/RemiAllio/MitoFinder), [MitoZ](https://doi.org/10.1093/nar/gkz173), or MapToRef for mitogenome assembly (see [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
+   - [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) (default), [MitoFinder](https://github.com/RemiAllio/MitoFinder), [MitoZ](https://doi.org/10.1093/nar/gkz173), or MapToRef for mitogenome assembly, or Auto to run GetOrganelle, MitoFinder, and MitoZ side by side and keep one result (see [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
    - [bowtie2](https://github.com/BenLangmead/bowtie2) for read mapping to calculate coverage and error rates.
    - [NCBI BLAST](https://blast.ncbi.nlm.nih.gov/Blast.cgi) against a local database of all annotated metazoan mitogenomes in GenBank, packaged in the MitoPilot container, to find the closest reference for automatic and manual curation 
 2. Mitogenome annotation 

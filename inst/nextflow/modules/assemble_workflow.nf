@@ -1,4 +1,5 @@
 include {assemble} from './assemble.nf'
+include { assemble as assemble_auto_GetOrganelle; assemble as assemble_auto_MitoFinder; assemble as assemble_auto_MitoZ } from './assemble.nf'
 
 // An NCBI nucleotide accession is downloaded from GenBank inside the task, so
 // it must not be staged as a file. Keep this pattern identical to .mtr_acc_re
@@ -20,7 +21,9 @@ params.sqlRead =  'SELECT a.ID, a.assemble_opts, opts.cpus, opts.memory, ' +
                   "NULLIF(TRIM(a.maptoref_ref), ''), " +
                   'opts.maptoref, opts.maptoref_consensus, ' +
                   'opts.maptoref_iter, a.maptoref_topology, opts.maptoref_mapper, ' +
-                  'opts.mitoz, opts.mitoz_clade ' +
+                  'opts.mitoz, opts.mitoz_clade, ' +
+                  // Current path numbers, so a join redo reads only these files
+                  '(SELECT GROUP_CONCAT(DISTINCT p.path) FROM assemblies p WHERE p.ID = a.ID AND p.path > 0) ' +
                   'FROM assemble a ' +
                   'JOIN assemble_opts opts ' +
                   'ON a.assemble_opts = opts.assemble_opts ' +
@@ -99,6 +102,87 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
 params.sqlWriteAssemble =   'UPDATE assemble SET paths=?, scaffolds=?, length=?, topology=?, ' +
                             'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL WHERE ID=?'
 
+// Auto samples: same columns as sqlRead, one row per (sample, non-Auto option
+// set); it[1] is the option set, it[-2] the sample's Auto set, it[-1] its
+// member list. Rows for sets that are not members are dropped in Groovy.
+params.sqlReadAutoMembers = params.sqlRead.substring(0, params.sqlRead.indexOf('FROM assemble a'))
+    .replace('SELECT a.ID, a.assemble_opts,', 'SELECT a.ID, opts.assemble_opts,') +
+    ', auto.assemble_opts, auto.auto_members ' +
+    'FROM assemble a ' +
+    'JOIN assemble_opts auto ON a.assemble_opts = auto.assemble_opts ' +
+    "JOIN assemble_opts opts ON opts.assembler IN ('GetOrganelle', 'MitoFinder', 'MitoZ') " +
+    'JOIN samples s ON a.ID = s.ID ' +
+    'LEFT JOIN blast_opts b ON a.blast_opts = b.blast_opts ' +
+    "WHERE auto.assembler = 'Auto' AND a.assemble_switch IN (1, 4) AND a.assemble_lock = 0"
+
+params.sqlWriteAutoCandidate = 'INSERT INTO auto_candidates (ID, assemble_opts, block, status, notes, time_stamp) ' +
+    'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ID, assemble_opts) DO UPDATE SET ' +
+    'block = excluded.block, status = excluded.status, notes = excluded.notes, time_stamp = excluded.time_stamp'
+
+params.sqlDeleteAutoCandidates = 'DELETE FROM auto_candidates WHERE ID = ? AND time_stamp != ?'
+
+// One assemble input tuple from a sqlRead-shaped row. path_offset is added only
+// for Auto members, so an ordinary sample's options map is unchanged.
+def asmOpts(it, maptoref_placeholder, path_offset = 0) {
+    def opts = [
+        cpus: it[2],                                            // cpus
+        memory: it[3],                                          // memory
+        getOrganelle: it[6],                                    // getOrganelle options
+        mitofinder: it[9],                                      // mitofinder options
+        assembler: it[7],                                       // assembler
+        maptoref: (it[20] ?: ""),                               // MapToRef bowtie2 options
+        maptoref_consensus: (it[21] ?: ""),                     // MapToRef samtools consensus options
+        maptoref_iter: (it[22] == null ? 5 : (it[22] as Integer)), // MapToRef iteration cap
+        maptoref_topology: (it[23] ?: ""),                      // MapToRef reference topology (per sample)
+        maptoref_value: ((it[19] ?: "").toString().trim()),     // raw reference: path, URL, or accession
+        maptoref_mapper: (it[24] ?: "bowtie2"),                 // MapToRef read mapper
+        mitoz: (it[25] ?: ""),                                  // MitoZ options
+        mitoz_clade: (it[26] ?: "")                             // MitoZ animal group
+    ]
+    if (path_offset) opts.path_offset = path_offset
+    tuple(
+        it[0],                                                      // ID
+        it[1],                                                      // options id
+        opts,                                                       // assembly options
+        [
+            it[4],                                                  // getOrganelle seeds_db
+            it[5]                                                   // getOrganelle labels_db
+        ],
+        it[8],                                                      // mitofinder .gb reference database
+        it[10],                                                     // genetic code
+        (it[11] == null ? Integer.MAX_VALUE : (it[11] as Integer)), // max_paths
+        (it[12] == null ? Integer.MAX_VALUE : (it[12] as Integer)), // max_scaffolds
+        file((it[7] == 'MapToRef' && it[19] != null && it[19].toString().trim() && !isMaptorefAccession(it[19])) ? it[19].toString().trim() : maptoref_placeholder)  // MapToRef reference (accessions resolve in-task)
+    )
+}
+
+// "1=default;2=MitoFinder_default" -> [[1, 'default'], [2, 'MitoFinder_default']]
+def autoMembers(s) {
+    (s ?: '').tokenize(';').collect { m -> def kv = m.split('=', 2); [kv[0] as Integer, kv[1]] }
+}
+
+// Outcome of one Auto member against its own limits: null when usable,
+// otherwise the reason it failed.
+def autoMemberNote(files, max_paths, max_scaffolds, min_len) {
+    def real = files.findAll { f -> !(f.name ==~ /.*assembly_0\.fasta$/) }
+    if (!real) return 'failed assembly'
+    def scaffolds = []
+    def lengths = []
+    real.each { f ->
+        def n = 0
+        f.eachLine { line ->
+            if (line.startsWith('>')) { n++; lengths << 0 } else { lengths[-1] += line.trim().length() }
+        }
+        scaffolds << n
+    }
+    def msgs = []
+    if (real.size() > max_paths) msgs << "${real.size()} assembly paths, exceeds limit (${max_paths})"
+    if (scaffolds.max() > max_scaffolds) msgs << "${scaffolds.max()} scaffolds, exceeds limit (${max_scaffolds})"
+    if (msgs) return msgs.join('; ')
+    if (lengths.max() < min_len) return "All scaffolds below min assembly length (${min_len} bp)"
+    return null
+}
+
 
 workflow ASSEMBLE {
     // Placeholder for a sample without a MapToRef reference (0 bytes, which
@@ -113,34 +197,7 @@ workflow ASSEMBLE {
         // Assembly Options Channel from DB (includes max_paths/max_scaffolds/min_assembly_length)
         channel.fromQuery(params.sqlRead, db: 'sqlite')
             .multiMap { it ->
-                opts: tuple(
-                    it[0],                                                      // ID
-                    it[1],                                                      // options id
-                    [                                                           //## assembly options ##//
-                        cpus: it[2],                                            // cpus
-                        memory: it[3],                                          // memory
-                        getOrganelle: it[6],                                    // getOrganelle options
-                        mitofinder: it[9],                                      // mitofinder options
-                        assembler: it[7],                                       // assembler
-                        maptoref: (it[20] ?: ""),                               // MapToRef bowtie2 options
-                        maptoref_consensus: (it[21] ?: ""),                     // MapToRef samtools consensus options
-                        maptoref_iter: (it[22] == null ? 5 : (it[22] as Integer)), // MapToRef iteration cap
-                        maptoref_topology: (it[23] ?: ""),                      // MapToRef reference topology (per sample)
-                        maptoref_value: ((it[19] ?: "").toString().trim()),     // raw reference: path, URL, or accession
-                        maptoref_mapper: (it[24] ?: "bowtie2"),                 // MapToRef read mapper
-                        mitoz: (it[25] ?: ""),                                  // MitoZ options
-                        mitoz_clade: (it[26] ?: "")                             // MitoZ animal group
-                    ],
-                    [
-                        it[4],                                                  // getOrganelle seeds_db
-                        it[5]                                                   // getOrganelle labels_db
-                    ],
-                    it[8],                                                      // mitofinder .gb reference database
-                    it[10],                                                     // genetic code
-                    (it[11] == null ? Integer.MAX_VALUE : (it[11] as Integer)), // max_paths
-                    (it[12] == null ? Integer.MAX_VALUE : (it[12] as Integer)), // max_scaffolds
-                    file((it[7] == 'MapToRef' && it[19] != null && it[19].toString().trim() && !isMaptorefAccession(it[19])) ? it[19].toString().trim() : maptoref_placeholder)  // MapToRef reference (accessions resolve in-task)
-                )
+                opts: asmOpts(it, maptoref_placeholder)
                 min_len_scaffolds: tuple(it[0], it[13] == null ? 500 : (it[13] as Integer)) // ID, min_assembly_length (for per-scaffold ignore flag)
                 min_len_summary:   tuple(it[0], it[13] == null ? 500 : (it[13] as Integer)) // ID, min_assembly_length (for per-sample all-short check)
                 run_blast_lookup:  tuple(it[0], it[14] == null ? 1 : (it[14] as Integer))   // ID, run_blast (NULL -> 1, i.e. BLAST by default)
@@ -154,12 +211,13 @@ workflow ASSEMBLE {
                     it[15] == null ? 0 : (it[15] as Integer),                               // join_scaffolds toggle
                     it[16] == null ? 0 : (it[16] as Integer),                               // join_switch
                     it[17] == null ? 0 : (it[17] as Integer),                               // assemble_switch
-                    it[18]                                                                  // blast_accession (top hit)
+                    it[18],                                                                 // blast_accession (top hit)
+                    it[27]                                                                  // current path numbers, comma-separated
                 )
             }
             .set { query_ch }
 
-        query_ch.opts.set { assemble_opts }
+        query_ch.opts.filter { it[2].assembler != 'Auto' }.set { assemble_opts }
         query_ch.min_len_scaffolds.set { min_len_lookup }
         query_ch.min_len_summary.set { min_len_summary }
         query_ch.run_blast_lookup.set { run_blast_lookup }
@@ -171,9 +229,9 @@ workflow ASSEMBLE {
         // (re-)assembled by this same run and reach the join by the normal
         // route, so admitting them here would feed the join twice.
         query_ch.join_redo
-            .filter { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession ->
+            .filter { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession, paths ->
                 join_switch == 1 }
-            .branch { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession ->
+            .branch { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession, paths ->
                 // States 1 and 4 are being (re-)assembled by this same run and
                 // reach the join by the normal route, so servicing them here
                 // would feed the join twice for one sample.
@@ -183,16 +241,34 @@ workflow ASSEMBLE {
             .set { redo_branch }
 
         redo_branch.redo
-            .map { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession ->
-                tuple(id, opts, join_scaffolds, blast_accession) }
+            .map { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession, paths ->
+                tuple(id, opts, join_scaffolds, blast_accession, paths) }
             .set { join_redo_ch }
 
         // Resolve the flag for the requests this workflow will not service, so
         // it cannot stick at 1 forever.
         redo_branch.moot
-            .map { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession ->
+            .map { id, opts, join_scaffolds, join_switch, assemble_switch, blast_accession, paths ->
                 tuple(id) }
             .sqlInsert(statement: params.sqlClearJoinSwitch, db: 'sqlite')
+
+        // Auto samples: one options tuple per member, with the member's block
+        // as the path offset (block 2 -> paths 201, 202, ...).
+        channel.fromQuery(params.sqlReadAutoMembers, db: 'sqlite').set { auto_rows }
+        auto_rows
+            .flatMap { it ->
+                def m = autoMembers(it[-1]).find { b -> b[1] == it[1] }
+                m ? [asmOpts(it, maptoref_placeholder, m[0] * 100)] : []
+            }
+            .set { member_opts }
+        // (ID, Auto set, [[block, member set], ...]), one per Auto sample
+        auto_rows
+            .map { it -> tuple(it[0], it[-2], autoMembers(it[-1])) }
+            .unique()
+            .set { auto_meta }
+        auto_meta
+            .map { id, auto_set, members -> tuple(id, params.ts) }
+            .sqlInsert(statement: params.sqlDeleteAutoCandidates, db: 'sqlite')
 
         // Assemble Input Channel
         input
@@ -205,7 +281,7 @@ workflow ASSEMBLE {
                 }
             }
             // cross with assembly options
-            .cross(assemble_opts)
+            .cross(assemble_opts.mix(member_opts))
             .map{ it ->
                 tuple(
                     it[0][0],                                                   // ID
@@ -222,13 +298,79 @@ workflow ASSEMBLE {
             }
             .set { assemble_in_full }
 
-        assemble_in_full.set { assemble_in }
+        assemble_in_full
+            .branch { it ->
+                ord: !it[3].path_offset
+                getorganelle: it[3].assembler == 'GetOrganelle'
+                mitofinder: it[3].assembler == 'MitoFinder'
+                mitoz: it[3].assembler == 'MitoZ'
+            }
+            .set { assemble_in }
 
         // Assemble
-        assemble(assemble_in).set { assemble_out }
+        assemble(assemble_in.ord).set { assemble_out }
+        assemble_auto_GetOrganelle(assemble_in.getorganelle)
+        assemble_auto_MitoFinder(assemble_in.mitofinder)
+        assemble_auto_MitoZ(assemble_in.mitoz)
+
+        // Each Auto member against its own limits.
+        // (id, Auto set, members, member set, block, status, note, files, raw)
+        assemble_auto_GetOrganelle.out[0]
+            .mix(assemble_auto_MitoFinder.out[0], assemble_auto_MitoZ.out[0])
+            .combine(auto_meta, by: 0)
+            .combine(min_len_summary, by: 0)
+            .map { it ->
+                def files = (it[1] instanceof List) ? it[1] : [it[1]]
+                def note = autoMemberNote(files, it[8], it[9], it[12])
+                tuple(it[0], it[10], it[11], it[4], it[11].find { m -> m[1] == it[4] }[0],
+                      note ? 'failed' : 'ok', note, files, it[0..9])
+            }
+            .set { member_res }
+
+        // Depth items per usable member, on the full trimmed reads. Released
+        // only after the sample's merged item passes (see emit cov), so depth
+        // follows the record write as it does for ordinary samples.
+        input.map { it -> tuple(it[0], it[1]) }.set { trimmed_reads }
+        member_res
+            .filter { it[5] == 'ok' }
+            .map { it -> it[8] }
+            .combine(trimmed_reads, by: 0)
+            .map { r -> tuple(r[0], r[1], r[10], r[3], r[4], r[5], r[6], 'AutoFull', r[8], r[9]) }
+            .set { member_ok }
+
+        // Merge the members of a sample into one ordinary-shaped item. A member
+        // task that died emits nothing; remainder lets its sample through at
+        // the end of the assemble stage instead of dropping it.
+        member_res
+            .map { it -> tuple(groupKey(it[0], it[2].size()), it) }
+            .groupTuple(remainder: true)
+            .map { key, items ->
+                def id = items[0][0]
+                def ok = items.findAll { it[5] == 'ok' }
+                def files = ok.collectMany { it[7] }
+                    .sort { f -> (f.name =~ /assembly_(\d+)\.fasta$/)[0][1] as Integer }
+                def raw = (ok ?: items)[0][8]
+                def asm = files ? (files.size() == 1 ? files[0] : files)
+                                : file("${workflow.workDir}/${id}_assembly_0.fasta")
+                def missing = items[0][2].findAll { m -> !items.any { it[3] == m[1] } }
+                    .collect { m -> tuple(id, m[1], m[0], 'failed', 'assembly task ended without a result', params.ts) }
+                tuple(tuple(id, asm, raw[2], raw[3], items[0][1], raw[5], raw[6], 'Auto', Integer.MAX_VALUE, Integer.MAX_VALUE), missing)
+            }
+            .multiMap { merged, missing ->
+                merged: merged
+                missing: missing
+            }
+            .set { auto_merged }
+
+        member_res
+            .map { it -> tuple(it[0], it[3], it[4], it[5], it[6], params.ts) }
+            .mix(auto_merged.missing.flatMap { it })
+            .sqlInsert(statement: params.sqlWriteAutoCandidate, db: 'sqlite')
+
+        assemble_out[0].mix(auto_merged.merged).set { asm_out }
 
         // Clear old assemblies from db (per-sample, fires as each completes)
-        assemble_out[0]
+        asm_out
           .map { it ->
             tuple(
               it[0],
@@ -238,7 +380,7 @@ workflow ASSEMBLE {
           .sqlInsert( statement: params.sqlDeleteAssemblies, db: 'sqlite')
 
         // Per-sample summary: count paths, max scaffolds-per-path, lengths, topologies
-        assemble_out[0]
+        asm_out
             .filter{ it[1] ==~ /^(?!.*assembly_0\.fasta$).*$/ }    // exclude empty assemblies
             .map { it ->
                 def files = (it[1] instanceof List) ? it[1] : [it[1]]
@@ -310,6 +452,8 @@ workflow ASSEMBLE {
                 if (n_paths > 1) {
                     notes = 'Unable to resolve single assembly from reads'
                 }
+                // Auto: several paths are the candidates, not a problem
+                if (raw[7] == 'Auto') notes = ''
                 def max_len = length_str ? length_str.split(';').collect { it as Integer }.max() : 0
                 if (max_len < min_assembly_length) {
                     status = '3'
@@ -339,7 +483,7 @@ workflow ASSEMBLE {
                 db_write:   tuple(n_paths, n_scaffolds, length_str, topo_str, status, notes, params.ts, id)
                 fasta:      tuple(id, raw[1])
                 downstream: tuple(raw, status)
-                join_meta:  tuple(id, n_paths, n_scaffolds, status, raw[1], raw[4])
+                join_meta:  tuple(id, n_paths, n_scaffolds, status, raw[1], raw[4], raw[7])
             }
             .set { pass_ch }
 
@@ -373,9 +517,12 @@ workflow ASSEMBLE {
             }
             .set { scaffold_rows }
 
-        // INSERT into assemblies table
+        // INSERT into assemblies table. The output closes only after the final
+        // commit, so depth writes (which this upsert clears) wait on rows_done.
         scaffold_rows
             .sqlInsert(statement: params.sqlWriteAssemblies, db: 'sqlite')
+            .count()
+            .set { rows_done }
 
         // FAIL (too many paths/scaffolds): write status=3 with reason, drop from downstream
         branched.fail
@@ -393,7 +540,7 @@ workflow ASSEMBLE {
             .sqlInsert(statement: params.sqlWriteAssemble, db: 'sqlite')
 
         // Empty assemblies (assembly_0.fasta)
-        assemble_out[0]
+        asm_out
             .filter{ it[1] ==~ /(.*assembly_0\.fasta)$/ }
             .map { it ->
                 tuple(
@@ -414,7 +561,7 @@ workflow ASSEMBLE {
                 } catch (Exception e) {
                     return false
                 }
-            }.cross(assemble_opts)
+            }.cross(query_ch.opts)          // Auto rows included: once per sample
             .map { it ->
                 tuple(
                     null, null, null, null,
@@ -464,10 +611,11 @@ workflow ASSEMBLE {
         // carrying the per-sample join_scaffolds toggle. Built once here so the
         // two emits below cannot drift into two definitions of "eligible".
         // tuple(id, assembly_fasta, opts_id, status, join_scaffolds)
+        // Auto samples never join before the pick.
         pass_ch.join_meta
-            .filter { id, n_paths, n_scaffolds, status, fasta, opts ->
-                (status == '4' || status == '2') && n_paths == 1 && n_scaffolds > 1 }
-            .map    { id, n_paths, n_scaffolds, status, fasta, opts ->
+            .filter { id, n_paths, n_scaffolds, status, fasta, opts, assembler ->
+                (status == '4' || status == '2') && n_paths == 1 && n_scaffolds > 1 && assembler != 'Auto' }
+            .map    { id, n_paths, n_scaffolds, status, fasta, opts, assembler ->
                 tuple(id, fasta, opts, status) }
             .join(join_lookup)
             .set { join_eligible_meta }
@@ -478,9 +626,14 @@ workflow ASSEMBLE {
         //           COVERAGE runs for no_blast samples too so depth/gc/errors and
         //           coverageStats.csv get populated for ANNOTATE.
         //   blast - status=4 only (excludes no_blast and failed assemblies).
+        //           Auto samples: one item per usable member instead (AutoFull).
         cov   = pass_ch.downstream
-                    .filter { raw, status -> status == '4' || status == '2' }
+                    .filter { raw, status -> (status == '4' || status == '2') && raw[7] != 'Auto' }
                     .map    { raw, status -> raw }
+                    .mix(pass_ch.downstream
+                        .filter { raw, status -> (status == '4' || status == '2') && raw[7] == 'Auto' }
+                        .map    { raw, status -> tuple(raw[0]) }
+                        .combine(member_ok, by: 0))
         blast = pass_ch.downstream
                     .filter { raw, status -> status == '4' }
                     .map    { raw, status -> raw }
@@ -501,7 +654,9 @@ workflow ASSEMBLE {
                     .map    { id, fasta, opts, status, join_scaffolds -> id }
         // Join-only redo requests, for SCAFFOLD_JOIN to resolve against the
         // published outputs of the run that assembled the sample.
-        // tuple(id, assemble_opts, join_scaffolds, blast_accession)
+        // tuple(id, assemble_opts, join_scaffolds, blast_accession, paths)
         join_redo = join_redo_ch
+        // Signal: this run's assemblies rows are committed.
+        rows_done
 
 }
