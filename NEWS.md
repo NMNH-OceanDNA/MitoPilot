@@ -18,6 +18,8 @@ Released 2026-12-08. Container: `macguigand/mitopilot:1.6.1`
 
 - **Curation options: the custom database path is checked more closely.** A database with a missing BLAST index is refused when you save the options, not partway through a run, and a relative or `~` path is saved as a full path.
 
+- **Fix: MitoFinder assembly with metaSPAdes crashed at startup.** Choosing `--metaspades` as the MitoFinder assembler stopped with "module 'collections' has no attribute 'Hashable'". The 1.6.1 container was rebuilt on 2026-12-14 with the fix. To get it on a cluster, delete the cached `macguigand-mitopilot-1.6.1.img` file (in the project's `work/singularity/` folder, or your `NXF_SINGULARITY_CACHEDIR`) and rerun; with Docker, run `docker pull macguigand/mitopilot:1.6.1`.
+
 # MitoPilot 1.6.0
 
 Released 2026-11-18. Container: `macguigand/mitopilot:1.6.0`

@@ -13,8 +13,6 @@ experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](h
 Please see the [documentation
 website](https://nmnh-oceandna.github.io/MitoPilot/) for more details.
 
-MitoPilot is a product of the [NMNH Ocean DNA initiative](https://naturalhistory.si.edu/initiatives/oceans/ocean-science-center/ocean-dna) and does not represent an official Smithsonian Institution position or product.
-
 # Overview
 
 MitoPilot is a package for the assembly and annotation of mitochondrial
@@ -29,8 +27,10 @@ raw input and performs the following steps.
       - [fastp](https://github.com/OpenGene/fastp) for quality control
         and adapter trimming
       - [GetOrganelle](https://github.com/Kinggerm/GetOrganelle)
-        (default), [MitoFinder](https://github.com/RemiAllio/MitoFinder),
-        or MapToRef for mitogenome assembly (see [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
+        (default),
+        [MitoFinder](https://github.com/RemiAllio/MitoFinder), or
+        MapToRef for mitogenome assembly (see [choosing an assembly
+        method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
       - [bowtie2](https://github.com/BenLangmead/bowtie2) for read
         mapping to calculate coverage and error rates.
       - [NCBI BLAST](https://blast.ncbi.nlm.nih.gov/Blast.cgi) against a
@@ -61,10 +61,7 @@ raw input and performs the following steps.
 
 Optionally, MitoPilot can proceed straight to annotation and curation if
 the user supplies mitogenome assemblies with the
-`new_project_userAsmb()` function. If you already have an annotation
-for each assembly (GFF3, BED, or GenBank feature table), use
-`new_project_userAnnot()` to skip assembly and annotation and go
-straight to review, curation, and validation.
+`new_project_userAsmb()` function.
 
 ![](man/figures/workflow_overview.png)
 
@@ -72,8 +69,7 @@ straight to review, curation, and validation.
 
 MitoPilot needs R (\>= 4.4.0), Java 17+, Nextflow (24.10.x - 25.10.x),
 and a container runtime (Docker locally, or Singularity/Apptainer on a
-cluster).
-Clusters that forbid containers can use the [native
+cluster). Clusters that forbid containers can use the [native
 install](https://nmnh-oceandna.github.io/MitoPilot/articles/Native-Install.html)
 instead.
 
@@ -101,15 +97,16 @@ MitoPilot ships a small pre-filtered test dataset. Running it end to end
 is the recommended way to verify your installation and learn the
 interface before using your own data.
 
-The [test project](https://nmnh-oceandna.github.io/MitoPilot/articles/MitoPilot.html)
+The [test
+project](https://nmnh-oceandna.github.io/MitoPilot/articles/MitoPilot.html)
 tutorial walks the whole pipeline using this test project.
 
 Want to skip straight to using MitoPilot with your own data? Head on
 over to [Starting Your Own
 Project](https://nmnh-oceandna.github.io/MitoPilot/articles/Your-Own-Project.html).
 
-Sample metadata can be imported directly from GEOME, GBIF, or NCBI BioSample records; see
-[Sample
+Sample metadata can be imported directly from GEOME, GBIF, or NCBI
+BioSample records; see [Sample
 Metadata](https://nmnh-oceandna.github.io/MitoPilot/articles/Specimen-Metadata.html).
 
 # Taxonomic Scope
@@ -168,8 +165,9 @@ MitoPilot app.
 All curation rulesets ship inside the Docker image
 ([macguigand/MitoPilot](https://hub.docker.com/repository/docker/macguigand/mitopilot)).
 If MitoPilot doesn’t have a curation ruleset for your taxonomic group,
-please open an [issue](https://github.com/NMNH-OceanDNA/MitoPilot/issues)
-or contact Dan MacGuigan at <macguigand@si.edu>.
+please open an
+[issue](https://github.com/NMNH-OceanDNA/MitoPilot/issues) or contact
+Dan MacGuigan at <macguigand@si.edu>.
 
 For groups other than fishes, make sure you build or pick the
 appropriate reference databases. There are three independent kinds of
@@ -179,32 +177,148 @@ databases:
     `MitoPilot::custom_assembly_db()` builds a clade-wide database for
     GetOrganelle and MitoFinder automatically, with no external tools
     required; MapToRef instead uses a single reference mitogenome you
-    supply yourself. Each sample carries its own: add a `Reference`
-    column (and, for a FASTA, a `Reference_topology` column) to your
-    mapping CSV, call `MitoPilot::set_maptoref_refs()`, or click the
-    sample's MapToRef ref cell in the Assemble table. A reference may be a
-    file path, a URL, or an NCBI accession; the mapper and its options
-    come from the sample's parameter set. See [building custom
+    supply yourself. Each sample can use a different one: add a
+    `Reference` column to your mapping CSV, or call
+    `MitoPilot::set_maptoref_refs()`. A reference may be a file path, a
+    URL, or an NCBI accession. See [building custom
     databases](https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html).
   - **Annotation** references for MITOS2. MitoPilot includes Chordata
     and Metazoa databases, selectable in the `Annotate Opts.` window.
   - **Curation** references, chosen independently of the annotation
-    database. The bundled database is `Metazoa_RefSeq235`; a custom database
-    can be chosen in the `Curate Opts.` window. MitoPilot also folds
-    each sample’s assembly BLAST results into the curation references
-    automatically.
+    database. The bundled database is `Metazoa_RefSeq235`; a custom
+    database can be chosen in the `Curate Opts.` window. MitoPilot also
+    folds each sample’s assembly BLAST results into the curation
+    references automatically.
 
 # Documentation
 
-| Page                                                                                                                                                          | What it covers                                           |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| [Tutorial](https://nmnh-oceandna.github.io/MitoPilot/articles/MitoPilot.html)                                                                                | Full walkthrough, then starting your own project         |
-| [Installation and Requirements](https://nmnh-oceandna.github.io/MitoPilot/articles/Installation.html)                                                           | Prerequisites, installing, updating, container cache     |
-| [HPC cluster support](https://nmnh-oceandna.github.io/MitoPilot/articles/Custom-HPC.html)                                                                       | Executors, cluster profiles, SSH tunnel, submitting runs |
-| [Curation ruleset browser](https://nmnh-oceandna.github.io/MitoPilot/articles/Ruleset-Browser.html)                                                             | What each clade ruleset enforces                         |
-| [Building custom databases](https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html)                                                                 | Assembly and curation reference databases                |
-| [Handling difficult assemblies](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html)                                                   | Resolving competing assemblies and fragmented scaffolds  |
-| [Handling difficult annotations](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Annotations.html)                                                                                                                                      | Missing genes, wrong strand, and other annotation problems|
-| [FAQ](https://nmnh-oceandna.github.io/MitoPilot/articles/FAQ.html) and [Troubleshooting](https://nmnh-oceandna.github.io/MitoPilot/articles/Troubleshooting.html) | Common questions and pipeline failures                   |
-| [Reference](https://nmnh-oceandna.github.io/MitoPilot/reference/index.html)                                                                                     | All functions                                            |
-| [Changelog](https://nmnh-oceandna.github.io/MitoPilot/news/index.html)                                                                                          | Release notes and container tags                         |
+| Page                                                                                                                                                              | What it covers                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| [Tutorial](https://nmnh-oceandna.github.io/MitoPilot/articles/MitoPilot.html)                                                                                     | Full walkthrough, then starting your own project           |
+| [Installation and Requirements](https://nmnh-oceandna.github.io/MitoPilot/articles/Installation.html)                                                             | Prerequisites, installing, updating, container cache       |
+| [HPC cluster support](https://nmnh-oceandna.github.io/MitoPilot/articles/Custom-HPC.html)                                                                         | Executors, cluster profiles, SSH tunnel, submitting runs   |
+| [Curation ruleset browser](https://nmnh-oceandna.github.io/MitoPilot/articles/Ruleset-Browser.html)                                                               | What each clade ruleset enforces                           |
+| [Building custom databases](https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html)                                                                   | Assembly and curation reference databases                  |
+| [Handling difficult assemblies](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html)                                                     | Resolving competing assemblies and fragmented scaffolds    |
+| [Handling difficult annotations](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Annotations.html)                                                   | Missing genes, wrong strand, and other annotation problems |
+| [FAQ](https://nmnh-oceandna.github.io/MitoPilot/articles/FAQ.html) and [Troubleshooting](https://nmnh-oceandna.github.io/MitoPilot/articles/Troubleshooting.html) | Common questions and pipeline failures                     |
+| [Reference](https://nmnh-oceandna.github.io/MitoPilot/reference/index.html)                                                                                       | All functions                                              |
+| [Changelog](https://nmnh-oceandna.github.io/MitoPilot/news/index.html)                                                                                            | Release notes and container tags                           |
+
+# Citations
+
+The manuscript describing MitoPilot is currently in prep. However, if you use MitoPilot,
+please cite the tools below, depending on your project settings:
+
+**Read preprocessing**
+
+  - **fastp.** Chen S, Zhou Y, Chen Y, Gu J (2018). fastp: an ultra-fast
+    all-in-one FASTQ preprocessor. *Bioinformatics* 34(17):i884-i890.
+    <https://doi.org/10.1093/bioinformatics/bty560>
+
+**Assembly**
+
+  - **GetOrganelle.** Jin J-J, Yu W-B, Yang J-B, Song Y, dePamphilis CW,
+    Yi T-S, Li D-Z (2020). GetOrganelle: a fast and versatile toolkit
+    for accurate de novo assembly of organelle genomes. *Genome Biology*
+    21:241. <https://doi.org/10.1186/s13059-020-02154-5>
+  - **SPAdes** (used by GetOrganelle). Prjibelski A, Antipov D, Meleshko
+    D, Lapidus A, Korobeynikov A (2020). Using SPAdes de novo assembler.
+    *Current Protocols in Bioinformatics* 70(1):e102.
+    <https://doi.org/10.1002/cpbi.102>
+  - **Bowtie 2** (used by GetOrganelle, by MapToRef, for coverage, and
+    for circularization). Langmead B, Salzberg SL (2012). Fast
+    gapped-read alignment with Bowtie 2. *Nature Methods* 9(4):357-359.
+    <https://doi.org/10.1038/nmeth.1923>
+  - **MitoFinder.** Allio R, Schomaker-Bastos A, Romiguier J, Prosdocimi
+    F, Nabholz B, Delsuc F (2020). MitoFinder: Efficient automated
+    large-scale extraction of mitogenomic data in target enrichment
+    phylogenomics. *Molecular Ecology Resources* 20(4):892-905.
+    <https://doi.org/10.1111/1755-0998.13160>
+  - **MEGAHIT** (used by MitoFinder). Li D, Liu C-M, Luo R, Sadakane K,
+    Lam T-W (2015). MEGAHIT: an ultra-fast single-node solution for
+    large and complex metagenomics assembly via succinct de Bruijn
+    graph. *Bioinformatics* 31(10):1674-1676.
+    <https://doi.org/10.1093/bioinformatics/btv033>
+  - **BWA** (optional MapToRef aligner). For bwa-aln: Li H, Durbin R
+    (2009). Fast and accurate short read alignment with Burrows-Wheeler
+    transform. *Bioinformatics* 25(14):1754-1760.
+    <https://doi.org/10.1093/bioinformatics/btp324> For bwa-mem: Li H
+    (2013). Aligning sequence reads, clone sequences and assembly
+    contigs with BWA-MEM. arXiv:1303.3997.
+    <https://doi.org/10.48550/arXiv.1303.3997>
+
+**Coverage, reference search, and scaffold joining**
+
+  - **SAMtools.** Danecek P, Bonfield JK, Liddle J, Marshall J, Ohan V,
+    Pollard MO, Whitwham A, Keane T, McCarthy SA, Davies RM, Li H
+    (2021). Twelve years of SAMtools and BCFtools. *GigaScience*
+    10(2):giab008. <https://doi.org/10.1093/gigascience/giab008>
+  - **bam-readcount.** Khanna A, Larson DE, Srivatsan SN, Mosior M,
+    Abbott TE, Kiwala S, Ley TJ, Duncavage EJ, Walter MJ, Walker JR,
+    Griffith OL, Griffith M, Miller CA (2022). Bam-readcount: rapid
+    generation of basepair-resolution sequence metrics. *Journal of Open
+    Source Software* 7(69):3722. <https://doi.org/10.21105/joss.03722>
+  - **BLAST+.** Camacho C, Coulouris G, Avagyan V, Ma N, Papadopoulos J,
+    Bealer K, Madden TL (2009). BLAST+: architecture and applications.
+    *BMC Bioinformatics* 10:421.
+    <https://doi.org/10.1186/1471-2105-10-421>
+  - **GenBank** (reference mitogenomes). Sayers EW, Cavanaugh M, Frisse
+    L, Pruitt KD, Schneider VA, Underwood BA, Yankie L, Karsch-Mizrachi
+    I (2025). GenBank 2025 update. *Nucleic Acids Research*
+    53(D1):D56-D61. <https://doi.org/10.1093/nar/gkae1114>
+  - **minimap2** (scaffold joining). Li H (2018). Minimap2: pairwise
+    alignment for nucleotide sequences. *Bioinformatics*
+    34(18):3094-3100. <https://doi.org/10.1093/bioinformatics/bty191>
+
+**Annotation**
+
+  - **MITOS2.** Donath A, Juhling F, Al-Arab M, Bernhart SH, Reinhardt
+    F, Stadler PF, Middendorf M, Bernt M (2019). Improved annotation of
+    protein-coding genes boundaries in metazoan mitochondrial genomes.
+    *Nucleic Acids Research* 47(20):10543-10552.
+    <https://doi.org/10.1093/nar/gkz833>
+  - **MITOS.** Bernt M, Donath A, Juhling F, Externbrink F, Florentz C,
+    Fritzsch G, Putz J, Middendorf M, Stadler PF (2013). MITOS: Improved
+    de novo metazoan mitochondrial genome annotation. *Molecular
+    Phylogenetics and Evolution* 69(2):313-319.
+    <https://doi.org/10.1016/j.ympev.2012.08.023>
+  - **tRNAscan-SE.** Chan PP, Lin BY, Mak AJ, Lowe TM (2021).
+    tRNAscan-SE 2.0: improved detection and functional classification of
+    transfer RNA genes. *Nucleic Acids Research* 49(16):9077-9096.
+    <https://doi.org/10.1093/nar/gkab688>
+  - **MitoFinder** (optional). See Assembly.
+  - **ARWEN** (optional). Laslett D, Canback B (2008). ARWEN: a program
+    to detect tRNA genes in metazoan mitochondrial nucleotide sequences.
+    *Bioinformatics* 24(2):172-175.
+    <https://doi.org/10.1093/bioinformatics/btm573>
+  - **ARAGORN** (optional). Laslett D, Canback B (2004). ARAGORN, a
+    program to detect tRNA genes and tmRNA genes in nucleotide
+    sequences. *Nucleic Acids Research* 32(1):11-16.
+    <https://doi.org/10.1093/nar/gkh152>
+  - **ORFfinder** (optional). No publication; cite as NCBI ORFfinder,
+    <https://www.ncbi.nlm.nih.gov/orffinder/>.
+
+**Sample metadata**
+
+  - **GEOME.** Deck J, Gaither MR, Ewing R, Bird CE, Davies N, Meyer C,
+    Riginos C, Toonen RJ, Crandall ED (2017). The Genomic Observatories
+    Metadatabase (GeOMe): A new repository for field and sampling event
+    metadata associated with genetic samples. *PLoS Biology*
+    15(8):e2002925. <https://doi.org/10.1371/journal.pbio.2002925>
+  - **GEOME** (current system). Riginos C, Crandall ED, Liggins L,
+    Gaither MR, Ewing RB, Meyer C, Andrews KR, Euclide PT, Titus BM,
+    Therkildsen NO, Salces-Castellano A, Stewart LC, Toonen RJ, Deck J
+    (2020). Building a global genomics observatory: Using GEOME (the
+    Genomic Observatories Metadatabase) to expedite and improve
+    deposition and retrieval of genetic data and metadata for
+    biodiversity research. *Molecular Ecology Resources*
+    20(6):1458-1469. <https://doi.org/10.1111/1755-0998.13269>
+  - **NCBI BioSample.** Barrett T, Clark K, Gevorgyan R, Gorelenkov V,
+    Gribov E, Karsch-Mizrachi I, Kimelman M, Pruitt KD, Resenchuk S,
+    Tatusova T, Yaschenko E, Ostell J (2012). BioProject and BioSample
+    databases at NCBI: facilitating capture and organization of
+    metadata. *Nucleic Acids Research* 40(D1):D57-D63.
+    <https://doi.org/10.1093/nar/gkr1163>
+  - **GBIF.** No publication; follow the [GBIF citation
+    guidelines](https://www.gbif.org/citation-guidelines).
