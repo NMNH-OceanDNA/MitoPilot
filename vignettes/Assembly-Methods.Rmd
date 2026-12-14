@@ -209,17 +209,20 @@ runs several option sets on the same reads at the same time, takes every result
 through read depth and the GenBank search, and lets you keep one. It is a way to
 compare methods from the start, not a rescue for failed samples.
 
-**Setting it up.** Auto uses option sets you already have. In the Assembly
-options window, type a new set name, pick **Auto** as the assembler, and choose
-sets in the GetOrganelle, MitoFinder, and MitoZ rows. Pick at least two sets in
-all. Leave a row empty to skip that assembler, or pick two sets of the same
-assembler to compare their settings. MapToRef sets cannot be part of Auto, and
-each chosen set needs a maximum number of assembly paths of 99 or less. Auto is
-not available in projects that start from your own assemblies. If
-the project has no MitoFinder or MitoZ set yet, make one first; the window says
-so. The Auto set's **Min assembly length** applies to every
-result, and everything else comes from each chosen set. Then assign the Auto set
-to samples like any other set.
+**Setting it up.** In the Assembly options window, type a new set name and pick
+**Auto** as the assembler. Each method, GetOrganelle, MitoFinder, and MitoZ, has
+its own tab. In a tab, tick the box to include that method, then choose one of
+its saved parameter sets, or type a new name to create one from the default
+values. To change a saved set, tick **Edit** at the top of the window, then the tab's **Edit** box. If other samples use
+that set, the window says how many, and saving your changes sets them to run
+again. Each tab shows a status: Ready, Needs attention (with the reason), or
+Off. You can save once at least two tabs are Ready and no included tab needs
+attention; new and edited sets are saved together with the Auto set. Auto takes
+one set per method. MapToRef cannot be part of Auto, and each set needs a
+maximum number of assembly paths of 99 or less. Auto is not available in
+projects that start from your own assemblies. The Auto set's **Min assembly
+length** applies to every result, and everything else comes from each chosen
+set. Then assign the Auto set to samples like any other set.
 
 **Picking a result.** When the run finishes, an Auto sample's notes read
 "Auto: 2 results, pick one", and its row has a **Compare and pick** button in

@@ -122,15 +122,17 @@ read_tool_help <- function(tool) {
 #' @param label optional tooltip label (default: tool name + "options")
 #' @param session current Shiny session (defaults to the calling reactive
 #'   context's session). Required to namespace input IDs correctly.
+#' @param prefix prepended to the icon and panel ids
 #' @return a span with the icon link and its hidden help popover
 #' @noRd
 tool_help_icon <- function(tool,
                            label = paste(tool, "options"),
                            session = shiny::getDefaultReactiveDomain(),
-                           intro = NULL) {
+                           intro = NULL,
+                           prefix = "") {
   ns <- session$ns
-  input_id <- paste0("help_", tool)
-  panel_id <- paste0("help_panel_", tool)
+  input_id <- paste0(prefix, "help_", tool)
+  panel_id <- paste0(prefix, "help_panel_", tool)
   shiny::tags$span(
     style = "position: relative; display: inline-block;",
     # a span, not a button: shinyjs::disabled() on a field would switch a button off

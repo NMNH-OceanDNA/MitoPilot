@@ -23,39 +23,6 @@ auto_members_set <- function(old, sets, next_block) {
        next_block = as.integer(next_block) + length(new))
 }
 
-auto_member_errors <- function(con, sets) {
-  sets <- unique(sets)
-  err <- character(0)
-  o <- DBI::dbGetQuery(con, "SELECT * FROM assemble_opts")
-  if (length(sets) < 2L) {
-    err <- "Pick at least two option sets for Auto."
-    if (sum(o$assembler %in% c("GetOrganelle", "MitoFinder", "MitoZ")) < 2L) {
-      err <- paste(err, "This project does not have two sets Auto can use yet, so make another",
-                   "option set first (for example a MitoFinder set), then come back to this Auto set.")
-    }
-  }
-  for (s in sets) {
-    r <- o[o$assemble_opts == s, , drop = FALSE]
-    if (grepl("[;=]", s)) {
-      err <- c(err, paste0("Option set '", s, "' cannot contain ; or = when used in Auto."))
-    } else if (!nrow(r)) {
-      err <- c(err, paste0("Option set '", s, "' does not exist."))
-    } else if (r$assembler %in% c("MapToRef", "Auto")) {
-      err <- c(err, paste0("Option set '", s, "' uses ", r$assembler,
-                           ", which cannot be part of Auto."))
-    } else {
-      if (is.na(r$max_paths) || r$max_paths > 99) {
-        err <- c(err, paste0("Option set '", s,
-                             "' needs a maximum number of assembly paths of 99 or less."))
-      }
-      if (identical(r$assembler, "MitoZ") && !is.null(mitoz_opts_problem("MitoZ", r$mitoz_clade, NULL))) {
-        err <- c(err, paste0("Option set '", s, "' needs an animal group for MitoZ."))
-      }
-    }
-  }
-  err
-}
-
 auto_sets_containing <- function(con, set) {
   o <- DBI::dbGetQuery(con, "SELECT assemble_opts, auto_members FROM assemble_opts WHERE assembler = 'Auto'")
   o$assemble_opts[vapply(o$auto_members, function(x) any(auto_members_parse(x)$set %in% set),
@@ -101,13 +68,23 @@ auto_assign <- function(con, ids, set, rerun = character(0)) {
   })
 }
 
-auto_member_picks <- function(opts, members = NA) {
-  m <- auto_members_parse(members)
-  m <- m$set[order(m$block)]
-  sapply(c("GetOrganelle", "MitoFinder", "MitoZ"), function(a) {
-    s <- opts$assemble_opts[opts$assembler %in% a]
-    if (length(m)) m[m %in% s] else if (a == "MitoZ") character(0) else utils::head(s, 1)
-  }, simplify = FALSE)
+# Upserts member rows, then the Auto row, in one transaction
+auto_tabs_save <- function(con, auto_row, member_rows) {
+  up <- function(r) {
+    r <- as.list(r)
+    n <- DBI::dbExecute(con, paste0("UPDATE assemble_opts SET ", paste0(names(r), " = ?", collapse = ", "),
+                                    " WHERE assemble_opts = ?"), params = unname(c(r, r["assemble_opts"])))
+    if (!n) {
+      DBI::dbExecute(con, paste0("INSERT INTO assemble_opts (", paste(names(r), collapse = ", "),
+                                 ") VALUES (", paste(rep("?", length(r)), collapse = ", "), ")"),
+                     params = unname(r))
+    }
+  }
+  DBI::dbWithTransaction(con, {
+    for (i in seq_len(NROW(member_rows))) up(member_rows[i, , drop = FALSE])
+    up(auto_row[1, , drop = FALSE])
+  })
+  invisible()
 }
 
 # Picked samples among indirect, and among selected that saving `set` sends back to Auto
@@ -255,4 +232,78 @@ auto_table_actions <- function(df) {
   df$output[pick & df$assemble_switch %in% 2] <- NA
   df$blast_hits[pick] <- "none"
   df
+}
+
+auto_tab_fields <- function(method) {
+  c("cpus", "memory", "max_paths", "max_scaffolds", "join_scaffolds",
+    switch(method,
+           GetOrganelle = c("getOrganelle", "seeds_db", "labels_db"),
+           MitoFinder = c("mitofinder", "mitofinder_db"),
+           MitoZ = c("mitoz", "mitoz_clade")))
+}
+
+.auto_tab_labels <- c(cpus = "CPUs", memory = "Memory", max_paths = "Max assembly paths",
+                      max_scaffolds = "Max scaffolds",
+                      getOrganelle = "GetOrganelle options", seeds_db = "GetOrganelle seed database",
+                      labels_db = "GetOrganelle label database", mitofinder = "MitoFinder options",
+                      mitofinder_db = "MitoFinder database")
+
+auto_tab_status <- function(method, include, set, vals, opts, auto_name,
+                            other_sets = character(0)) {
+  bad <- function(msg) list(state = "attention", reason = msg)
+  if (!isTRUE(include)) return(list(state = "off", reason = ""))
+  if (length(set) != 1L || is.na(set) || !nzchar(set)) return(bad("Choose or name a parameter set."))
+  if (grepl("[;=]", set)) return(bad("The set name cannot contain ; or =."))
+  if (identical(set, auto_name)) return(bad("An Auto set cannot include itself."))
+  a <- opts$assembler[opts$assemble_opts == set]
+  if (length(a) && !identical(a[1], method)) return(bad(paste0("That name belongs to ", if (grepl("^[AEIOU]", a[1])) "an " else "a ", a[1], " set.")))
+  if (set %in% other_sets) return(bad("Another tab uses the same set name."))
+  mp <- suppressWarnings(as.numeric(vals$max_paths))
+  for (f in setdiff(auto_tab_fields(method), c("mitoz", "mitoz_clade", "join_scaffolds"))) {
+    x <- if (f == "max_paths") mp else vals[[f]]
+    if (length(x) != 1L || is.na(x) || !nzchar(trimws(x))) return(bad(paste0(.auto_tab_labels[[f]], " is not set.")))
+  }
+  if (mp > 99) return(bad("Max assembly paths must be 99 or less in Auto."))
+  p <- mitoz_opts_problem(method, vals$mitoz_clade, vals$mitoz)
+  if (!is.null(p)) return(bad(p))
+  list(state = "ready", reason = "")
+}
+
+auto_tab_new_row <- function(opts, method, name) {
+  r <- opts[opts$assemble_opts %in% "default", , drop = FALSE]
+  r <- utils::head(if (nrow(r)) r else opts, 1)
+  r$assemble_opts <- name
+  r$assembler <- method
+  na <- intersect(c("auto_members", "auto_next_block", "maptoref_ref", "maptoref_topology"), names(r))
+  r[na] <- NA
+  r
+}
+
+auto_tab_changed <- function(vals, row) {
+  if (!nrow(row)) return(TRUE)
+  norm <- function(x, f) {
+    x <- if (f == "join_scaffolds") as.integer(x) else trimws(as.character(x))
+    if (length(x) != 1L || is.na(x)) return("")
+    n <- suppressWarnings(as.numeric(x))
+    if (is.na(n)) x else format(n, scientific = FALSE, trim = TRUE)
+  }
+  any(vapply(names(vals), function(f) norm(vals[[f]], f) != norm(row[[f]], f), logical(1)))
+}
+
+auto_tab_sets <- function(opts, members = NA) {
+  m <- auto_members_parse(members)
+  m <- m$set[order(m$block)]
+  out <- c(GetOrganelle = NA_character_, MitoFinder = NA_character_, MitoZ = NA_character_)
+  dropped <- character(0)
+  if (length(m)) {
+    for (a in names(out)) {
+      s <- m[m %in% opts$assemble_opts[opts$assembler %in% a]]
+      if (length(s)) out[a] <- s[1]
+      dropped <- c(dropped, s[-1])
+    }
+  } else {
+    out["GetOrganelle"] <- c(opts$assemble_opts[opts$assembler %in% "GetOrganelle"], NA)[1]
+  }
+  attr(out, "dropped") <- dropped
+  out
 }
