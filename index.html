@@ -298,7 +298,6 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <!-- badges: start -->
 <p><a href="https://lifecycle.r-lib.org/articles/stages.html#experimental"><img src="https://img.shields.io/badge/lifecycle-experimental-orange.svg" class="img-fluid" alt="Lifecycle: experimental"></a> <a href="https://github.com/NMNH-OceanDNA/MitoPilot/actions/workflows/R-CMD-check.yaml"><img src="https://github.com/NMNH-OceanDNA/MitoPilot/actions/workflows/R-CMD-check.yaml/badge.svg" class="img-fluid" alt="R-CMD-check"></a> <!-- badges: end --></p>
 <p>Please see the <a href="https://nmnh-oceandna.github.io/MitoPilot/">documentation website</a> for more details.</p>
-<p>MitoPilot is a product of the <a href="https://naturalhistory.si.edu/initiatives/oceans/ocean-science-center/ocean-dna">NMNH Ocean DNA initiative</a> and does not represent an official Smithsonian Institution position or product.</p>
 </section>
 <section id="overview" class="level1">
 <h1>Overview</h1>
@@ -328,7 +327,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>Custom scripts to export data in a format suitable for submission to NCBI GenBank</li>
 </ul></li>
 </ol>
-<p>Optionally, MitoPilot can proceed straight to annotation and curation if the user supplies mitogenome assemblies with the <code>new_project_userAsmb()</code> function. If you already have an annotation for each assembly (GFF3, BED, or GenBank feature table), use <code>new_project_userAnnot()</code> to skip assembly and annotation and go straight to review, curation, and validation.</p>
+<p>Optionally, MitoPilot can proceed straight to annotation and curation if the user supplies mitogenome assemblies with the <code>new_project_userAsmb()</code> function.</p>
 <p><img src="man/figures/workflow_overview.png" class="img-fluid"></p>
 </section>
 <section id="installation" class="level1">
@@ -824,7 +823,7 @@ Untested
 <p>All curation rulesets ship inside the Docker image (<a href="https://hub.docker.com/repository/docker/macguigand/mitopilot">macguigand/MitoPilot</a>). If MitoPilot doesn’t have a curation ruleset for your taxonomic group, please open an <a href="https://github.com/NMNH-OceanDNA/MitoPilot/issues">issue</a> or contact Dan MacGuigan at <a href="mailto:macguigand@si.edu" class="email">macguigand@si.edu</a>.</p>
 <p>For groups other than fishes, make sure you build or pick the appropriate reference databases. There are three independent kinds of databases:</p>
 <ul>
-<li><strong>Assembly</strong> references for GetOrganelle, MitoFinder, or MapToRef. <code>MitoPilot::custom_assembly_db()</code> builds a clade-wide database for GetOrganelle and MitoFinder automatically, with no external tools required; MapToRef instead uses a single reference mitogenome you supply yourself. Each sample carries its own: add a <code>Reference</code> column (and, for a FASTA, a <code>Reference_topology</code> column) to your mapping CSV, call <code>MitoPilot::set_maptoref_refs()</code>, or click the sample’s MapToRef ref cell in the Assemble table. A reference may be a file path, a URL, or an NCBI accession; the mapper and its options come from the sample’s parameter set. See <a href="https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html">building custom databases</a>.</li>
+<li><strong>Assembly</strong> references for GetOrganelle, MitoFinder, or MapToRef. <code>MitoPilot::custom_assembly_db()</code> builds a clade-wide database for GetOrganelle and MitoFinder automatically, with no external tools required; MapToRef instead uses a single reference mitogenome you supply yourself. Each sample can use a different one: add a <code>Reference</code> column to your mapping CSV, or call <code>MitoPilot::set_maptoref_refs()</code>. A reference may be a file path, a URL, or an NCBI accession. See <a href="https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html">building custom databases</a>.</li>
 <li><strong>Annotation</strong> references for MITOS2. MitoPilot includes Chordata and Metazoa databases, selectable in the <code>Annotate Opts.</code> window.</li>
 <li><strong>Curation</strong> references, chosen independently of the annotation database. The bundled database is <code>Metazoa_RefSeq235</code>; a custom database can be chosen in the <code>Curate Opts.</code> window. MitoPilot also folds each sample’s assembly BLAST results into the curation references automatically.</li>
 </ul>
@@ -881,6 +880,48 @@ Untested
 </tr>
 </tbody>
 </table>
+</section>
+<section id="citations" class="level1">
+<h1>Citations</h1>
+<p>The manuscript describing MitoPilot is currently in prep. However, if you use MitoPilot, please cite the tools below, depending on your project settings:</p>
+<p><strong>Read preprocessing</strong></p>
+<ul>
+<li><strong>fastp.</strong> Chen S, Zhou Y, Chen Y, Gu J (2018). fastp: an ultra-fast all-in-one FASTQ preprocessor. <em>Bioinformatics</em> 34(17):i884-i890. <a href="https://doi.org/10.1093/bioinformatics/bty560" class="uri">https://doi.org/10.1093/bioinformatics/bty560</a></li>
+</ul>
+<p><strong>Assembly</strong></p>
+<ul>
+<li><strong>GetOrganelle.</strong> Jin J-J, Yu W-B, Yang J-B, Song Y, dePamphilis CW, Yi T-S, Li D-Z (2020). GetOrganelle: a fast and versatile toolkit for accurate de novo assembly of organelle genomes. <em>Genome Biology</em> 21:241. <a href="https://doi.org/10.1186/s13059-020-02154-5" class="uri">https://doi.org/10.1186/s13059-020-02154-5</a></li>
+<li><strong>SPAdes</strong> (used by GetOrganelle). Prjibelski A, Antipov D, Meleshko D, Lapidus A, Korobeynikov A (2020). Using SPAdes de novo assembler. <em>Current Protocols in Bioinformatics</em> 70(1):e102. <a href="https://doi.org/10.1002/cpbi.102" class="uri">https://doi.org/10.1002/cpbi.102</a></li>
+<li><strong>Bowtie 2</strong> (used by GetOrganelle, by MapToRef, for coverage, and for circularization). Langmead B, Salzberg SL (2012). Fast gapped-read alignment with Bowtie 2. <em>Nature Methods</em> 9(4):357-359. <a href="https://doi.org/10.1038/nmeth.1923" class="uri">https://doi.org/10.1038/nmeth.1923</a></li>
+<li><strong>MitoFinder.</strong> Allio R, Schomaker-Bastos A, Romiguier J, Prosdocimi F, Nabholz B, Delsuc F (2020). MitoFinder: Efficient automated large-scale extraction of mitogenomic data in target enrichment phylogenomics. <em>Molecular Ecology Resources</em> 20(4):892-905. <a href="https://doi.org/10.1111/1755-0998.13160" class="uri">https://doi.org/10.1111/1755-0998.13160</a></li>
+<li><strong>MEGAHIT</strong> (used by MitoFinder). Li D, Liu C-M, Luo R, Sadakane K, Lam T-W (2015). MEGAHIT: an ultra-fast single-node solution for large and complex metagenomics assembly via succinct de Bruijn graph. <em>Bioinformatics</em> 31(10):1674-1676. <a href="https://doi.org/10.1093/bioinformatics/btv033" class="uri">https://doi.org/10.1093/bioinformatics/btv033</a></li>
+<li><strong>BWA</strong> (optional MapToRef aligner). For bwa-aln: Li H, Durbin R (2009). Fast and accurate short read alignment with Burrows-Wheeler transform. <em>Bioinformatics</em> 25(14):1754-1760. <a href="https://doi.org/10.1093/bioinformatics/btp324" class="uri">https://doi.org/10.1093/bioinformatics/btp324</a> For bwa-mem: Li H (2013). Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM. arXiv:1303.3997. <a href="https://doi.org/10.48550/arXiv.1303.3997" class="uri">https://doi.org/10.48550/arXiv.1303.3997</a></li>
+</ul>
+<p><strong>Coverage, reference search, and scaffold joining</strong></p>
+<ul>
+<li><strong>SAMtools.</strong> Danecek P, Bonfield JK, Liddle J, Marshall J, Ohan V, Pollard MO, Whitwham A, Keane T, McCarthy SA, Davies RM, Li H (2021). Twelve years of SAMtools and BCFtools. <em>GigaScience</em> 10(2):giab008. <a href="https://doi.org/10.1093/gigascience/giab008" class="uri">https://doi.org/10.1093/gigascience/giab008</a></li>
+<li><strong>bam-readcount.</strong> Khanna A, Larson DE, Srivatsan SN, Mosior M, Abbott TE, Kiwala S, Ley TJ, Duncavage EJ, Walter MJ, Walker JR, Griffith OL, Griffith M, Miller CA (2022). Bam-readcount: rapid generation of basepair-resolution sequence metrics. <em>Journal of Open Source Software</em> 7(69):3722. <a href="https://doi.org/10.21105/joss.03722" class="uri">https://doi.org/10.21105/joss.03722</a></li>
+<li><strong>BLAST+.</strong> Camacho C, Coulouris G, Avagyan V, Ma N, Papadopoulos J, Bealer K, Madden TL (2009). BLAST+: architecture and applications. <em>BMC Bioinformatics</em> 10:421. <a href="https://doi.org/10.1186/1471-2105-10-421" class="uri">https://doi.org/10.1186/1471-2105-10-421</a></li>
+<li><strong>GenBank</strong> (reference mitogenomes). Sayers EW, Cavanaugh M, Frisse L, Pruitt KD, Schneider VA, Underwood BA, Yankie L, Karsch-Mizrachi I (2025). GenBank 2025 update. <em>Nucleic Acids Research</em> 53(D1):D56-D61. <a href="https://doi.org/10.1093/nar/gkae1114" class="uri">https://doi.org/10.1093/nar/gkae1114</a></li>
+<li><strong>minimap2</strong> (scaffold joining). Li H (2018). Minimap2: pairwise alignment for nucleotide sequences. <em>Bioinformatics</em> 34(18):3094-3100. <a href="https://doi.org/10.1093/bioinformatics/bty191" class="uri">https://doi.org/10.1093/bioinformatics/bty191</a></li>
+</ul>
+<p><strong>Annotation</strong></p>
+<ul>
+<li><strong>MITOS2.</strong> Donath A, Juhling F, Al-Arab M, Bernhart SH, Reinhardt F, Stadler PF, Middendorf M, Bernt M (2019). Improved annotation of protein-coding genes boundaries in metazoan mitochondrial genomes. <em>Nucleic Acids Research</em> 47(20):10543-10552. <a href="https://doi.org/10.1093/nar/gkz833" class="uri">https://doi.org/10.1093/nar/gkz833</a></li>
+<li><strong>MITOS.</strong> Bernt M, Donath A, Juhling F, Externbrink F, Florentz C, Fritzsch G, Putz J, Middendorf M, Stadler PF (2013). MITOS: Improved de novo metazoan mitochondrial genome annotation. <em>Molecular Phylogenetics and Evolution</em> 69(2):313-319. <a href="https://doi.org/10.1016/j.ympev.2012.08.023" class="uri">https://doi.org/10.1016/j.ympev.2012.08.023</a></li>
+<li><strong>tRNAscan-SE.</strong> Chan PP, Lin BY, Mak AJ, Lowe TM (2021). tRNAscan-SE 2.0: improved detection and functional classification of transfer RNA genes. <em>Nucleic Acids Research</em> 49(16):9077-9096. <a href="https://doi.org/10.1093/nar/gkab688" class="uri">https://doi.org/10.1093/nar/gkab688</a></li>
+<li><strong>MitoFinder</strong> (optional). See Assembly.</li>
+<li><strong>ARWEN</strong> (optional). Laslett D, Canback B (2008). ARWEN: a program to detect tRNA genes in metazoan mitochondrial nucleotide sequences. <em>Bioinformatics</em> 24(2):172-175. <a href="https://doi.org/10.1093/bioinformatics/btm573" class="uri">https://doi.org/10.1093/bioinformatics/btm573</a></li>
+<li><strong>ARAGORN</strong> (optional). Laslett D, Canback B (2004). ARAGORN, a program to detect tRNA genes and tmRNA genes in nucleotide sequences. <em>Nucleic Acids Research</em> 32(1):11-16. <a href="https://doi.org/10.1093/nar/gkh152" class="uri">https://doi.org/10.1093/nar/gkh152</a></li>
+<li><strong>ORFfinder</strong> (optional). No publication; cite as NCBI ORFfinder, <a href="https://www.ncbi.nlm.nih.gov/orffinder/" class="uri">https://www.ncbi.nlm.nih.gov/orffinder/</a>.</li>
+</ul>
+<p><strong>Sample metadata</strong></p>
+<ul>
+<li><strong>GEOME.</strong> Deck J, Gaither MR, Ewing R, Bird CE, Davies N, Meyer C, Riginos C, Toonen RJ, Crandall ED (2017). The Genomic Observatories Metadatabase (GeOMe): A new repository for field and sampling event metadata associated with genetic samples. <em>PLoS Biology</em> 15(8):e2002925. <a href="https://doi.org/10.1371/journal.pbio.2002925" class="uri">https://doi.org/10.1371/journal.pbio.2002925</a></li>
+<li><strong>GEOME</strong> (current system). Riginos C, Crandall ED, Liggins L, Gaither MR, Ewing RB, Meyer C, Andrews KR, Euclide PT, Titus BM, Therkildsen NO, Salces-Castellano A, Stewart LC, Toonen RJ, Deck J (2020). Building a global genomics observatory: Using GEOME (the Genomic Observatories Metadatabase) to expedite and improve deposition and retrieval of genetic data and metadata for biodiversity research. <em>Molecular Ecology Resources</em> 20(6):1458-1469. <a href="https://doi.org/10.1111/1755-0998.13269" class="uri">https://doi.org/10.1111/1755-0998.13269</a></li>
+<li><strong>NCBI BioSample.</strong> Barrett T, Clark K, Gevorgyan R, Gorelenkov V, Gribov E, Karsch-Mizrachi I, Kimelman M, Pruitt KD, Resenchuk S, Tatusova T, Yaschenko E, Ostell J (2012). BioProject and BioSample databases at NCBI: facilitating capture and organization of metadata. <em>Nucleic Acids Research</em> 40(D1):D57-D63. <a href="https://doi.org/10.1093/nar/gkr1163" class="uri">https://doi.org/10.1093/nar/gkr1163</a></li>
+<li><strong>GBIF.</strong> No publication; follow the <a href="https://www.gbif.org/citation-guidelines">GBIF citation guidelines</a>.</li>
+</ul>
 
 
 </section>
