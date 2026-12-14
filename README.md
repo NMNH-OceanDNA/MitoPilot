@@ -207,20 +207,8 @@ databases:
 
 # Citations
 
-MitoPilot does not have its own publication yet. It builds on the
-published tools below, so please cite the ones your project used. Each
-sample’s assembly and annotation options show which tools were run.
-
-**Pipeline**
-
-  - **Nextflow.** Di Tommaso P, Chatzou M, Floden EW, Barja PP, Palumbo
-    E, Notredame C (2017). Nextflow enables reproducible computational
-    workflows. *Nature Biotechnology* 35(4):316-319.
-    <https://doi.org/10.1038/nbt.3820>
-  - **Singularity** (when running on a cluster with Singularity or
-    Apptainer). Kurtzer GM, Sochat V, Bauer MW (2017). Singularity:
-    Scientific containers for mobility of compute. *PLoS ONE*
-    12(5):e0177459. <https://doi.org/10.1371/journal.pone.0177459>
+The manuscript describing MitoPilot is currently in prep. However, if you use MitoPilot,
+please cite the tools below, depending on your project settings:
 
 **Read preprocessing**
 
@@ -310,25 +298,6 @@ sample’s assembly and annotation options show which tools were run.
     <https://doi.org/10.1093/nar/gkh152>
   - **ORFfinder** (optional). No publication; cite as NCBI ORFfinder,
     <https://www.ncbi.nlm.nih.gov/orffinder/>.
-
-**Curation and review**
-
-  - **DECIPHER** (sequence alignments and distances). Wright ES (2016).
-    Using DECIPHER v2.0 to analyze big biological sequence data in R.
-    *The R Journal* 8(1):352-359. <https://doi.org/10.32614/RJ-2016-025>
-  - **Bioconductor** (sequence handling through the Biostrings, pwalign,
-    and Rsamtools packages). Huber W, Carey VJ, Gentleman R, Anders S,
-    Carlson M, Carvalho BS, Bravo HC, Davis S, Gatto L, Girke T,
-    Gottardo R, Hahne F, Hansen KD, Irizarry RA, Lawrence M, Love MI,
-    MacDonald J, Obenchain V, Oles AK, Pages H, Reyes A, Shannon P,
-    Smyth GK, Tenenbaum D, Waldron L, Morgan M (2015). Orchestrating
-    high-throughput genomic analysis with Bioconductor. *Nature Methods*
-    12(2):115-121. <https://doi.org/10.1038/nmeth.3252>
-  - **MSAViewer** (alignment viewer, through the msaR package). Yachdav
-    G, Wilzbach S, Rauscher B, Sheridan R, Sillitoe I, Procter J, Lewis
-    SE, Rost B, Goldberg T (2016). MSAViewer: interactive JavaScript
-    visualization of multiple sequence alignments. *Bioinformatics*
-    32(22):3501-3503. <https://doi.org/10.1093/bioinformatics/btw474>
 
 **Sample metadata**
 
