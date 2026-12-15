@@ -51,6 +51,8 @@ params.sqlWriteAutoChecks = '''INSERT OR REPLACE INTO auto_checks
      repeat_blocks, repeat_spike, depth_cv, depth_low, depth_high, error_mean, error_high, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
 
+params.sqlDeleteAutoAlignment = 'DELETE FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?'
+
 params.sqlWriteAutoAlignment = '''INSERT OR REPLACE INTO blast_ref_alignment
     (ID, path, scaffold, accession, aligned_sample, aligned_ref, rotation, ref_length, ref_start, strand, sample_rotation, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
@@ -103,7 +105,8 @@ process write_auto_checks {
         def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
         conn.setAutoCommit(false)
         try {
-            [[params.sqlWriteAutoChecks, check_row], [params.sqlWriteAutoAlignment, aln_row]].each { sql, row ->
+            [[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row],
+             [params.sqlWriteAutoAlignment, aln_row]].each { sql, row ->
                 if (row == null) return
                 def st = conn.prepareStatement(sql)
                 row.eachWithIndex { v, i -> st.setObject(i + 1, v) }

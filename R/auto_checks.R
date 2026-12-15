@@ -80,11 +80,13 @@ auto_unit_checks <- function(seq, topology, depth, error, ref_length = NA, ref_t
 }
 
 # Same side rule as alignment_rotations(), anchored on the first window of q
-# with exactly one hit in t (both strands)
-auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", ref_topology = "linear") {
+# with exactly one hit in t (both strands). all = TRUE: every distinct candidate
+# (anchor less window offset, cut at the anchor hit, no rotation).
+auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", ref_topology = "linear",
+                              all = FALSE) {
   none <- list(rotation = 0L, sample_rotation = 0L)
   circ <- function(t) length(t) == 1L && !is.na(t) && t == "circular"
-  tryCatch({
+  pairs <- tryCatch({
     dna <- function(s) Biostrings::DNAString(gsub("[^ACGTNacgtn]", "N", s))
     anchor <- function(q, t, rot_ref) {
       nq <- length(q)
@@ -96,20 +98,29 @@ auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", r
         f <- hit(p)
         r <- hit(Biostrings::reverseComplement(p))
         if (length(f) + length(r) == 1L) {
-          k <- if (length(f)) f - 1L - o else if (rot_ref) r - 1L - (nq - o - w) else r + w - 1L + o
-          return(as.integer(k %% length(t)))
+          k <- if (length(f)) f - 1L - c(o, 0L) else if (rot_ref) r - 1L - c(nq - o - w, 0L) else r + w - 1L + c(o, 0L)
+          return(as.integer(k[seq_len(1L + (o > 0L))] %% length(t)))
         }
       }
       0L
     }
     if (circ(ref_topology)) {
-      list(rotation = anchor(dna(sample_seq), dna(ref_seq), TRUE), sample_rotation = 0L)
+      lapply(anchor(dna(sample_seq), dna(ref_seq), TRUE), function(k) list(rotation = k, sample_rotation = 0L))
     } else if (circ(sample_topology)) {
-      list(rotation = 0L, sample_rotation = anchor(dna(ref_seq), dna(sample_seq), FALSE))
+      lapply(anchor(dna(ref_seq), dna(sample_seq), FALSE), function(k) list(rotation = 0L, sample_rotation = k))
     } else {
-      none
+      list(none)
     }
-  }, error = function(e) none)
+  }, error = function(e) list(none))
+  if (all) unique(c(pairs, list(none))) else pairs[[1]]
+}
+
+# Columns where sample and reference carry the same base
+auto_aln_matches <- function(file) {
+  a <- tryCatch(utils::read.csv(file, stringsAsFactors = FALSE), error = function(e) NULL)
+  if (!NROW(a)) return(0L)
+  s <- strsplit(a$aligned_sample[1], "")[[1]]
+  sum(s == strsplit(a$aligned_ref[1], "")[[1]] & s != "-")
 }
 
 #' Compute quality checks and a reference alignment for one assembly unit
@@ -128,7 +139,7 @@ auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", r
 #' @export
 compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL,
                                 ref_topology = NA, checks_file, alignment_file) {
-  # ponytail: ref_complete here is circular topology only; auto_candidate_units()
+  # ref_complete here is circular topology only; auto_candidate_units()
   # also counts a "complete genome" title (assemblies.blast_species).
   out <- NULL
   tryCatch({
@@ -156,8 +167,17 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
       ref_length = if (has_ref) nchar(ref) else NA, ref_topology = ref_topology
     )
     if (has_ref) {
-      rot <- auto_seq_rotation(seq, ref, topology, ref_topology)
-      compute_blast_ref_alignment(seq, ref, rot$rotation, alignment_file, rot$sample_rotation)
+      best <- -1L
+      for (rot in auto_seq_rotation(seq, ref, topology, ref_topology, all = TRUE)) {
+        tf <- tempfile(fileext = ".csv")
+        compute_blast_ref_alignment(seq, ref, rot$rotation, tf, rot$sample_rotation)
+        m <- auto_aln_matches(tf)
+        if (m > best) {
+          best <- m
+          file.copy(tf, alignment_file, overwrite = TRUE)
+        }
+        unlink(tf)
+      }
     }
   }, error = function(e) message("compute_auto_checks error: ", e$message))
   if (is.null(out)) {
@@ -166,6 +186,14 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
   }
   write.csv(out, checks_file, row.names = FALSE)
   invisible(NULL)
+}
+
+# Summed length against the first relative, and whether that same piece's relative is complete
+auto_len_ref <- function(d) {
+  k <- which(!is.na(d$ref_length))[1]
+  len <- sum(d$length)
+  rl <- d$ref_length[k]
+  list(len = len, rl = rl, pct = (len - rl) / rl, complete = !is.na(k) && d$ref_complete[k] %in% 1)
 }
 
 auto_rank <- function(units, shape = "circular") {
@@ -177,18 +205,16 @@ auto_rank <- function(units, shape = "circular") {
       notes = character()
     ))
   }
-  first_ok <- function(x) if (all(is.na(x))) NA else x[!is.na(x)][1]
   chk <- c("ref_length", "repeat_max", "repeat_spike", "depth_cv", "error_mean")
   key <- paste(units$set, units$path, sep = "\t")
   P <- lapply(unique(key), function(k) {
     d <- units[key == k, , drop = FALSE]
     n <- nrow(d)
-    len <- sum(d$length)
     circ <- n == 1 && isTRUE(d$topology[1] == "circular")
-    rl <- first_ok(d$ref_length)
-    pct <- (len - rl) / rl
-    has_ref <- !is.na(rl)
-    complete <- has_ref && first_ok(d$ref_complete) %in% 1
+    lr <- auto_len_ref(d)
+    pct <- lr$pct
+    has_ref <- !is.na(lr$rl)
+    complete <- lr$complete
     band <- if (!has_ref || is.na(pct)) {
       NA_character_
     } else if (complete) {
@@ -212,7 +238,7 @@ auto_rank <- function(units, shape = "circular") {
       notes <- c(notes, "closest relative may be partial")
     }
     if (rep > 0L && is.finite(rmax)) {
-      notes <- c(notes, if (rmax >= 1000) sprintf("%.1f kb repeat block", rmax / 1000) else sprintf("%d bp repeat block", as.integer(rmax)))
+      notes <- c(notes, paste(auto_fmt_bp(rmax), "repeat block"))
     }
     if (spike) notes <- c(notes, "repeat block with depth spike")
     if (cov) notes <- c(notes, "uneven coverage")
@@ -246,7 +272,7 @@ auto_rank <- function(units, shape = "circular") {
     notes = vapply(P, function(p) paste(p$notes, collapse = "; "), ""),
     stringsAsFactors = FALSE
   )
-  if (nrow(out) > 1 && all(S[1, 1:5] == S[2, 1:5])) {
+  if (nrow(out) > 1 && !P[[1]]$none && !P[[2]]$none && all(S[1, 1:5] == S[2, 1:5])) {
     out$notes[1] <- paste(c(if (nzchar(out$notes[1])) out$notes[1], paste("similar to", out$set[2])), collapse = "; ")
   }
   out

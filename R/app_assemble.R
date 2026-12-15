@@ -1401,6 +1401,7 @@ assemble_server <- function(id) {
       con <- session$userData$con
       req(rv$auto_id, input$auto_shape != auto_shape_get(con, rv$auto_id))
       auto_shape_set(con, auto_sample_set(con, rv$auto_id), input$auto_shape)
+      rv$assemble_opts <- dplyr::tbl(con, "assemble_opts") |> dplyr::collect()
       auto_sel_set(NULL)
       rv$auto_cmp <- auto_candidates_summary(con, rv$auto_id, input$auto_shape)
     })

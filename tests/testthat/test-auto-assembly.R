@@ -395,7 +395,7 @@ test_that("a complete genome title marks the relative complete", {
   u <- auto_candidate_units(f$con, "S2")
   expect_equal(u$ref_complete[u$path == 101], 1)
   expect_equal(u$ref_complete[u$path == 102], 0)
-  for (t in c("incomplete genome", "nearly complete genome")) {
+  for (t in c("incomplete genome", "nearly complete genome", "near-complete genome", "nearly-complete genome")) {
     DBI::dbExecute(f$con, "UPDATE assemblies SET blast_species = ? WHERE ID = 'S2' AND path = 101",
                    params = list(paste("X y mitochondrion,", t)))
     expect_equal(auto_candidate_units(f$con, "S2")$ref_complete[1], 0)
@@ -431,6 +431,9 @@ test_that("summary ranks usable sets, marks the suggestion, keeps failed rows la
 test_that("the similar-to note uses the shown option set name", {
   f <- auto_pick_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold, ref_length, ref_complete, repeat_max,
+                         repeat_spike, depth_cv, error_mean) SELECT ID, path, scaffold, 16400, 1, 0, 0, 0.1, 0.001
+                         FROM assemblies WHERE ID = 'S2'")
   l <- auto_candidates_summary(f$con, "S2", shape = "linear")
   expect_match(l$notes[1], "similar to MitoFinder-mf")
 })
@@ -451,6 +454,7 @@ test_that("Use this picks the right set after the shape switch reorders the rows
     expect_equal(auto_row()$set, "mf")
     session$setInputs(auto_shape = "linear")
     expect_equal(rv$auto_cmp$set, c("mf", "default", "mz", "go2"))
+    expect_equal(rv$assemble_opts$auto_shape[rv$assemble_opts$assemble_opts == "auto1"], "linear")
     expect_null(auto_sel_set())
     session$setInputs(auto_use = "default")
     expect_equal(rv$auto_use_set, "default")
@@ -482,6 +486,30 @@ test_that("auto_shape_set stores linear or NULL and the summary reads it", {
   auto_shape_set(f$con, "auto1", "circular")
   expect_true(is.na(shape()))
   expect_equal(auto_candidates_summary(f$con, "S2")$set[1], "default")
+})
+
+test_that("a later options Save keeps the expected shape", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  opts <- DBI::dbGetQuery(f$con, "SELECT * FROM assemble_opts")
+  auto_shape_set(f$con, "auto1", "linear")
+  tab <- function(m, set) list(short = set, vals = as.list(opts[opts$assemble_opts == set, auto_tab_fields(m)]))
+  p <- opts_save_plan(opts, list(GetOrganelle = tab("GetOrganelle", "default"), MitoFinder = tab("MitoFinder", "mf")),
+                      "auto1", 500)
+  expect_equal(p$target, "auto1")
+  expect_false(is.null(p$auto))
+  expect_false("auto_shape" %in% names(p$auto))
+  opts_save_write(f$con, p, character(0), character(0), FALSE)
+  expect_equal(auto_shape_get(f$con, "S2"), "linear")
+})
+
+test_that("check columns match the auto_checks table and the pipeline writer", {
+  con <- DBI::dbConnect(RSQLite::SQLite(), auto_test_db(withr::local_tempdir()))
+  on.exit(DBI::dbDisconnect(con))
+  cols <- names(auto_unit_checks("ACGT", "linear", numeric(0), numeric(0)))
+  expect_equal(cols, setdiff(DBI::dbListFields(con, "auto_checks"), c("ID", "path", "scaffold", "accession", "time_stamp")))
+  nf <- paste(readLines(app_sys("nextflow", "modules", "auto_checks.nf"), warn = FALSE), collapse = "\n")
+  expect_equal(regmatches(nf, gregexpr("(?<=\\bc\\.)\\w+", nf, perl = TRUE))[[1]], cols)
 })
 
 test_that("compare window builds from a summary", {
@@ -557,6 +585,18 @@ test_that("auto_pick_candidate keeps one block everywhere and points the sample 
   expect_equal(nrow(stale_assemble_dirs(f$con, f$out, ids = "S2", pending_only = FALSE)), 0L)
   # picked: no second pick
   expect_error(auto_pick_candidate(f$con, f$out, "S2", "default"))
+})
+
+test_that("the pick drops the sample's early alignment rows and keeps the kept block's checks", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold) VALUES ('S2', 201, 1), ('S2', 201, 2)")
+  DBI::dbExecute(f$con, "INSERT INTO blast_ref_alignment (ID, path, scaffold, accession, aligned_sample, aligned_ref,
+                         ref_length) VALUES ('S2', 201, 1, 'ACC2', 'A', 'A', 1), ('S2', 101, 1, 'ACCS', 'A', 'A', 1),
+                         ('S1', 1, 1, 'ACCS', 'A', 'A', 1)")
+  auto_pick_candidate(f$con, f$out, "S2", "mf")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT ID FROM blast_ref_alignment")$ID, "S1")
+  expect_equal(nrow(DBI::dbGetQuery(f$con, "SELECT * FROM auto_checks WHERE ID = 'S2' AND path = 201")), 2L)
 })
 
 test_that("auto_pick_candidate refuses failed, missing, and locked candidates", {

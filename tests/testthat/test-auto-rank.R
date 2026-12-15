@@ -159,6 +159,22 @@ test_that("exact tie goes to earlier order with a similar note", {
   expect_false(grepl("similar", r$notes[2]))
 })
 
+test_that("no similar note unless both top sets have checks", {
+  r <- auto_rank(rbind(nrow_chk("a", 1, length = 19332), nrow_chk("b", 2, length = 12851)))
+  expect_false(any(grepl("similar", r$notes)))
+  r <- auto_rank(rbind(u("a", 1), nrow_chk("b", 2)))
+  expect_false(any(grepl("similar", r$notes)))
+})
+
+test_that("complete flag comes from the piece that has the relative", {
+  r <- auto_rank(rbind(
+    u("a", 1, scaffold = "s1", length = 8000, ref_length = NA, ref_complete = 0),
+    u("a", 1, scaffold = "s2", length = 9500, ref_length = 16500, ref_complete = 1)
+  ))
+  expect_false(grepl("partial", r$notes))
+  expect_equal(r$len_band, "caution")
+})
+
 test_that("missing checks never count against a candidate", {
   r <- auto_rank(nrow_chk("a", 1))
   expect_match(r$notes, "checks not available")

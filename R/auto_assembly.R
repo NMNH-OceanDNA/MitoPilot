@@ -200,7 +200,7 @@ auto_candidate_units <- function(con, id) {
   }
   for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
   u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE) &
-                   !grepl("(in|nearly |near |almost |partial )complete genome", u$blast_species, ignore.case = TRUE)] <- 1
+                   !grepl("(in|nearly[ -]|near[ -]|almost |partial )complete genome", u$blast_species, ignore.case = TRUE)] <- 1
   u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth",
                                                AUTO_CHECK_COLS), drop = FALSE]
   rownames(u) <- NULL
@@ -217,14 +217,13 @@ auto_fmt_bp <- function(x) if (x >= 1000) sprintf("%.1f kb", x / 1000) else spri
 
 # Rank columns for one usable set, from its representing path's units
 auto_set_checks <- function(u) {
-  len <- sum(u$length)
-  rl <- u$ref_length[!is.na(u$ref_length)][1]
+  lr <- auto_len_ref(u)
   rmax <- suppressWarnings(max(u$repeat_max, na.rm = TRUE))
   err <- suppressWarnings(max(u$error_mean, na.rm = TRUE))
   d <- unlist(lapply(u$depth, auto_depth_num))
   list(
-    length_note = paste0(format(len, big.mark = ","),
-                         if (!is.na(rl)) sprintf(" (%+.1f%%)", 100 * (len - rl) / rl)),
+    length_note = paste0(format(lr$len, big.mark = ","),
+                         if (!is.na(lr$rl)) sprintf(" (%+.1f%%)", 100 * lr$pct)),
     repeats = if (!is.finite(rmax)) NA_character_ else if (rmax < AUTO_CHECK$repeat_note) "none" else auto_fmt_bp(rmax),
     error = if (is.finite(err)) round(100 * err, 1) else NA_real_,
     spark = auto_downsample(d),
@@ -318,6 +317,9 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
     for (t in tabs) {
       DBI::dbExecute(con, paste0("DELETE FROM ", t, " WHERE ID = ? AND path > 0 AND CAST(path AS INTEGER) / 100 != ?"),
                      params = list(id, block))
+    }
+    if (DBI::dbExistsTable(con, "blast_ref_alignment")) {
+      DBI::dbExecute(con, "DELETE FROM blast_ref_alignment WHERE ID = ?", params = list(id))
     }
     refresh_assemble_summary(con, id)
     r <- DBI::dbGetQuery(con, "SELECT path, topology, ignore FROM assemblies WHERE ID = ? AND path > 0",
@@ -513,7 +515,7 @@ opts_save_plan <- function(opts, tabs, multi = NA, min_len = NA) {
       if (blank("maptoref_consensus")) vals$maptoref_consensus <- .mtr_default_consensus
     }
     for (f in names(vals)) r[[f]] <- vals[[f]] %||% NA
-    rows <- rbind(rows, r)
+    rows <- rbind(rows, r[setdiff(names(r), "auto_shape")])
   }
   target <- if (many) opts_stored(multi, "Auto", opts) else unname(stored)
   old <- opts[opts$assemble_opts %in% target & opts$assembler %in% "Auto", , drop = FALSE]
@@ -524,6 +526,7 @@ opts_save_plan <- function(opts, tabs, multi = NA, min_len = NA) {
     auto$auto_members <- s$members
     auto$auto_next_block <- s$next_block
     auto$min_assembly_length <- as.integer(min_len)
+    auto <- auto[setdiff(names(auto), "auto_shape")]
   }
   list(rows = rows, changed = rows$assemble_opts, target = target, auto = auto,
        shared = !is.null(auto) && nrow(old) > 0L)

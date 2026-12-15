@@ -121,6 +121,9 @@ test_that("multi-method checks run per unit and are written in one transaction",
                           "aligned_sample, aligned_ref, rotation, ref_length, ref_start, strand, sample_rotation, time_stamp)"),
                fixed = TRUE)
   expect_length(gregexpr("conn.commit()", w, fixed = TRUE)[[1]], 1L)
+  expect_match(nf, "params.sqlDeleteAutoAlignment = 'DELETE FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?'",
+               fixed = TRUE)
+  expect_match(w, "[[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row],", fixed = TRUE)
   expect_false(grepl("assemble_switch", nf, fixed = TRUE))
 })
 

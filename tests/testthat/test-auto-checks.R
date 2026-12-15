@@ -201,3 +201,21 @@ test_that("entry point rotates a circular sample against a linear relative", {
   k <- range(which(s != "-"))
   expect_gt(mean(s[k[1]:k[2]] == f[k[1]:k[2]]), 0.95)
 })
+
+test_that("a circular sample covering only the middle of a linear relative keeps the best cut", {
+  set.seed(9)
+  td <- tempfile(); dir.create(td)
+  ref <- rnd(12000)
+  mid <- substr(ref, 3001, 9000)
+  fa <- file.path(td, "a.fasta")
+  writeLines(c(">S1.1.1 circular", paste0(substr(mid, 2501, 6000), substr(mid, 1, 2500))), fa)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  al <- file.path(td, "al.csv")
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "linear", file.path(td, "ck.csv"), al)
+  a <- read.csv(al)
+  s <- strsplit(a$aligned_sample, "")[[1]]; f <- strsplit(a$aligned_ref, "")[[1]]
+  expect_gte(sum(s == f & s != "-"), 0.95 * 6000)
+  k <- range(which(s != "-"))
+  bad <- rle(s[k[1]:k[2]] != f[k[1]:k[2]])
+  expect_lt(max(c(0, bad$lengths[bad$values])), 50)
+})
