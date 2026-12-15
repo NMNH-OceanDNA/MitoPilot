@@ -134,7 +134,9 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
     cv <- tryCatch({
       x <- suppressWarnings(read.csv(coverage_csv, stringsAsFactors = FALSE))
       x <- x[x$SeqId == seq_id, , drop = FALSE]
-      x[order(x$Position), , drop = FALSE]
+      x <- x[order(x$Position), , drop = FALSE]
+      num <- function(v) suppressWarnings(as.numeric(gsub("#", "", as.character(v))))
+      data.frame(Depth = num(x$Depth), ErrorRate = num(x$ErrorRate))
     }, error = function(e) data.frame(Depth = numeric(0), ErrorRate = numeric(0)))
     ref <- ""
     if (length(ref_seq_file) == 1 && !is.na(ref_seq_file) && nzchar(ref_seq_file) &&

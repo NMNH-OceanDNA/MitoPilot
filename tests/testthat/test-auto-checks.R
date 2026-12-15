@@ -129,3 +129,22 @@ test_that("missing coverage file only blanks depth and error columns", {
   expect_true(is.na(x$depth_cv)); expect_true(is.na(x$error_mean))
   expect_equal(nrow(read.csv(al)), 1)
 })
+
+test_that("hash-prefixed coverage values are read as numbers", {
+  td <- tempfile(); dir.create(td)
+  s <- rnd(1000)
+  fa <- file.path(td, "a.fasta"); writeLines(c(">S1.1.1 linear", s), fa)
+  d <- rep(c(50, 100), 500); e <- rep(c(0, 0.1), 500)
+  mk <- function(dd, ee) data.frame(SeqId = "S1.1.1", Position = 1:1000, Call = "A", Depth = dd, Correct = 1, ErrorRate = ee)
+  c1 <- file.path(td, "c1.csv"); c2 <- file.path(td, "c2.csv")
+  write.csv(mk(d, e), c1, row.names = FALSE)
+  write.csv(mk(ifelse(seq_along(d) %% 3 == 0, paste0("#", d), d), ifelse(seq_along(e) %% 3 == 0, paste0("#", e), e)), c2, row.names = FALSE)
+  k1 <- file.path(td, "k1.csv"); k2 <- file.path(td, "k2.csv")
+  expect_no_warning({
+    compute_auto_checks("S1.1.1", fa, c1, NULL, NA, k1, file.path(td, "a1.csv"))
+    compute_auto_checks("S1.1.1", fa, c2, NULL, NA, k2, file.path(td, "a2.csv"))
+  })
+  x1 <- read.csv(k1); x2 <- read.csv(k2)
+  expect_false(is.na(x2$error_mean))
+  expect_equal(x2[, c("depth_cv", "error_mean", "error_high")], x1[, c("depth_cv", "error_mean", "error_high")])
+})
