@@ -374,6 +374,29 @@ new_db <- function(
       PRIMARY KEY (ID, assemble_opts)
     );"
   )
+  DBI::dbExecute(
+    con,
+    "CREATE TABLE auto_checks (
+      ID TEXT NOT NULL,
+      path INTEGER NOT NULL,
+      scaffold INTEGER NOT NULL,
+      accession TEXT,
+      ref_length INTEGER,
+      ref_complete INTEGER,
+      length_diff INTEGER,
+      repeat_bp INTEGER,
+      repeat_max INTEGER,
+      repeat_blocks TEXT,
+      repeat_spike INTEGER,
+      depth_cv REAL,
+      depth_low INTEGER,
+      depth_high INTEGER,
+      error_mean REAL,
+      error_high INTEGER,
+      time_stamp INTEGER,
+      PRIMARY KEY (ID, path, scaffold)
+    );"
+  )
   dplyr::tbl(con, "assemble") |>
     dplyr::rows_upsert(
       mapping |>
@@ -428,6 +451,7 @@ new_db <- function(
       mitoz_clade TEXT,
       auto_members TEXT,
       auto_next_block INTEGER,
+      auto_shape TEXT,
       PRIMARY KEY (assemble_opts)
     );"
   )

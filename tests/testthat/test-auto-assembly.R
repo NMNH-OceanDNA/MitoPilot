@@ -41,6 +41,8 @@ test_that("new databases carry the auto columns and table", {
   expect_true("auto_candidates" %in% DBI::dbListTables(con))
   expect_equal(DBI::dbListFields(con, "auto_candidates"),
                c("ID", "assemble_opts", "block", "status", "notes", "time_stamp"))
+  expect_true("auto_shape" %in% DBI::dbListFields(con, "assemble_opts"))
+  expect_true("auto_checks" %in% DBI::dbListTables(con))
   expect_length(schema_gaps(con), 0L)
 })
 
@@ -53,6 +55,8 @@ test_that("schema_gaps flags missing auto schema and backwards_compatibility add
   DBI::dbExecute(con, "ALTER TABLE assemble DROP COLUMN auto_set")
   DBI::dbExecute(con, "ALTER TABLE assemble DROP COLUMN auto_pick")
   DBI::dbExecute(con, "DROP TABLE auto_candidates")
+  DBI::dbExecute(con, "ALTER TABLE assemble_opts DROP COLUMN auto_shape")
+  DBI::dbExecute(con, "DROP TABLE auto_checks")
   before_o <- DBI::dbReadTable(con, "assemble_opts")
   before_a <- DBI::dbReadTable(con, "assemble")
   expect_true(any(grepl("auto", schema_gaps(con))))
@@ -68,6 +72,9 @@ test_that("schema_gaps flags missing auto schema and backwards_compatibility add
   expect_equal(DBI::dbReadTable(con, "assemble")[names(before_a)], before_a)
   expect_true(all(is.na(DBI::dbReadTable(con, "assemble_opts")$auto_members)))
   expect_true("auto_candidates" %in% DBI::dbListTables(con))
+  expect_true("auto_checks" %in% DBI::dbListTables(con))
+  expect_true("auto_shape" %in% DBI::dbListFields(con, "assemble_opts"))
+  expect_true(all(is.na(DBI::dbReadTable(con, "assemble_opts")$auto_shape)))
 })
 
 test_that("auto_members_format of no members is empty and round-trips", {
@@ -370,6 +377,8 @@ test_that("auto_pick_candidate keeps one block everywhere and points the sample 
   f <- auto_pick_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(f$con))
   s1_before <- DBI::dbGetQuery(f$con, "SELECT * FROM assemblies WHERE ID = 'S1'")
+  DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold) VALUES
+                         ('S2', 101, 1), ('S2', 102, 1), ('S2', 201, 1), ('S2', 201, 2)")
   expect_true(auto_pick_candidate(f$con, f$out, "S2", "mf"))
   for (t in DBI::dbListTables(f$con)) {
     if (!all(c("ID", "path") %in% DBI::dbListFields(f$con, t))) next
@@ -377,6 +386,8 @@ test_that("auto_pick_candidate keeps one block everywhere and points the sample 
     expect_true(all(p %/% 100 == 2), info = t)
   }
   expect_equal(DBI::dbGetQuery(f$con, "SELECT path, scaffold FROM annotate WHERE ID = 'S2' ORDER BY scaffold"),
+               data.frame(path = c(201L, 201L), scaffold = 1:2))
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT path, scaffold FROM auto_checks WHERE ID = 'S2' ORDER BY scaffold"),
                data.frame(path = c(201L, 201L), scaffold = 1:2))
   expect_equal(DBI::dbGetQuery(f$con, "SELECT * FROM assemblies WHERE ID = 'S1'"), s1_before)
   expect_equal(nrow(DBI::dbGetQuery(f$con, "SELECT * FROM annotate WHERE ID = 'S1'")), 1L)
