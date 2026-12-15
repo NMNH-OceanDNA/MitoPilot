@@ -23,6 +23,10 @@ auto_repeat_blocks <- function(seq, circular = FALSE, k = 20L, min_block = 50L) 
     return(empty)
   }
   run <- cumsum(c(TRUE, diff(s) >= k))
+  if (circular && s[1] == 1 && s[length(s)] == n && max(run) > 1) {
+    s <- c(s[run > 1], s[run == 1] + n)
+    run <- cumsum(c(TRUE, diff(s) >= k))
+  }
   b <- data.frame(
     start = as.integer(tapply(s, run, min)),
     end = as.integer(tapply(s, run, max)) + as.integer(k) - 1L

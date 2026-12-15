@@ -25,7 +25,20 @@ test_that("inverted copy is found", {
 })
 test_that("origin-spanning repeat needs circular", {
   expect_equal(nrow(auto_repeat_blocks(wrap, circular = FALSE)), 0)
-  expect_gte(nrow(auto_repeat_blocks(wrap, circular = TRUE)), 1)
+  b <- auto_repeat_blocks(wrap, circular = TRUE)
+  expect_equal(nrow(b), 2)
+  b <- b[b$end > nchar(wrap), ]
+  expect_equal(nrow(b), 1)
+  expect_lte(abs(b$start - 1121), 2)
+  expect_gt(b$end, nchar(wrap))
+  expect_lte(abs(b$end - b$start + 1 - 80), 2)
+})
+test_that("60 bp wrapped repeat split 30/30 is found", {
+  u60 <- rnd(60)
+  w60 <- paste0(substr(u60, 31, 60), rnd(500), u60, rnd(500), substr(u60, 1, 30))
+  b <- auto_repeat_blocks(w60, circular = TRUE)
+  expect_equal(nrow(b), 2)
+  expect_equal(sum(b$end > nchar(w60)), 1)
 })
 test_that("short and all-N input are safe", {
   expect_equal(nrow(auto_repeat_blocks("ACGT")), 0)
