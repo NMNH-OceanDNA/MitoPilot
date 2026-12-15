@@ -78,14 +78,14 @@ test_that("coverage then error break remaining ties", {
 })
 
 test_that("partial relative skips length and says so", {
-  r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, length = 30000)))
+  r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, ref_complete = 0, length = 30000)))
   expect_true(all(is.na(r$len_band)))
   expect_match(r$notes[1], "closest relative may be partial")
   expect_equal(r$set[1], "a")
 })
 
 test_that("no relative skips length", {
-  r <- auto_rank(rbind(u("a", 1, ref_length = NA, ref_complete = NA), u("b", 2)))
+  r <- auto_rank(rbind(u("a", 1, ref_length = NA, ref_complete = NA), u("b", 2, ref_length = NA, ref_complete = NA)))
   expect_true(all(is.na(r$len_band)))
   expect_match(r$notes[1], "no relative to compare")
 })
@@ -93,12 +93,13 @@ test_that("no relative skips length", {
 test_that("several paths: best path represents the set", {
   r <- auto_rank(rbind(
     u("a", 1, path = 101L, repeat_max = 500),
-    u("a", 2, path = 102L),
+    u("a", 1, path = 102L),
     u("b", 3, repeat_max = 500)
   ))
   expect_equal(r$path[r$set == "a"], 102)
   expect_equal(r$set[1], "a")
   expect_false(grepl("repeat", r$notes[r$set == "a"]))
+  expect_false(grepl("similar", r$notes[1]))
 })
 
 test_that("several scaffolds: summed, not circular, noted", {
@@ -125,6 +126,35 @@ test_that("missing checks never count against a candidate", {
   expect_match(r$notes, "checks not available")
   r <- auto_rank(rbind(nrow_chk("a", 1), u("b", 2, repeat_max = 500)))
   expect_equal(r$set[1], "a")
+  r <- auto_rank(rbind(u("a", 1, depth_cv = NA), u("b", 2)))
+  expect_equal(r$set[1], "a")
+  expect_false(grepl("coverage", r$notes[1]))
+  r <- auto_rank(rbind(u("a", 1, error_mean = NA), u("b", 2)))
+  expect_equal(r$set[1], "a")
+  expect_false(grepl("error", r$notes[1]))
+  r <- auto_rank(rbind(u("a", 1, repeat_max = NA, repeat_spike = 1), u("b", 2, repeat_max = 500)))
+  expect_false(grepl("NA", r$notes[1]))
+})
+
+test_that("checkless set does not hide another set's length problem", {
+  r <- auto_rank(rbind(nrow_chk("a", 1), u("b", 2, length = 21450)))
+  expect_equal(r$len_band[r$set == "b"], "bad")
+  expect_match(r$notes[r$set == "b"], "30% longer than closest relative")
+  expect_false(grepl("no relative", r$notes[r$set == "b"]))
+})
+
+test_that("each set gets its own relative phrase", {
+  r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, ref_length = NA, ref_complete = NA)))
+  expect_match(r$notes[r$set == "a"], "closest relative may be partial")
+  expect_match(r$notes[r$set == "b"], "no relative to compare")
+  expect_false(grepl("no relative", r$notes[r$set == "a"]))
+})
+
+test_that("length ignored in ordering when a set lacks a comparison, notes still show", {
+  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, ref_complete = 0)))
+  expect_equal(r$set[1], "a")
+  expect_match(r$notes[r$set == "a"], "25% longer than closest relative")
+  expect_equal(r$len_band[r$set == "a"], "bad")
 })
 
 test_that("one usable candidate is always suggested", {
