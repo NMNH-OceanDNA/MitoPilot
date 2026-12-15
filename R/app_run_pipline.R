@@ -10,7 +10,8 @@ MITOPILOT_PROCESS_ORDER <- c(
   "preprocess", "assemble", "assemble_auto_GetOrganelle", "assemble_auto_MitoFinder",
   "assemble_auto_MitoZ", "record_assembly",
   "coverage", "coverage_userAsmb",
-  "blast_genbank", "blast_ref_fetch", "blast_ref_stamp", "scaffold_join",
+  "blast_genbank", "blast_ref_fetch", "blast_ref_stamp",
+  "auto_checks", "write_auto_checks", "scaffold_join",
   # WF2 (Annotate)
   "annotate", "curate", "validate", "write_curated_result", "orf",
   "blast_ref_align"
@@ -26,6 +27,8 @@ resolve_process_name <- function(token) {
   k <- sub("^.*:", "", token)                        # drop path prefix to last ':'
   stripped <- sub("^.*(\u2026|\\.\\.\\.)", "", k)     # drop leading ellipsis truncation
   if (nchar(stripped) < 3) return(NA_character_)
+  # An untruncated name is exact, even when another name ends with it
+  if (k == stripped && k %in% MITOPILOT_PROCESS_ORDER) return(k)
   hits <- MITOPILOT_PROCESS_ORDER[endsWith(MITOPILOT_PROCESS_ORDER, stripped)]
   if (length(hits) == 1) hits else NA_character_
 }

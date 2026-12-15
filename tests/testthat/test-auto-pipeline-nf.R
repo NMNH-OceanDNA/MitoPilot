@@ -100,3 +100,51 @@ test_that("a join redo reads only the sample's current assembly paths", {
   # user-assembly redo rows still have four fields
   expect_match(sj, "row.size() > 4 ? row[4] : null", fixed = TRUE)
 })
+
+test_that("multi-method checks run per unit and are written in one transaction", {
+  nf <- paste(nf_text("auto_checks.nf"), collapse = "\n")
+  expect_match(nf, "process auto_checks {", fixed = TRUE)
+  expect_match(nf, "process write_auto_checks {", fixed = TRUE)
+  chk <- sub("process write_auto_checks[\\s\\S]*$", "", nf, perl = TRUE)
+  expect_match(chk, "container params.blast_ref_align.container", fixed = TRUE)
+  expect_match(chk, "errorStrategy 'ignore'", fixed = TRUE)
+  expect_match(chk, "MitoPilot::compute_auto_checks(", fixed = TRUE)
+  expect_match(chk, "seq_id = '!{id}.!{path}.!{scaffold}'", fixed = TRUE)
+  w <- sub("^[\\s\\S]*process write_auto_checks", "", nf, perl = TRUE)
+  for (s in c("executor 'local'", "maxForks 1", "errorStrategy 'ignore'", "cache false",
+              "PRAGMA busy_timeout=30000", "setAutoCommit(false)", "rollback()",
+              "params.sqlWriteAutoChecks", "params.sqlWriteAutoAlignment")) {
+    expect_match(w, s, fixed = TRUE)
+  }
+  expect_match(nf, "INSERT OR REPLACE INTO auto_checks", fixed = TRUE)
+  expect_match(nf, paste0("INSERT OR REPLACE INTO blast_ref_alignment\n    (ID, path, scaffold, accession, ",
+                          "aligned_sample, aligned_ref, rotation, ref_length, ref_start, strand, sample_rotation, time_stamp)"),
+               fixed = TRUE)
+  expect_length(gregexpr("conn.commit()", w, fixed = TRUE)[[1]], 1L)
+  expect_false(grepl("assemble_switch", nf, fixed = TRUE))
+})
+
+test_that("main.nf runs the checks beside WF1 for multi-method units only", {
+  main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
+  expect_match(main, "include {auto_checks; write_auto_checks} from './modules/auto_checks.nf'",
+               fixed = TRUE)
+  wf1 <- sub("workflow WF1_userAsmb[\\s\\S]*$", "", main, perl = TRUE)
+  expect_match(wf1, "auto_checks(", fixed = TRUE)
+  expect_match(wf1, "write_auto_checks(auto_checks.out)", fixed = TRUE)
+  expect_match(wf1, "it[7] == 'AutoFull'", fixed = TRUE)
+  expect_match(wf1, "BLAST_REF_FETCH.out.ref_files", fixed = TRUE)
+  expect_match(wf1, "join(unit_refs, by: [0, 1, 2], remainder: true)", fixed = TRUE)
+  rest <- sub("^[\\s\\S]*workflow WF1_userAsmb", "", main, perl = TRUE)
+  expect_false(grepl("auto_checks(", rest, fixed = TRUE))
+  expect_false(grepl("assemble_switch", main, fixed = TRUE))
+  fetch <- paste(nf_text("blast_ref_fetch_workflow.nf"), collapse = "\n")
+  expect_match(sub("^[\\s\\S]*emit:", "", fetch, perl = TRUE), "ref_files = ref_out", fixed = TRUE)
+})
+
+test_that("the checks steps sort after the reference fetch on the progress board", {
+  o <- MITOPILOT_PROCESS_ORDER
+  expect_identical(o[match("blast_ref_stamp", o) + 1:2], c("auto_checks", "write_auto_checks"))
+  expect_identical(resolve_process_name("WF1:auto_checks"), "auto_checks")
+  expect_identical(resolve_process_name("WF1:write_auto_checks"), "write_auto_checks")
+  expect_true(is.na(resolve_process_name("WF1...auto_checks")))
+})

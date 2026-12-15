@@ -26,6 +26,7 @@ include {BLAST_GENBANK} from './modules/blast_genbank_workflow.nf'
 include {BLAST_REF_FETCH} from './modules/blast_ref_fetch_workflow.nf'
 include {BLAST_REF_ALIGN} from './modules/blast_ref_align_workflow.nf'
 include {SCAFFOLD_JOIN} from './modules/scaffold_join_workflow.nf'
+include {auto_checks; write_auto_checks} from './modules/auto_checks.nf'
 
 // ASSEMBLY WORKFLOW
 workflow WF1 {
@@ -82,6 +83,67 @@ workflow WF1 {
     // published assembly output and mixes them into the same input channel, so
     // the join itself cannot tell the two routes apart.
     SCAFFOLD_JOIN(join_rows.complete, join_dropped, ASSEMBLE.out.join_redo)
+
+    // Multi-method candidates: checks for every unit, on a side branch that
+    // nothing waits on and that never writes a sample's state. Inputs come from
+    // this run's channels only. A unit without coverage or a fetched reference
+    // still runs, with the empty placeholder in place of the missing file.
+    def no_file = file("${launchDir}/.MitoPilot_NO_FILE")
+    if (!no_file.exists()) { no_file.text = '' }
+
+    // (id, path, fasta) for each member path (AutoFull items only)
+    ASSEMBLE.out.cov
+        .filter { it[7] == 'AutoFull' }
+        .flatMap { it ->
+            def files = (it[1] instanceof List) ? it[1] : [it[1]]
+            files.findAll { f -> f.name ==~ /.*_assembly_[1-9]\d*\.fasta$/ }
+                 .collect { f -> tuple(it[0], (f.name =~ /_assembly_(\d+)\.fasta$/)[0][1] as Integer, f) }
+        }
+        .set { auto_fasta }
+
+    COVERAGE.out.cov_files
+        .flatMap { id, csvs ->
+            csvs.findAll { f -> f.name ==~ /.*_assembly_\d+_coverageStats\.csv$/ }
+                .collect { f -> tuple(id, (f.name =~ /_assembly_(\d+)_coverageStats\.csv$/)[0][1] as Integer, f) }
+        }
+        .set { path_cov }
+
+    // One item per scaffold: (id, path, scaffold, fasta, coverage csv)
+    auto_fasta
+        .join(path_cov, by: [0, 1], remainder: true)
+        .filter { row -> row[2] != null }
+        .flatMap { id, path, fasta, csv ->
+            fasta.readLines().findAll { it.startsWith('>') }.collect { h ->
+                tuple(id, path, h.substring(1).tokenize(' \t')[0].tokenize('.')[-1] as Integer, fasta, csv ?: no_file)
+            }
+        }
+        .set { auto_units }
+
+    // (id, path, scaffold, accession, sequence file, topology) for scaffolds whose
+    // GenBank hit was fetched; topology is read from the fetched JSON.
+    BLAST_REF_FETCH.out.ref_files
+        .map { id, accession, seq_file, json_file ->
+            def topology = ''
+            try { topology = new groovy.json.JsonSlurper().parse(json_file)?.topology ?: '' } catch (ignored) {}
+            tuple(tuple(id, accession), seq_file, topology.toString())
+        }
+        .combine(BLAST_GENBANK.out.scaffold_map.map { id, path, scaffold, accession ->
+            tuple(tuple(id, accession), path, scaffold) }, by: 0)
+        .map { key, seq_file, topology, path, scaffold -> tuple(key[0], path, scaffold, key[1], seq_file, topology) }
+        .set { unit_refs }
+
+    // A unit with no reference comes back from remainder padded with one null
+    auto_units
+        .join(unit_refs, by: [0, 1, 2], remainder: true)
+        .filter { row -> row[3] != null }
+        .map { row ->
+            def ref = (row.size() == 8) ? row[5..7] : ['', no_file, '']
+            tuple(row[0], row[1], row[2], ref[0], row[3], row[4], ref[1], ref[2])
+        }
+        .set { auto_checks_in }
+
+    auto_checks(auto_checks_in)
+    write_auto_checks(auto_checks.out)
 
 }
 

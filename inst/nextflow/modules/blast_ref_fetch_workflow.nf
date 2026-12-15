@@ -262,4 +262,8 @@ workflow BLAST_REF_FETCH {
             .filter { id, accession, is_top, csv_file, seq_file, gc_file, json_file -> is_top }
             .map    { id, accession, is_top, csv_file, seq_file, gc_file, json_file ->
                         tuple(id, seq_file) }
+        // Every fetched reference: (id, accession, sequence file, JSON with topology).
+        ref_files = ref_out
+            .map    { id, accession, is_top, csv_file, seq_file, gc_file, json_file ->
+                        tuple(id, accession, seq_file, json_file) }
 }
