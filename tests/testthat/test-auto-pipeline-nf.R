@@ -148,3 +148,12 @@ test_that("the checks steps sort after the reference fetch on the progress board
   expect_identical(resolve_process_name("WF1:write_auto_checks"), "write_auto_checks")
   expect_true(is.na(resolve_process_name("WF1...auto_checks")))
 })
+
+test_that("a bad header, NaN cell, or incomplete alignment cannot sink a checks row", {
+  main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
+  expect_match(main, "m.matches() ? [tuple(id, path, m.group(1) as Integer", fixed = TRUE)
+  expect_false(grepl("tokenize('.')[-1]", main, fixed = TRUE))
+  nf <- paste(nf_text("auto_checks.nf"), collapse = "\n")
+  expect_match(nf, "['', 'NA', 'NaN', 'Inf', '-Inf']", fixed = TRUE)
+  expect_match(nf, "if (aln_row?.contains(null)) aln_row = null", fixed = TRUE)
+})

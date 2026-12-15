@@ -72,7 +72,7 @@ process write_auto_checks {
     tuple val(id), val(path), val(scaffold), val(accession), val(checks), val(alignment)
 
     exec:
-    def cell = { v -> (v == null || v.toString() in ['', 'NA']) ? null : v.toString() }
+    def cell = { v -> (v == null || v.toString() in ['', 'NA', 'NaN', 'Inf', '-Inf']) ? null : v.toString() }
     def ts = params.ts as Long
     def chk = checks.splitCsv(header: true, quote: '"')
     if (!chk) throw new RuntimeException("Empty checks file")
@@ -84,6 +84,8 @@ process write_auto_checks {
     def aln = (key[3] && alignment.size() > 0) ? alignment.splitCsv(header: true, quote: '"') : []
     def aln_row = aln ? key + ['aligned_sample', 'aligned_ref', 'rotation', 'ref_length', 'ref_start',
                                'strand', 'sample_rotation'].collect { k -> cell(aln[0][k]) } + [ts] : null
+    // An incomplete alignment would break NOT NULL and roll back the checks row
+    if (aln_row?.contains(null)) aln_row = null
 
     def driverClass = null
     try {

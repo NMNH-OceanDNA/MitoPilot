@@ -113,8 +113,10 @@ workflow WF1 {
         .join(path_cov, by: [0, 1], remainder: true)
         .filter { row -> row[2] != null }
         .flatMap { id, path, fasta, csv ->
-            fasta.readLines().findAll { it.startsWith('>') }.collect { h ->
-                tuple(id, path, h.substring(1).tokenize(' \t')[0].tokenize('.')[-1] as Integer, fasta, csv ?: no_file)
+            // A header not ending in .<scaffold> is skipped, not fatal
+            fasta.readLines().collectMany { h ->
+                def m = h =~ /^>\S*\.(\d{1,9})(\s.*)?$/
+                m.matches() ? [tuple(id, path, m.group(1) as Integer, fasta, csv ?: no_file)] : []
             }
         }
         .set { auto_units }
