@@ -1390,8 +1390,62 @@ assemble_server <- function(id) {
     # Compare and pick (multi-method) ----
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
-      rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id)
-      auto_compare_modal(rv$auto_cmp, rv$auto_id)
+      shape <- auto_shape_get(session$userData$con, rv$auto_id)
+      rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
+      auto_compare_modal(rv$auto_cmp, rv$auto_id, shape)
+    })
+    output$auto_cmp_tbl <- reactable::renderReactable(auto_compare_table(req(rv$auto_cmp)))
+    observeEvent(input$auto_shape, ignoreInit = T, {
+      con <- session$userData$con
+      req(rv$auto_id, input$auto_shape != auto_shape_get(con, rv$auto_id))
+      auto_shape_set(con, auto_sample_set(con, rv$auto_id), input$auto_shape)
+      rv$auto_cmp <- auto_candidates_summary(con, rv$auto_id, input$auto_shape)
+    })
+    auto_row <- reactive({
+      i <- reactable::getReactableState("auto_cmp_tbl", "selected")
+      req(length(i) == 1, i <= nrow(rv$auto_cmp))
+      rv$auto_cmp[i, ]
+    })
+    output$auto_cmp_detail <- renderUI(auto_compare_detail(auto_row(), attr(rv$auto_cmp, "units"), ns))
+    auto_unit <- reactive({
+      r <- auto_row()
+      req(r$status == "ok")
+      u <- attr(rv$auto_cmp, "units")
+      u <- u[u$set == r$set, , drop = FALSE]
+      j <- match(input$auto_unit, paste(u$path, u$scaffold))
+      u[if (length(j) == 1 && !is.na(j)) j else match(r$path, u$path), ]
+    })
+    output$auto_depth_plot <- renderPlot({
+      u <- auto_unit()
+      d <- auto_depth_num(u$depth)
+      req(length(d) > 1)
+      auto_depth_plot(d, u$repeat_blocks)
+    })
+    auto_syn_version <- 0L
+    auto_aln <- reactive({
+      u <- auto_unit()
+      con <- session$userData$con
+      if (!DBI::dbExistsTable(con, "blast_ref_alignment")) return(NULL)
+      a <- DBI::dbGetQuery(con, "SELECT * FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?",
+                           params = list(rv$auto_id, u$path, u$scaffold))
+      if (u$accession %in% a$accession) a <- a[a$accession == u$accession, ]
+      if (!nrow(a)) return(NULL)
+      a <- normalize_blast_ref_alignment(a[1, ])
+      ref <- DBI::dbGetQuery(con, "SELECT * FROM blast_ref_annotations WHERE accession = ?", params = list(a$accession))
+      none <- data.frame(gene = character(0), type = character(0), pos1 = integer(0), pos2 = integer(0),
+                         direction = character(0), partial_start = integer(0), partial_stop = integer(0))
+      auto_syn_version <<- auto_syn_version + 1L
+      synteny_payload(none, ref, a, rv$auto_id, a$accession, a$accession, version = auto_syn_version)
+    })
+    output$auto_aln_ui <- renderUI({
+      if (is.null(auto_aln())) return(p(class = "text-muted", "No alignment available for this result."))
+      tags$details(open = NA, tags$summary("Alignment to the closest relative (reference genes only)"),
+                   synteny_viewer_ui(ns, prefix = "auto_synteny"))
+    })
+    observe({
+      p <- req(auto_aln())
+      p$id <- ns("auto_synteny_canvas")
+      session$sendCustomMessage("mpsyn", p)
     })
     observeEvent(input$auto_use, ignoreInit = T, {
       i <- as.numeric(input$auto_use)

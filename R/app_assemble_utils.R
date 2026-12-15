@@ -935,35 +935,109 @@ refresh_assemble_summary <- function(con, id) {
 #' @param session current shiny session
 #'
 #' @noRd
-auto_compare_modal <- function(s, id, session = getDefaultReactiveDomain()) {
-  s$set <- opts_shown(s$set, s$assembler)
-  s$status <- unname(c(ok = "Usable", failed = "Failed", `no result` = "No result")[s$status])
-  s <- cbind(use = ifelse(s$status == "Usable", "Use this", NA_character_), s)
+auto_compare_modal <- function(s, id, shape = "circular", session = getDefaultReactiveDomain()) {
+  ns <- session$ns
+  h <- auto_compare_help()
   showModal(modalDialog(
     title = mp_modal_title(paste("Compare and pick:", id)),
     size = "xl",
     p("Each row is what one option set made for this sample. Keep one with Use this. ",
-      "The others are then removed from this sample's records; their files stay in their own folders."),
-    reactable::reactable(
-      s, compact = TRUE, striped = TRUE, sortable = FALSE,
-      columns = list(
-        set = colDef(name = "Option set"),
-        assembler = colDef(name = "Assembler"),
-        status = colDef(name = "Result"),
-        pieces = colDef(name = "Pieces", align = "center", width = 70),
-        lengths = colDef(name = "Lengths (bp)", minWidth = 120),
-        topology = colDef(name = "Circular or linear"),
-        mean_depth = colDef(name = "Mean depth", align = "center"),
-        relative = colDef(name = "Closest GenBank relative", minWidth = 150),
-        pident = colDef(name = "Identity (%)", align = "center"),
-        notes = colDef(name = "Notes", minWidth = 150),
-        use = colDef(name = "", html = TRUE, width = 100, align = "center",
-                     cell = rt_icon_bttn_text(session$ns("auto_use"), "fas fa-check", label = "Use this",
-                                              title = "Keep this result for the sample"))
-      )
-    ),
+      "The others are then removed from this sample's records; their files stay in their own folders. ",
+      "Click a row for details.", mp_help_tip(h$columns, label = "the comparison columns")),
+    radioButtons(ns("auto_shape"), mp_help_label("Expected shape:", h$shape),
+                 c(Circular = "circular", Linear = "linear"), selected = shape, inline = TRUE),
+    reactable::reactableOutput(ns("auto_cmp_tbl")),
+    uiOutput(ns("auto_cmp_detail")),
     footer = mp_footer(dismiss = "Close")
   ))
+}
+
+auto_spark_svg <- function(v, w = 80, h = 18) {
+  if (length(v) < 2) return("")
+  y <- if (max(v) > 0) h - 1 - (h - 2) * v / max(v) else rep(h - 1, length(v))
+  sprintf(paste0("<svg width='%d' height='%d' viewBox='0 0 %d %d' aria-hidden='true' style='vertical-align: middle;'>",
+                 "<polyline points='%s' fill='none' stroke='currentColor' stroke-width='1.2'/></svg>"),
+          w, h, w, h, paste(sprintf("%.1f,%.1f", seq(0, w, length.out = length(v)), y), collapse = " "))
+}
+
+auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
+  ok <- s$status == "ok"
+  d <- data.frame(
+    mark = ifelse(s$suggested, "<i class='fas fa-star' title='Suggested' aria-label='Suggested'></i>", ""),
+    set = opts_shown(s$set, s$assembler),
+    assembler = s$assembler,
+    shape = ifelse(ok, s$topology, NA),
+    length_note = s$length_note,
+    repeats = s$repeats,
+    depth = vapply(seq_len(nrow(s)), function(i) {
+      if (!ok[i]) return("")
+      paste(auto_spark_svg(s$spark[[i]]), if (!is.na(s$mean_depth[i])) paste0(round(s$mean_depth[i]), "x"))
+    }, ""),
+    error = ifelse(is.na(s$error), NA, sprintf("%.1f%%", s$error)),
+    notes = s$notes,
+    use = ifelse(ok, "Use this", NA_character_)
+  )
+  reactable::reactable(
+    d, compact = TRUE, sortable = FALSE, onClick = "select", selection = "single",
+    rowStyle = rt_highlight_row(),
+    rowClass = function(i) if (isTRUE(s$suggested[i])) "mp-auto-suggested",
+    columns = list(
+      .selection = colDef(show = FALSE),
+      mark = colDef(name = "", html = TRUE, width = 30, align = "center"),
+      set = colDef(name = "Option set", minWidth = 120),
+      assembler = colDef(name = "Assembler"),
+      shape = colDef(name = "Shape"),
+      length_note = colDef(name = "Length vs relative", minWidth = 130),
+      repeats = colDef(name = "Repeats", width = 80),
+      depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
+      error = colDef(name = "Error", width = 70, align = "center"),
+      notes = colDef(name = "Notes", minWidth = 220),
+      use = colDef(name = "", html = TRUE, width = 100, align = "center",
+                   cell = rt_icon_bttn_text(session$ns("auto_use"), "fas fa-check", label = "Use this",
+                                            title = "Keep this result for the sample"))
+    )
+  )
+}
+
+# Repeat blocks "s-e;s-e" as plot rectangles; a block past the end wraps to the start
+auto_repeat_rects <- function(blocks, n) {
+  b <- strsplit(strsplit(blocks %|NA|% "", ";", fixed = TRUE)[[1]], "-", fixed = TRUE)
+  r <- do.call(rbind, lapply(b, function(x) {
+    x <- as.numeric(x)
+    if (x[2] > n) rbind(c(x[1], n), c(1, x[2] - n)) else rbind(x)
+  }))
+  if (is.null(r)) return(data.frame(start = numeric(0), end = numeric(0)))
+  data.frame(start = r[, 1], end = r[, 2], row.names = NULL)
+}
+
+auto_depth_plot <- function(d, blocks) {
+  rr <- auto_repeat_rects(blocks, length(d))
+  ggplot2::ggplot(data.frame(pos = seq_along(d), depth = d), ggplot2::aes(x = pos, y = depth)) +
+    ggplot2::geom_rect(data = rr, ggplot2::aes(xmin = start, xmax = end, ymin = -Inf, ymax = Inf),
+                       inherit.aes = FALSE, fill = "orange", alpha = 0.3) +
+    ggplot2::geom_line(linewidth = 0.3) +
+    ggplot2::labs(x = "Position (bp)", y = "Depth") +
+    ggplot2::theme_minimal(base_size = 11, base_family = "sans")
+}
+
+# Detail area for one compare-table row; units are that sample's candidate units
+auto_compare_detail <- function(r, units, ns) {
+  if (r$status != "ok") return(p(class = "text-muted", r$notes))
+  u <- units[units$set == r$set, , drop = FALSE]
+  key <- paste(u$path, u$scaffold)
+  tagList(
+    tags$h5(opts_shown(r$set, r$assembler)),
+    p(if (is.na(r$relative)) "No closest GenBank relative found." else
+      sprintf("Closest GenBank relative: %s, %s%% identity.", r$relative, r$pident)),
+    if (length(key) > 1) {
+      selectInput(ns("auto_unit"), "Assembly path and piece",
+                  setNames(key, sprintf("Path %s, piece %s", u$path, u$scaffold)),
+                  selected = key[match(r$path, u$path)])
+    },
+    plotOutput(ns("auto_depth_plot"), height = "180px"),
+    div(class = "mp-coverage-caption", "Read depth along this piece. Shaded: repeat blocks."),
+    uiOutput(ns("auto_aln_ui"))
+  )
 }
 
 #' Set-state modal, shared by both Assemble variants

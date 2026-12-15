@@ -339,9 +339,9 @@ test_that("auto_candidates_summary lists every member with its result", {
   expect_equal(s$mean_depth[1:2], c(100, 35))
   expect_equal(s$relative[1:2], c("Danio rerio", "Danio kyathit"))
   expect_equal(s$pident[1:2], c(99.5, 97.2))
-  expect_equal(s$notes[1:3], c("Unable to resolve single assembly from reads",
-                               "Output contains disconnected contigs (fragmented)",
-                               "failed assembly"))
+  expect_match(s$notes[1], "^Suggested; checks not available; Unable to resolve single assembly from reads$")
+  expect_match(s$notes[2], "not circular; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
+  expect_equal(s$notes[3], "failed assembly")
   expect_match(s$notes[4], "no result", ignore.case = TRUE)
   expect_equal(nrow(auto_candidates_summary(f$con, "S1")), 0L)
 })
@@ -353,6 +353,99 @@ test_that("a candidate row from another block does not count for a member", {
   s <- auto_candidates_summary(f$con, "S2")
   expect_equal(s$status[s$set == "mf"], "no result")
   expect_equal(s$status[s$set == "default"], "ok")
+})
+
+# default (paths 101, 102) circular with a plain repeat block; mf two clean pieces
+auto_checks_fill <- function(con) {
+  DBI::dbExecute(con, "INSERT INTO auto_checks (ID, path, scaffold, accession, ref_length, ref_complete,
+                         repeat_max, repeat_blocks, repeat_spike, depth_cv, error_mean) VALUES
+                         ('S2', 101, 1, 'ACCS', 16400, 1, 1500, '100-1600', 0, 0.1, 0.001),
+                         ('S2', 102, 1, 'ACCS', 16400, 1, 1500, '100-1600', 0, 0.1, 0.001),
+                         ('S2', 201, 1, 'ACC2', 16400, 1, 0, '', 0, 0.1, 0.002),
+                         ('S2', 201, 2, 'ACC2', 16400, 1, 0, '', 0, 0.1, 0.002)")
+}
+
+test_that("auto_candidate_units joins checks onto current units only", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold, repeat_max) VALUES ('S2', 103, 1, 9000)")
+  u <- auto_candidate_units(f$con, "S2")
+  expect_equal(u$set, c("default", "default", "mf", "mf"))
+  expect_equal(u$order, c(1, 1, 2, 2))
+  expect_equal(u$path, c(101, 102, 201, 201))
+  expect_equal(u$scaffold, c(1, 1, 1, 2))
+  expect_equal(u$repeat_max, c(1500, 1500, 0, 0))
+  expect_true(all(c("topology", "length", "depth_cv", "error_mean", "repeat_blocks") %in% names(u)))
+  DBI::dbExecute(f$con, "DROP TABLE auto_checks")
+  u <- auto_candidate_units(f$con, "S2")
+  expect_equal(nrow(u), 4L)
+  expect_true(all(is.na(u$repeat_max)))
+})
+
+test_that("summary ranks usable sets, marks the suggestion, keeps failed rows last", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  s <- auto_candidates_summary(f$con, "S2")
+  expect_equal(s$set, c("default", "mf", "mz", "go2"))
+  expect_equal(s$rank, c(1L, 2L, NA, NA))
+  expect_equal(s$suggested, c(TRUE, FALSE, FALSE, FALSE))
+  expect_match(s$notes[1], "^Suggested; 1.5 kb repeat block")
+  expect_match(s$notes[2], "in 2 pieces; not circular")
+  expect_equal(s$notes[3], "failed assembly")
+  expect_equal(s$length_note[1:2], c("16,500 (+0.6%)", "16,000 (-2.4%)"))
+  expect_equal(s$repeats[1:2], c("1.5 kb", "none"))
+  expect_equal(s$error[1:2], c(0.1, 0.2))
+  expect_equal(s$spark[[1]], c(100, 200))
+  expect_true(all(is.na(s$rank[3:4])) && !any(s$suggested[3:4]))
+  l <- auto_candidates_summary(f$con, "S2", shape = "linear")
+  expect_equal(l$set, c("mf", "default", "mz", "go2"))
+  expect_match(l$notes[1], "^Suggested")
+  expect_match(l$notes[2], "circular, expected linear")
+})
+
+test_that("summary works without saved checks", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "DROP TABLE auto_checks")
+  s <- auto_candidates_summary(f$con, "S2")
+  expect_equal(nrow(s), 4L)
+  expect_true(all(grepl("checks not available", s$notes[s$status == "ok"])))
+  expect_true(all(is.na(s$repeats)))
+  expect_true(s$suggested[1])
+})
+
+test_that("auto_shape_set stores linear or NULL and the summary reads it", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  shape <- function() DBI::dbGetQuery(f$con, "SELECT auto_shape FROM assemble_opts WHERE assemble_opts = 'auto1'")$auto_shape
+  auto_shape_set(f$con, "auto1", "linear")
+  expect_equal(shape(), "linear")
+  expect_equal(auto_candidates_summary(f$con, "S2")$set[1], "mf")
+  auto_shape_set(f$con, "auto1", "circular")
+  expect_true(is.na(shape()))
+  expect_equal(auto_candidates_summary(f$con, "S2")$set[1], "default")
+})
+
+test_that("compare window builds from a summary", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  s <- auto_candidates_summary(f$con, "S2")
+  testthat::local_mocked_bindings(showModal = function(ui, ...) ui)
+  ses <- list(ns = shiny::NS("x"))
+  html <- as.character(shiny::withReactiveDomain(ses, auto_compare_modal(s, "S2", "circular", session = ses)))
+  expect_match(html, "Expected shape")
+  expect_match(html, "x-auto_cmp_tbl")
+  expect_match(html, "x-auto_cmp_detail")
+  tbl <- as.character(htmltools::as.tags(auto_compare_table(s, ses)))
+  expect_match(tbl, "Suggested")
+  expect_match(tbl, "polyline")
+  expect_match(tbl, "Length vs relative")
+  expect_equal(auto_spark_svg(numeric(0)), "")
+  expect_equal(auto_repeat_rects("100-200;16000-16600", 16500), data.frame(start = c(100, 16000, 1), end = c(200, 16500, 100)))
 })
 
 test_that("auto_unpicked and auto_unpicked_counts find unpicked Auto samples", {
@@ -662,6 +755,12 @@ test_that("auto_tab_changed compares numbers numerically", {
   expect_false(auto_tab_changed(modifyList(v, list(cpus = 100000)), row))
   expect_false(auto_tab_changed(modifyList(v, list(memory = "16")), row))
   expect_true(auto_tab_changed(modifyList(v, list(cpus = 100001)), row))
+})
+
+test_that("a copied option set never inherits an expected shape", {
+  o <- auto_tab_opts()
+  o$auto_shape <- "linear"
+  expect_true(is.na(auto_tab_new_row(o, "Auto", "auto2")$auto_shape))
 })
 
 test_that("auto_tab_new_row keeps opts columns when optional ones are missing", {

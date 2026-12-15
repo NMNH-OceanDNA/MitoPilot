@@ -150,12 +150,86 @@ auto_block_note <- function(rows) {
   NA_character_
 }
 
-auto_candidates_summary <- function(con, id) {
+auto_sample_set <- function(con, id) {
   a <- DBI::dbGetQuery(con, "SELECT auto_set FROM assemble WHERE ID = ?", params = list(id))
-  set <- if (nrow(a)) a$auto_set else NA
-  m <- auto_members_parse(if (is.na(set)) NA else
+  if (nrow(a)) a$auto_set[1] else NA_character_
+}
+
+auto_sample_members <- function(con, id) {
+  set <- auto_sample_set(con, id)
+  auto_members_parse(if (is.na(set)) NA else
     DBI::dbGetQuery(con, "SELECT auto_members FROM assemble_opts WHERE assemble_opts = ?",
                     params = list(set))$auto_members)
+}
+
+# "linear" or "circular" (default) for the sample's multi-method set
+auto_shape_get <- function(con, id) {
+  set <- auto_sample_set(con, id)
+  if (is.na(set) || !"auto_shape" %in% DBI::dbListFields(con, "assemble_opts")) return("circular")
+  s <- DBI::dbGetQuery(con, "SELECT auto_shape FROM assemble_opts WHERE assemble_opts = ?", params = list(set))$auto_shape
+  if (identical(s, "linear")) "linear" else "circular"
+}
+
+auto_shape_set <- function(con, set, shape) {
+  DBI::dbExecute(con, "UPDATE assemble_opts SET auto_shape = ? WHERE assemble_opts = ?",
+                 params = list(if (identical(shape, "linear")) "linear" else NA_character_, set))
+  invisible()
+}
+
+AUTO_CHECK_COLS <- c("accession", "ref_length", "ref_complete", "length_diff", "repeat_bp", "repeat_max",
+                     "repeat_blocks", "repeat_spike", "depth_cv", "depth_low", "depth_high", "error_mean",
+                     "error_high")
+
+auto_depth_num <- function(x) suppressWarnings(as.numeric(gsub("#", "", unlist(strsplit(x, " ")))))
+
+# One row per usable candidate unit, in the shape auto_rank() takes
+auto_candidate_units <- function(con, id) {
+  m <- auto_sample_members(con, id)
+  m$order <- seq_len(nrow(m))
+  ok <- DBI::dbGetQuery(con, "SELECT assemble_opts AS \"set\", block FROM auto_candidates WHERE ID = ? AND status = 'ok'",
+                        params = list(id))
+  m <- merge(m, ok, by = c("block", "set"))
+  asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, topology, length, depth FROM assemblies
+                               WHERE ID = ? AND path > 0", params = list(id))
+  asm$block <- asm$path %/% 100
+  u <- merge(m, asm, by = "block")
+  if (DBI::dbExistsTable(con, "auto_checks")) {
+    chk <- DBI::dbGetQuery(con, paste("SELECT path, scaffold,", paste(AUTO_CHECK_COLS, collapse = ", "),
+                                      "FROM auto_checks WHERE ID = ?"), params = list(id))
+    u <- merge(u, chk, by = c("path", "scaffold"), all.x = TRUE)
+  }
+  for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
+  u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth",
+                                               AUTO_CHECK_COLS), drop = FALSE]
+  rownames(u) <- NULL
+  u
+}
+
+auto_downsample <- function(d, n = 40L) {
+  d <- d[!is.na(d)]
+  if (length(d) <= n) return(d)
+  as.numeric(tapply(d, cut(seq_along(d), n, labels = FALSE), mean))
+}
+
+auto_fmt_bp <- function(x) if (x >= 1000) sprintf("%.1f kb", x / 1000) else sprintf("%d bp", as.integer(x))
+
+# Rank columns for one usable set, from its representing path's units
+auto_set_checks <- function(u) {
+  len <- sum(u$length)
+  rl <- u$ref_length[!is.na(u$ref_length)][1]
+  rmax <- suppressWarnings(max(u$repeat_max, na.rm = TRUE))
+  err <- suppressWarnings(max(u$error_mean, na.rm = TRUE))
+  list(
+    length_note = paste0(format(len, big.mark = ","),
+                         if (!is.na(rl)) sprintf(" (%+.1f%%)", 100 * (len - rl) / rl)),
+    repeats = if (!is.finite(rmax)) NA_character_ else if (rmax < AUTO_CHECK$repeat_note) "none" else auto_fmt_bp(rmax),
+    error = if (is.finite(err)) round(100 * err, 1) else NA_real_,
+    spark = auto_downsample(unlist(lapply(u$depth, auto_depth_num)))
+  )
+}
+
+auto_candidates_summary <- function(con, id, shape = NULL) {
+  m <- auto_sample_members(con, id)
   o <- DBI::dbGetQuery(con, "SELECT assemble_opts, assembler FROM assemble_opts")
   cand <- DBI::dbGetQuery(con, "SELECT assemble_opts, block, status, notes FROM auto_candidates WHERE ID = ?",
                           params = list(id))
@@ -170,7 +244,7 @@ auto_candidates_summary <- function(con, id) {
       if (cand$status[k] == "ok") "no result" else "failed"
     ok <- status == "ok"
     h <- hits[hits$path %/% 100 == m$block[i], , drop = FALSE][1, ]
-    d <- suppressWarnings(as.numeric(gsub("#", "", unlist(strsplit(r$depth, " ")))))
+    d <- auto_depth_num(r$depth)
     data.frame(
       set = m$set[i],
       assembler = o$assembler[match(m$set[i], o$assemble_opts)],
@@ -186,10 +260,32 @@ auto_candidates_summary <- function(con, id) {
               else "No result from the last run."
     )
   })
-  do.call(rbind, c(list(data.frame(set = character(0), assembler = character(0), status = character(0),
-                                   pieces = integer(0), lengths = character(0), topology = character(0),
-                                   mean_depth = numeric(0), relative = character(0), pident = numeric(0),
-                                   notes = character(0))), rows))
+  s <- do.call(rbind, c(list(data.frame(set = character(0), assembler = character(0), status = character(0),
+                                        pieces = integer(0), lengths = character(0), topology = character(0),
+                                        mean_depth = numeric(0), relative = character(0), pident = numeric(0),
+                                        notes = character(0))), rows))
+  units <- auto_candidate_units(con, id)
+  rk <- auto_rank(units, shape %||% auto_shape_get(con, id))
+  k <- match(s$set, rk$set)
+  s$rank <- rk$rank[k]
+  s$path <- rk$path[k]
+  s$suggested <- rk$suggested[k] %in% TRUE
+  s$length_note <- s$repeats <- rep(NA_character_, nrow(s))
+  s$error <- rep(NA_real_, nrow(s))
+  s$spark <- rep(list(numeric(0)), nrow(s))
+  for (i in which(!is.na(k))) {
+    ck <- auto_set_checks(units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE])
+    s$length_note[i] <- ck$length_note
+    s$repeats[i] <- ck$repeats
+    s$error[i] <- ck$error
+    s$spark[[i]] <- ck$spark
+    s$notes[i] <- paste(c(if (s$suggested[i]) "Suggested", if (nzchar(rk$notes[k[i]])) rk$notes[k[i]],
+                          stats::na.omit(s$notes[i])), collapse = "; ")
+  }
+  s <- s[order(is.na(s$rank), s$rank, match(s$status, c("ok", "failed", "no result"))), , drop = FALSE]
+  rownames(s) <- NULL
+  attr(s, "units") <- units
+  s
 }
 
 auto_pick_candidate <- function(con, dir_out, id, set) {
@@ -338,7 +434,7 @@ auto_tab_new_row <- function(opts, method, name) {
   r <- utils::head(if (nrow(r)) r else opts, 1)
   r$assemble_opts <- name
   r$assembler <- method
-  na <- intersect(c("auto_members", "auto_next_block", "maptoref_ref", "maptoref_topology"), names(r))
+  na <- intersect(c("auto_members", "auto_next_block", "auto_shape", "maptoref_ref", "maptoref_topology"), names(r))
   r[na] <- NA
   r
 }

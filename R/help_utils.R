@@ -88,6 +88,26 @@ mp_pset_label <- function(noun = "samples") {
   ))
 }
 
+#' Help popovers for the multi-method "Compare and pick" window
+#' @noRd
+auto_compare_help <- function() {
+  list(
+    shape = mp_help_bullets(
+      "The shape you expect for this genome. Most animal mitogenomes are circular.",
+      "Changing it only reorders the results and their notes. Nothing is rerun.",
+      "Saved on the multi-method option set, so it covers every sample on that set."
+    ),
+    columns = mp_help_bullets(
+      "Suggested (star): the result that did best on the checks. Its notes still list any problems, and any usable result can be picked.",
+      "Length vs relative: total length, and how much longer or shorter it is than the closest GenBank relative.",
+      "Repeats: the longest repeated stretch. A long one can mean part of the genome was assembled twice.",
+      "Depth: read depth along the assembly and its mean. Spikes or dips can point to a problem.",
+      "Error: average read error rate against the assembly.",
+      "Checks not available: no checks were saved for this result, so only its shape counts toward the suggestion."
+    )
+  )
+}
+
 #' A field or column label with a help popover beside it
 #'
 #' @param label the visible label text.

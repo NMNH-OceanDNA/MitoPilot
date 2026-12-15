@@ -1251,3 +1251,7 @@ details.mp-nmnh-cols label { font-size: var(--mp-fs-meta); }
 .mp-hotkeys-help-box kbd { font-family: monospace; color: #000; text-shadow: none; box-shadow: none; background: var(--mp-primary-soft); border: 1px solid var(--mp-border);
   border-radius: 3px; padding: 0 5px; white-space: nowrap; }
 [data-mp-kb-cursor] { outline: 2px solid var(--mp-primary); outline-offset: -2px; }
+
+/* Multi-method compare window: suggested result */
+.mp-auto-suggested { box-shadow: inset 3px 0 0 var(--mp-primary); }
+.mp-auto-suggested .fa-star { color: var(--mp-primary); }
