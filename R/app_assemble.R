@@ -275,7 +275,7 @@ assemble_server <- function(id) {
               name = mp_col_name("pre_opts"),
               header = mp_col_header("pre_opts"),
               html = T,
-              width = 130,
+              minWidth = 130,
               cell = rt_link(ns("set_pre_opts"), title = "Edit preprocessing options",
                              lock_col = "assemble_lock")
             ),
@@ -295,12 +295,12 @@ assemble_server <- function(id) {
               align = "center",
               minWidth = 100
             ),
-            assemble_opts = colDef(
+            assemble_opts_shown = colDef(
               show = TRUE, class = .grp("assemble_opts"), headerClass = .grp("assemble_opts"),
               name = mp_col_name("assemble_opts"),
               header = mp_col_header("assemble_opts"),
               html = T,
-              width = 130,
+              minWidth = 130,
               cell = rt_link(ns("set_assemble_opts"), title = "Edit assembly options",
                              lock_col = "assemble_lock")
             ),
@@ -309,7 +309,7 @@ assemble_server <- function(id) {
               name = mp_col_name("blast_opts"),
               header = mp_col_header("blast_opts"),
               html = T,
-              width = 120,
+              minWidth = 120,
               cell = rt_link(ns("set_blast_opts"), title = "Edit BLAST options",
                              lock_col = "assemble_lock")
             ),
@@ -475,7 +475,7 @@ assemble_server <- function(id) {
                 "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (%s)(ci); }",
                 rt_icon_bttn_text(ns("compare_pick"), "fas fa-scale-balanced fa-xs",
                                   label = "Compare and pick",
-                                  title = "Compare the Auto results and pick one"),
+                                  title = "Compare the multi-method results and pick one"),
                 rt_icon_bttn_text(
                   ns("details"), "fas fa-square-arrow-up-right fa-xs",
                   label = "Details",
@@ -802,8 +802,13 @@ assemble_server <- function(id) {
       rows <- assemble_opts_rows(rv, as.numeric(input$set_assemble_opts), selected())
       if (is.null(rows)) return()
       rv$updating <- rv$data |> dplyr::slice(rows)
-      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
-      assemble_opts_modal(rv)
+      rv$multi_ok <- rv$picked_ok <- NULL
+      st <- assemble_opts_modal(rv)
+      if (is.null(st)) return()
+      opts_load(st)
+      opts_win$multi <- opts_short(st$multi, "Auto") %|NA|% ""
+      opts_win$min_len <- opts_multi_min_len(rv$assemble_opts, st$multi)
+      opts_opened(opts_opened() + 1)
     })
     observeEvent(input$set_maptoref_ref, {
       row <- as.numeric(input$set_maptoref_ref)
@@ -845,17 +850,19 @@ assemble_server <- function(id) {
       removeModal()
       trigger("refresh_assemble")
     })
-    # Auto method tabs ----
-    auto_methods <- c("GetOrganelle", "MitoFinder", "MitoZ")
-    auto_tab_ids <- function(m) {
+    # Method tabs ----
+    opts_win <- new.env()
+    opts_opened <- reactiveVal(0)
+    tab_ids <- function(m) {
       f <- auto_tab_fields(m)
       alias <- c(cpus = "assemble_opts_cpus", memory = "assemble_opts_memory", mitofinder_db = "mf_db")
-      stats::setNames(paste0("auto_", m, "_", ifelse(f %in% names(alias), alias[f], f)), f)
+      stats::setNames(paste0("opts_", m, "_", ifelse(f %in% names(alias), alias[f], f)), f)
     }
-    auto_tab_vals <- function(m) lapply(auto_tab_ids(m), function(i) input[[i]])
-    auto_tab_lock <- function(m, on) for (i in auto_tab_ids(m)) shinyjs::toggleState(i, condition = on)
-    auto_tab_load <- function(m, row) {
-      ids <- auto_tab_ids(m)
+    tab_vals <- function(m) lapply(tab_ids(m), function(i) input[[i]])
+    tab_lock <- function(m, on) for (i in tab_ids(m)) shinyjs::toggleState(i, condition = on)
+    tab_row <- function(s) rv$assemble_opts[rv$assemble_opts$assemble_opts %in% s, ]
+    tab_load <- function(m, row) {
+      ids <- tab_ids(m)
       for (f in names(ids)) {
         v <- row[[f]][1]
         if (length(v) && is.na(v)) v <- NULL
@@ -864,21 +871,39 @@ assemble_server <- function(id) {
                                              value = as.logical(v %||% 0))
         } else if (f == "mitoz_clade") {
           updateSelectizeInput(inputId = ids[[f]], selected = v %||% "")
-        } else if (f %in% c("cpus", "memory", "max_paths", "max_scaffolds")) {
+        } else if (f == "maptoref_mapper") {
+          updateSelectInput(inputId = ids[[f]], selected = v %||% "bowtie2")
+        } else if (f %in% c("cpus", "memory", "max_paths", "max_scaffolds", "min_assembly_length",
+                            "maptoref_iter")) {
           updateNumericInput(inputId = ids[[f]], value = v %||% "")
         } else {
           updateTextInput(inputId = ids[[f]], value = v %||% (if (f == "mitoz") .mitoz_default else ""))
         }
       }
     }
-    auto_tab_saved <- function(m) rv$assemble_opts$assemble_opts[rv$assemble_opts$assembler %in% m]
-    auto_tab_row <- function(s) rv$assemble_opts[rv$assemble_opts$assemble_opts %in% s, ]
-    auto_tab_state <- function(m) {
-      other_sets <- unlist(lapply(setdiff(auto_methods, m), function(o) {
-        if (isTRUE(input[[paste0("auto_inc_", o)]])) input[[paste0("auto_set_", o)]]
-      }))
-      auto_tab_status(m, input[[paste0("auto_inc_", m)]], input[[paste0("auto_set_", m)]],
-                      auto_tab_vals(m), rv$assemble_opts, input$assemble_opts, other_sets)
+    uses <- reactive(OPTS_METHODS[vapply(OPTS_METHODS, function(m) isTRUE(input[[paste0("opts_use_", m)]]), logical(1))])
+    n_on <- reactive(length(uses()))
+    tab_state <- function(m) {
+      auto_tab_status(m, input[[paste0("opts_use_", m)]], input[[paste0("opts_set_", m)]],
+                      tab_vals(m), rv$assemble_opts, n_on())
+    }
+    # Sets every tab from an opts_window_state() result; opts_win holds the values put
+    # in the pickers, so their observers skip them.
+    opts_load <- function(st) {
+      o <- rv$assemble_opts
+      for (m in OPTS_METHODS) {
+        new <- is.na(st$sets[[m]])
+        short <- if (new) "default" else opts_short(st$sets[[m]], m)
+        opts_win[[m]] <- short
+        shinyWidgets::updatePrettyCheckbox(session = session, inputId = paste0("opts_use_", m),
+                                           value = st$on[[m]])
+        updateSelectizeInput(inputId = paste0("opts_set_", m),
+                             choices = c(opts_shorts(o, m), if (new) short), selected = short)
+        tab_load(m, if (new) auto_tab_new_row(o, m, opts_stored(short, m, o)) else tab_row(st$sets[[m]]))
+        shinyWidgets::updatePrettyCheckbox(session = session, inputId = paste0("opts_edit_", m),
+                                           value = new)
+        tab_lock(m, new)
+      }
     }
     auto_locked_alert <- function() {
       mp_alert(
@@ -890,518 +915,232 @@ assemble_server <- function(id) {
         type = "warning"
       )
     }
-    auto_tabs_reload <- function(members) {
-      sets <- auto_tab_sets(rv$assemble_opts, members)
-      for (m in auto_methods) {
-        s <- sets[[m]]
-        shinyWidgets::updatePrettyCheckbox(session = session, inputId = paste0("auto_inc_", m),
-                                           value = !is.na(s))
-        updateSelectizeInput(inputId = paste0("auto_set_", m), selected = s %|NA|% "")
-        if (!is.na(s)) auto_tab_load(m, auto_tab_row(s))
-        shinyWidgets::updatePrettyCheckbox(session = session, inputId = paste0("auto_edit_", m),
-                                           value = FALSE)
-      }
-    }
-    lapply(auto_methods, function(m) {
-      set_id <- paste0("auto_set_", m)
-      edit_id <- paste0("auto_edit_", m)
-      untick <- function() shinyWidgets::updatePrettyCheckbox(session = session, inputId = edit_id,
-                                                              value = FALSE)
+    lapply(OPTS_METHODS, function(m) {
+      use_id <- paste0("opts_use_", m)
+      set_id <- paste0("opts_set_", m)
+      edit_id <- paste0("opts_edit_", m)
+      edit_to <- function(v) shinyWidgets::updatePrettyCheckbox(session = session, inputId = edit_id,
+                                                                value = v)
+      observeEvent(input[[use_id]], ignoreInit = TRUE, {
+        if (!isTRUE(input[[use_id]])) return()
+        for (o in if (m == "MapToRef") setdiff(OPTS_METHODS, m) else "MapToRef") {
+          if (isTRUE(input[[paste0("opts_use_", o)]])) {
+            shinyWidgets::updatePrettyCheckbox(session = session, inputId = paste0("opts_use_", o),
+                                               value = FALSE)
+          }
+        }
+      })
       observeEvent(input[[set_id]], ignoreInit = TRUE, {
         s <- input[[set_id]]
-        if (s %in% auto_tab_saved(m)) {
-          auto_tab_load(m, auto_tab_row(s))
-          untick()
+        if (identical(s, opts_win[[m]])) return()
+        opts_win[[m]] <- s
+        o <- rv$assemble_opts
+        if (s %in% opts_shorts(o, m)) {
+          tab_load(m, tab_row(opts_stored(s, m, o)))
+          edit_to(FALSE)
         } else if (nzchar(s)) {
-          auto_tab_load(m, auto_tab_new_row(rv$assemble_opts, m, s))
-          shinyWidgets::updatePrettyCheckbox(session = session, inputId = edit_id, value = TRUE)
+          tab_load(m, auto_tab_new_row(o, m, opts_stored(s, m, o)))
+          edit_to(TRUE)
         }
       })
       observeEvent(input[[edit_id]], ignoreInit = TRUE, {
-        s <- input[[set_id]] %||% ""
+        s <- opts_win[[m]] %||% ""
+        o <- rv$assemble_opts
+        saved <- s %in% opts_shorts(o, m)
         if (!isTRUE(input[[edit_id]])) {
-          auto_tab_lock(m, FALSE)
-          if (s %in% auto_tab_saved(m)) {
-            auto_tab_load(m, auto_tab_row(s))
-          } else if (nzchar(s)) {
-            updateSelectizeInput(inputId = set_id, selected = "")
-          }
+          tab_lock(m, FALSE)
+          if (saved) tab_load(m, tab_row(opts_stored(s, m, o)))
           return()
         }
         if (!nzchar(s)) {
-          untick()
+          edit_to(FALSE)
           return()
         }
-        if (s %in% auto_tab_saved(m)) {
-          ind <- setdiff(auto_samples_using(session$userData$con, s), rv$updating$ID)
+        if (saved) {
+          stored <- opts_stored(s, m, o)
+          ind <- setdiff(auto_samples_using(session$userData$con, stored), rv$updating$ID)
           if (any(rv$data$assemble_lock[rv$data$ID %in% ind] %in% 1)) {
             auto_locked_alert()
-            untick()
+            edit_to(FALSE)
             return()
           }
           if (length(ind)) {
-            picked <- auto_picked_rerun(session$userData$con, character(0), NA, indirect = ind)
+            picked <- auto_picked_count(session$userData$con, ind)
             mp_confirm(
-              paste0("auto_edit_confirm_", m),
+              paste0("opts_edit_confirm_", m),
               title = "Edit a shared set",
-              text = paste0("Set '", s, "' is also used by ", mp_n(length(ind), "sample"),
+              text = paste0("Set '", opts_shown(stored, m), "' is also used by ", mp_n(length(ind), "sample"),
                             " outside the current selection. Saving changes will set them to run again.",
                             if (picked > 0L) paste0(" ", auto_picked_msg(picked))),
               action_label = "Continue"
             )
           }
         }
-        auto_tab_lock(m, TRUE)
+        tab_lock(m, TRUE)
       })
-      observeEvent(input[[paste0("auto_edit_confirm_", m)]], ignoreInit = TRUE, {
-        if (!isTRUE(input[[paste0("auto_edit_confirm_", m)]])) untick()
+      observeEvent(input[[paste0("opts_edit_confirm_", m)]], ignoreInit = TRUE, {
+        if (!isTRUE(input[[paste0("opts_edit_confirm_", m)]])) edit_to(FALSE)
       })
       observe({
-        req(identical(input$assembler, "Auto"))
-        st <- auto_tab_state(m)
-        look <- list(ready = c("circle-check", "Ready", "mp-fg-success"),
+        req(opts_opened() > 0)
+        st <- tab_state(m)
+        look <- list(on = c("circle-check", "On", "mp-fg-success"),
                      attention = c("triangle-exclamation", "Needs attention", "mp-fg-warning"),
                      off = c("circle-minus", "Off", "mp-fg-neutral"))[[st$state]]
-        tab <- paste0("auto_tab_", m)
+        tab <- paste0("opts_tab_", m)
         shinyjs::html(tab, as.character(tagList(m, " ", icon(look[1]), " ", look[2])))
         shinyjs::removeClass(tab, "mp-fg-success mp-fg-warning mp-fg-neutral")
         shinyjs::addClass(tab, look[3])
-        shinyjs::html(paste0("auto_reason_", m), htmltools::htmlEscape(st$reason))
-        sets <- auto_tab_sets(rv$assemble_opts, auto_tab_row(input$assemble_opts)$auto_members[1])
-        d <- intersect(attr(sets, "dropped"), auto_tab_saved(m))
-        shinyjs::html(paste0("auto_note_", m), if (length(d)) htmltools::htmlEscape(paste0(
-          "This Auto set had more than one ", m, " set. Only '", sets[[m]], "' is kept when you save."
-        )) else "")
+        shinyjs::html(paste0("opts_reason_", m), htmltools::htmlEscape(st$reason))
       })
     })
-    observeEvent(input$assemble_opts, ignoreInit = T, {
-      exists <- input$assemble_opts %in% rv$assemble_opts$assemble_opts
-      shinyWidgets::updatePrettyCheckbox(
-        inputId = "edit_assemble_opts",
-        value = !exists
-      )
-      if (exists) {
-        cur <- rv$assemble_opts[rv$assemble_opts$assemble_opts == input$assemble_opts, ]
-        updateNumericInput(
-          inputId = "assemble_opts_cpus",
-          value = cur$cpus
-        )
-        updateNumericInput(
-          inputId = "assemble_opts_memory",
-          value = cur$memory
-        )
-        updateNumericInput(
-          inputId = "max_paths",
-          value = cur$max_paths %||% 10
-        )
-        updateNumericInput(
-          inputId = "max_scaffolds",
-          value = cur$max_scaffolds %||% 10
-        )
-        updateNumericInput(
-          inputId = "min_assembly_length",
-          value = cur$min_assembly_length %||% 500
-        )
-        shinyWidgets::updatePrettyCheckbox(
-          session = session,
-          inputId = "join_scaffolds",
-          value = as.logical(cur$join_scaffolds %||% 0)
-        )
-        updateTextAreaInput(
-          inputId = "getOrganelle",
-          value = cur$getOrganelle
-        )
-        updateTextAreaInput(
-          inputId = "seeds_db",
-          value = cur$seeds_db
-        )
-        updateTextAreaInput(
-          inputId = "labels_db",
-          value = cur$labels_db
-        )
-        updateTextAreaInput(
-          inputId = "mf_db",
-          value = cur$mitofinder_db
-        )
-        updateTextAreaInput(
-          inputId = "mitofinder",
-          value = cur$mitofinder
-        )
-        updateSelectInput(inputId = "maptoref_mapper",
-                          selected = cur$maptoref_mapper %||% "bowtie2")
-        updateTextInput(inputId = "maptoref", value = cur$maptoref)
-        updateTextInput(inputId = "maptoref_consensus", value = cur$maptoref_consensus)
-        updateNumericInput(inputId = "maptoref_iter", value = cur$maptoref_iter)
-        updateTextInput(inputId = "mitoz", value = cur$mitoz %||% .mitoz_default %|NA|% .mitoz_default)
-        updateSelectizeInput(
-          inputId = "mitoz_clade",
-          selected = if (identical(cur$assembler, "MitoZ") && !is.na(cur$mitoz_clade)) {
-            cur$mitoz_clade
-          } else {
-            ""
-          }
-        )
-        updateSelectizeInput(
-          inputId = "assembler",
-          selected = cur$assembler
-        )
-        maptoref_ids <- c("maptoref_mapper",
-                          "maptoref", "maptoref_consensus", "maptoref_iter")
-        mitoz_ids <- c("mitoz", "mitoz_clade")
-        # Each help line lives inside its input's container, so toggling the
-        # input shows/hides its help too (no separate help_* toggles needed).
-        if (cur$assembler == "GetOrganelle") {
-          shinyjs::hide(id = "mitofinder")
-          shinyjs::hide(id = "mf_db")
-          shinyjs::show(id = "getOrganelle")
-          shinyjs::show(id = "seeds_db")
-          shinyjs::show(id = "labels_db")
-          for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-        } else if (cur$assembler == "MitoFinder") {
-          shinyjs::show(id = "mitofinder")
-          shinyjs::show(id = "mf_db")
-          shinyjs::hide(id = "getOrganelle")
-          shinyjs::hide(id = "seeds_db")
-          shinyjs::hide(id = "labels_db")
-          for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-        } else if (cur$assembler == "MapToRef") {
-          shinyjs::hide(id = "mitofinder")
-          shinyjs::hide(id = "mf_db")
-          shinyjs::hide(id = "getOrganelle")
-          shinyjs::hide(id = "seeds_db")
-          shinyjs::hide(id = "labels_db")
-          for (i in mitoz_ids) shinyjs::hide(id = i)
-          for (i in maptoref_ids) shinyjs::show(id = i)
-        } else if (cur$assembler == "MitoZ") {
-          for (i in c("mitofinder", "mf_db", "getOrganelle", "seeds_db",
-                      "labels_db", maptoref_ids)) shinyjs::hide(id = i)
-          for (i in mitoz_ids) shinyjs::show(id = i)
-        }
-        auto_tabs_reload(cur$auto_members[1])
-        auto_fields_toggle(cur$assembler)
-      }
+    observe({
+      req(opts_opened() > 0)
+      multi <- n_on() >= 2
+      for (i in c("multi_name", "multi_min_len")) shinyjs::toggleState(i, condition = multi)
+      shinyjs::toggle("multi_hint", condition = !multi)
+      for (m in OPTS_METHODS) shinyjs::toggle(paste0("opts_", m, "_min_len_row"), condition = !multi)
+      shinyjs::html("multi_reason", if (multi) {
+        htmltools::htmlEscape(opts_name_problem(input$multi_name, "Auto", rv$assemble_opts))
+      } else "")
     })
-    observeEvent(input$edit_assemble_opts, ignoreInit = T, {
-      shinyjs::toggleState("assembler", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("assemble_opts_cpus", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("assemble_opts_memory", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("getOrganelle", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("seeds_db", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("labels_db", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("mf_db", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("mitofinder", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("mitoz", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("mitoz_clade", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("max_paths", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("max_scaffolds", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("min_assembly_length", condition = input$edit_assemble_opts)
-      shinyjs::toggleState("join_scaffolds", condition = input$edit_assemble_opts)
-      for (i in c("maptoref_mapper",
-                  "maptoref", "maptoref_consensus", "maptoref_iter",
-                  paste0(rep(c("auto_inc_", "auto_set_", "auto_edit_"), each = 3), auto_methods))) {
-        shinyjs::toggleState(i, condition = input$edit_assemble_opts)
-      }
-      for (m in auto_methods) {
-        auto_tab_lock(m, input$edit_assemble_opts && isTRUE(input[[paste0("auto_edit_", m)]]))
-      }
-      # Check if editing opts that apply beyond selection (Auto samples included)
-      if (input$edit_assemble_opts) {
-        rv$updating_indirect <- rv$data |>
-          dplyr::filter(ID %in% auto_samples_using(session$userData$con, input$assemble_opts)) |>
-          dplyr::anti_join(rv$updating, by = "ID")
-        # Prevent editing opts that apply to locked samples
-        if (nrow(rv$updating_indirect) > 0L && any(rv$updating_indirect$assemble_lock == 1)) {
-          mp_alert(
-            title = "Locked samples cannot be edited",
-            text = paste(
-              "This parameter set is also used by locked samples, so its",
-              "values cannot be changed. Unlock those samples first."
-            ),
-            type = "warning"
-          )
-          shinyWidgets::updatePrettyCheckbox(
-            inputId = "edit_assemble_opts",
-            value = FALSE
-          )
-          req(F)
-        }
-        # Confirm editing opts that apply beyond selection, or that rerun picked samples as Auto
-        n_ind <- nrow(rv$updating_indirect)
-        picked <- auto_picked_rerun(session$userData$con, rv$updating$ID, input$assemble_opts,
-                                    indirect = rv$updating_indirect$ID)
-        if (n_ind > 0L || picked > 0L) {
-          mp_confirm(
-            "editing_assemble_opts_indirect",
-            title = if (n_ind > 0L) "Edit beyond the selection" else "Run as Auto again",
-            text = trimws(paste0(
-              if (n_ind > 0L) paste0(
-                "These assembly options also apply to ", mp_n(n_ind, "sample"),
-                " outside the current selection, which this edit will change too."
-              ),
-              if (picked > 0L) paste0(" ", auto_picked_msg(picked))
-            )),
-            action_label = "Continue",
-            skippable = picked == 0L
-          )
-        }
+    observeEvent(input$multi_name, ignoreInit = TRUE, {
+      s <- input$multi_name %||% ""
+      if (identical(s, opts_win$multi)) return()
+      opts_win$multi <- s
+      o <- rv$assemble_opts
+      if (s %in% opts_shorts(o, "Auto")) {
+        stored <- opts_stored(s, "Auto", o)
+        opts_load(opts_window_state(o, stored))
       } else {
-        rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        if (!isTRUE(as.numeric(input$multi_min_len) == opts_win$min_len)) return()
+        stored <- NA
       }
+      opts_win$min_len <- opts_multi_min_len(o, stored)
+      updateNumericInput(inputId = "multi_min_len", value = opts_win$min_len)
     })
-    # Confirm editing opts that apply beyond selection
-    observeEvent(input$editing_assemble_opts_indirect, ignoreInit = T, {
-      if (!input$editing_assemble_opts_indirect) {
-        rv$updating_indirect <- rv$updating |> dplyr::slice(0)
-        shinyWidgets::updatePrettyCheckbox(
-          inputId = "edit_assemble_opts",
-          value = FALSE
-        )
-      }
-    })
-    # toggle parameters depending on selected assembler. Each help line lives
-    # inside its input's container, so toggling the input carries its help too.
     # Switching mapper swaps the options box only when it still holds the
     # other mapper's default.
-    observeEvent(input$maptoref_mapper, {
-      cur <- trimws(input$maptoref %||% "")
+    observeEvent(input$opts_MapToRef_maptoref_mapper, {
+      mapper <- input$opts_MapToRef_maptoref_mapper
       defaults <- .mtr_mapper_defaults
-      if (cur %in% defaults) {
-        updateTextInput(inputId = "maptoref",
-                        value = defaults[[input$maptoref_mapper]])
+      if (trimws(input$opts_MapToRef_maptoref %||% "") %in% defaults) {
+        updateTextInput(inputId = "opts_MapToRef_maptoref", value = defaults[[mapper]])
       }
       for (m in names(defaults)) {
-        shinyjs::toggle(id = paste0("help_icon_", m), condition = m == input$maptoref_mapper)
-        shinyjs::toggle(id = paste0("help_maptoref_", m), condition = m == input$maptoref_mapper)
+        shinyjs::toggle(id = paste0("opts_MapToRef_help_icon_", m), condition = m == mapper)
+        shinyjs::toggle(id = paste0("opts_MapToRef_help_maptoref_", m), condition = m == mapper)
       }
     }, ignoreInit = TRUE)
-    observeEvent(input$assembler, {
-      maptoref_ids <- c("maptoref_mapper",
-                        "maptoref", "maptoref_consensus", "maptoref_iter")
-      mitoz_ids <- c("mitoz", "mitoz_clade")
-      if (input$assembler == "GetOrganelle") {
-        shinyjs::hide(id = "mitofinder")
-        shinyjs::hide(id = "mf_db")
-        shinyjs::show(id = "getOrganelle")
-        shinyjs::show(id = "seeds_db")
-        shinyjs::show(id = "labels_db")
-        for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-      } else if (input$assembler == "MitoFinder") {
-        shinyjs::show(id = "mitofinder")
-        shinyjs::show(id = "mf_db")
-        shinyjs::hide(id = "getOrganelle")
-        shinyjs::hide(id = "seeds_db")
-        shinyjs::hide(id = "labels_db")
-        for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-      } else if (input$assembler == "MapToRef") {
-        shinyjs::hide(id = "mitofinder")
-        shinyjs::hide(id = "mf_db")
-        shinyjs::hide(id = "getOrganelle")
-        shinyjs::hide(id = "seeds_db")
-        shinyjs::hide(id = "labels_db")
-        for (i in mitoz_ids) shinyjs::hide(id = i)
-        for (i in maptoref_ids) shinyjs::show(id = i)
-      } else if (input$assembler == "MitoZ") {
-        for (i in c("mitofinder", "mf_db", "getOrganelle", "seeds_db",
-                    "labels_db", maptoref_ids)) shinyjs::hide(id = i)
-        for (i in mitoz_ids) shinyjs::show(id = i)
-      }
-      if (identical(input$assembler, "Auto")) {
-        o <- rv$assemble_opts
-        auto_tabs_reload(o$auto_members[o$assemble_opts %in% input$assemble_opts][1])
-      }
-      auto_fields_toggle(input$assembler)
-    })
     ## Save Changes ----
-    observeEvent(input$save_picked_confirm, {
-      if (isTRUE(input$save_picked_confirm)) {
-        rv$picked_ok <- TRUE
-        shinyjs::click("update_assemble_opts")
-      }
+    lapply(c("multi", "picked"), function(k) {
+      id <- paste0("save_", k, "_confirm")
+      observeEvent(input[[id]], {
+        if (isTRUE(input[[id]])) {
+          rv[[paste0(k, "_ok")]] <- TRUE
+          shinyjs::click("update_assemble_opts")
+        } else {
+          rv$multi_ok <- rv$picked_ok <- NULL
+        }
+      })
     })
     observeEvent(input$update_assemble_opts, ignoreInit = T, {
-      # Plain save that reruns picked samples as Auto: confirm first (the Edit route asked already)
-      if (!isTRUE(input$edit_assemble_opts) && !isTRUE(rv$picked_ok)) {
-        picked <- auto_picked_rerun(session$userData$con, rv$updating$ID, input$assemble_opts)
-        if (picked > 0L) {
-          mp_confirm("save_picked_confirm", title = "Run as Auto again",
-                     text = auto_picked_msg(picked), action_label = "Continue")
-          return()
-        }
+      con <- session$userData$con
+      o <- rv$assemble_opts
+      sel <- rv$updating$ID
+      on <- uses()
+      if (!length(on)) {
+        mp_alert(title = "Check assembly methods", text = "Turn on at least one method.", type = "error")
+        return()
       }
-      rv$picked_ok <- NULL
-      auto_rerun <- character(0)
-      ## Add to params table if new or editing ----
-      if (input$edit_assemble_opts) {
-        if (identical(input$assembler, "MapToRef") &&
-            grepl(.mtr_bad_chars_re, paste(input$maptoref %||% "",
-                                           input$maptoref_consensus %||% ""))) {
-          mp_alert(
-            title = "Invalid characters in MapToRef options",
-            text = paste("The mapper and samtools consensus values",
-                         "are passed through a shell call, so they cannot",
-                         "contain a quote, dollar sign, backtick, or backslash."),
-            type = "error"
-          )
-          return()
-        }
-        mz_problem <- mitoz_opts_problem(input$assembler, input$mitoz_clade, input$mitoz)
-        if (!is.null(mz_problem)) {
-          mp_alert(title = "Check MitoZ options", text = mz_problem, type = "error")
-          return()
-        }
-        con <- session$userData$con
-        in_auto <- auto_sets_containing(con, input$assemble_opts)
-        if (length(in_auto) && (input$assembler %in% c("MapToRef", "Auto") ||
-                                !isTRUE(input$max_paths <= 99))) {
-          mp_alert(
-            title = "Check assembly options",
-            text = paste0(
-              "This set is part of Auto set ", paste(in_auto, collapse = ", "),
-              ". A set in Auto cannot use MapToRef or Auto, and needs a maximum ",
-              "number of assembly paths of 99 or less."
-            ),
-            type = "error"
-          )
-          return()
-        }
-        auto <- member_rows <- NULL
-        if (identical(input$assembler, "Auto")) {
-          st <- lapply(stats::setNames(nm = auto_methods), auto_tab_state)
-          state <- vapply(st, `[[`, "", "state")
-          if (any(state == "attention")) {
-            bad <- st[state == "attention"]
-            mp_alert(title = "Check Auto methods", type = "error",
-                     text = paste0(names(bad), ": ", vapply(bad, `[[`, "", "reason"), collapse = " "))
-            return()
-          }
-          if (sum(state == "ready") < 2L) {
-            mp_alert(title = "Check Auto methods", text = "Auto needs at least two methods that are ready.",
-                     type = "error")
-            return()
-          }
-          members <- vapply(auto_methods[state == "ready"], function(m) input[[paste0("auto_set_", m)]], "")
-          for (m in names(members)) {
-            row <- auto_tab_row(members[[m]])
-            vals <- auto_tab_vals(m)
-            if (!auto_tab_changed(vals, row)) next
-            r <- as.data.frame(if (nrow(row)) row else auto_tab_new_row(rv$assemble_opts, m, members[[m]]))
-            vals$join_scaffolds <- as.integer(isTRUE(vals$join_scaffolds))
-            if (m == "MitoZ" && !nzchar(trimws(vals$mitoz %||% ""))) vals$mitoz <- .mitoz_default
-            for (f in c("max_paths", "max_scaffolds")) vals[[f]] <- as.integer(vals[[f]])
-            for (f in names(vals)) r[[f]] <- vals[[f]] %||% NA
-            member_rows <- rbind(member_rows, r)
-            auto_rerun <- c(auto_rerun, setdiff(auto_samples_using(con, members[[m]]), rv$updating$ID))
-          }
-          if (any(rv$data$assemble_lock[rv$data$ID %in% auto_rerun] %in% 1)) {
-            auto_locked_alert()
-            return()
-          }
-          old <- rv$assemble_opts[rv$assemble_opts$assemble_opts == input$assemble_opts, ]
-          auto <- auto_members_set(old$auto_members[1], unname(members),
-                                   old$auto_next_block[1] %|NA|% 1L)
-        }
-        opts_row <- data.frame(
-          assemble_opts = req(input$assemble_opts),
-          cpus = req(input$assemble_opts_cpus),
-          memory = req(input$assemble_opts_memory),
-          getOrganelle = req(input$getOrganelle),
-          seeds_db = req(input$seeds_db),
-          labels_db = req(input$labels_db),
-          assembler = req(input$assembler),
-          mitofinder_db = req(input$mf_db),
-          mitofinder = req(input$mitofinder),
-          max_paths = as.integer(req(input$max_paths)),
-          max_scaffolds = as.integer(req(input$max_scaffolds)),
-          min_assembly_length = as.integer(req(input$min_assembly_length)),
-          join_scaffolds = as.integer(isTRUE(input$join_scaffolds)),
-          maptoref_ref = NA_character_,
-          maptoref_mapper = input$maptoref_mapper %||% "bowtie2",
-          maptoref = if (nzchar(trimws(input$maptoref %||% ""))) {
-            input$maptoref
-          } else {
-            .mtr_mapper_defaults[[input$maptoref_mapper %||% "bowtie2"]]
-          },
-          maptoref_consensus = if (nzchar(trimws(input$maptoref_consensus %||% ""))) {
-            input$maptoref_consensus
-          } else {
-            .mtr_default_consensus
-          },
-          maptoref_iter = as.integer(input$maptoref_iter %||% 5L) %|NA|% 5L,
-          maptoref_topology = NA_character_,
-          mitoz = if (identical(input$assembler, "MitoZ") &&
-                      nzchar(trimws(input$mitoz %||% ""))) {
-            input$mitoz
-          } else {
-            .mitoz_default
-          },
-          mitoz_clade = if (identical(input$assembler, "MitoZ")) {
-            input$mitoz_clade
-          } else {
-            NA_character_
-          }
-        )
-        if (!is.null(auto)) {
-          opts_row$auto_members <- auto$members
-          opts_row$auto_next_block <- auto$next_block
-        }
-        if (is.null(auto)) {
-          dplyr::tbl(con, "assemble_opts") |>
-            dplyr::rows_upsert(
-              opts_row,
-              in_place = TRUE,
-              copy = TRUE,
-              by = "assemble_opts"
-            )
-        } else {
-          auto_tabs_save(con, opts_row, member_rows)
-        }
-        rv$assemble_opts <- dplyr::tbl(session$userData$con, "assemble_opts") |>
-          dplyr::collect()
+      many <- length(on) >= 2L
+      multi <- input$multi_name %||% ""
+      min_len <- input$multi_min_len
+      st <- lapply(stats::setNames(nm = on), tab_state)
+      bad <- st[vapply(st, `[[`, "", "state") == "attention"]
+      why <- sprintf("%s: %s", names(bad), vapply(bad, `[[`, "", "reason"))
+      if (many) {
+        p <- opts_name_problem(multi, "Auto", o)
+        if (!nzchar(p) && (length(min_len) != 1L || is.na(min_len))) p <- "Min assembly length is not set."
+        if (nzchar(p)) why <- c(why, paste0("Multi-method set: ", p))
       }
-      ## Update Assembly Table ----
-      # Captured before the write, rv$updating is cleared below. Indirect samples keep their set.
-      prior <- rv$updating |>
-        dplyr::select(dplyr::any_of(c("ID", "assemble_opts")))
-      upd_ids <- c(rv$updating$ID, rv$updating_indirect$ID)
-      auto_assign(session$userData$con, rv$updating$ID, input$assemble_opts,
-                  rerun = unique(c(rv$updating_indirect$ID, auto_rerun)))
+      if (length(why)) {
+        mp_alert(title = "Check assembly methods", text = paste(why, collapse = " "), type = "error")
+        return()
+      }
+      tabs <- lapply(stats::setNames(nm = on), function(m) list(short = opts_win[[m]] %||% "", vals = tab_vals(m)))
+      plan <- opts_save_plan(o, tabs, multi, min_len)
+      shown <- opts_shown(plan$target, if (many) "Auto" else on)
+      others <- if (plan$shared) setdiff(auto_samples_using(con, plan$target), sel) else character(0)
+      rerun <- unique(c(unlist(lapply(plan$changed, function(s) setdiff(auto_samples_using(con, s), sel))), others))
+      a <- DBI::dbGetQuery(con, "SELECT ID, assemble_opts, auto_set, auto_pick, assemble_lock FROM assemble")
+      if (any(a$assemble_lock[a$ID %in% rerun] %in% 1)) {
+        rv$multi_ok <- rv$picked_ok <- NULL
+        auto_locked_alert()
+        return()
+      }
+      if (length(others) && !isTRUE(rv$multi_ok)) {
+        picked <- auto_picked_count(con, others)
+        mp_confirm("save_multi_confirm", title = "Change a shared multi-method set",
+                   text = paste0(shown, " is also used by ", mp_n(length(others), "sample"),
+                                 " outside the current selection. They will run again with the new settings.",
+                                 if (picked > 0L) paste0(" ", auto_picked_msg(picked))),
+                   action_label = "Continue")
+        return()
+      }
+      picked <- auto_picked_count(con, sel, waiting = !many)
+      if (picked > 0L && !isTRUE(rv$picked_ok)) {
+        mp_confirm("save_picked_confirm",
+                   title = if (many) "Run as multi-method again" else "Run with one method",
+                   text = if (many) auto_picked_msg(picked) else paste0(
+                     if (picked == 1L) "This sample" else paste("These", picked, "samples"),
+                     " will run again with this one method. Results from the other methods will no longer be offered."
+                   ),
+                   action_label = "Continue")
+        return()
+      }
+      rv$multi_ok <- rv$picked_ok <- NULL
+      a <- a[a$ID %in% sel, ]
+      ids <- if (is.null(plan$auto) && !NROW(plan$rows)) {
+        a$ID[!(a$assemble_opts %in% plan$target & is.na(a$auto_pick) &
+                 (if (many) a$auto_set %in% plan$target else is.na(a$auto_set)))]
+      } else sel
+      saved <- tryCatch({
+        opts_save_write(con, plan, ids, rerun, detach = !many)
+        TRUE
+      }, error = function(e) {
+        mp_alert("Not saved", paste("Nothing was changed.", conditionMessage(e)), type = "error")
+        FALSE
+      })
+      if (!saved) return()
+      rv$assemble_opts <- dplyr::tbl(con, "assemble_opts") |> dplyr::collect()
       # Re-read rather than patch: the set's assembler and the MapToRef ref
       # cell both depend on the new assignment.
       rv$data <- fetch_data()
       ## Flag samples with no output under the new parameter set ----
       dir_out <- session$userData$dir_out
-      unpublished <- prior |> dplyr::slice(0)
-      if (nrow(prior) > 0L && "assemble_opts" %in% names(prior) &&
-          length(dir_out) == 1L && !is.na(dir_out) && nzchar(dir_out)) {
-        unpublished <- prior |>
-          dplyr::filter(
-            assemble_opts != input$assemble_opts,
-            !dir.exists(assemble_out_dir(dir_out, ID, input$assemble_opts))
-          )
+      unpublished <- a[0, ]
+      if (length(dir_out) == 1L && !is.na(dir_out) && nzchar(dir_out)) {
+        unpublished <- a[a$ID %in% ids & !a$assemble_opts %in% plan$target &
+                           !dir.exists(assemble_out_dir(dir_out, a$ID, plan$target)), ]
       }
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_assemble_table")
-      n_set <- sum(rv$data$ID %in% upd_ids & rv$data$assemble_opts %in% input$assemble_opts)
-      if (n_set > 0L) mp_opts_saved_toast(n_set, input$assemble_opts)
-      if (length(upd_ids) > n_set) {
-        mp_toast(paste0(mp_n(length(upd_ids) - n_set, "sample"),
-                        " will run as Auto again and set to Ready to run."))
-      }
-      n_other <- length(setdiff(auto_rerun, upd_ids))
-      if (n_other > 0L) mp_toast(paste0(mp_n(n_other, "other sample"), " set to run again."))
+      if (length(ids)) mp_opts_saved_toast(length(ids), shown)
+      if (length(rerun)) mp_toast(paste0(mp_n(length(rerun), "other sample"), " set to run again."))
       if (nrow(unpublished) > 0L) {
-        shown <- unpublished |> dplyr::slice(seq_len(min(nrow(unpublished), 10)))
-        items <- lapply(seq_len(nrow(shown)), function(i) {
+        old <- unpublished |> utils::head(10)
+        items <- lapply(seq_len(nrow(old)), function(i) {
           shiny::tags$li(
-            shiny::tags$b(shown$ID[i]),
+            shiny::tags$b(old$ID[i]),
             " previously used ",
-            shiny::tags$code(shown$assemble_opts[i])
+            shiny::tags$code(opts_shown(old$assemble_opts[i], o$assembler[match(old$assemble_opts[i], o$assemble_opts)]))
           )
         })
-        if (nrow(unpublished) > nrow(shown)) {
+        if (nrow(unpublished) > nrow(old)) {
           items <- c(items, list(shiny::tags$li(
-            paste0("... and ", nrow(unpublished) - nrow(shown), " more")
+            paste0("... and ", nrow(unpublished) - nrow(old), " more")
           )))
         }
         mp_alert(
@@ -1409,7 +1148,7 @@ assemble_server <- function(id) {
           text = shiny::tags$div(
             shiny::tags$p(
               "These samples are now assigned to parameter set ",
-              shiny::tags$code(input$assemble_opts),
+              shiny::tags$code(shown),
               ", which has no assembly output on disk:"
             ),
             shiny::tags$ul(items),
@@ -1648,18 +1387,20 @@ assemble_server <- function(id) {
       blast_hits_modal(rv)
     })
 
-    # Compare and pick (Auto) ----
+    # Compare and pick (multi-method) ----
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
       rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id)
       auto_compare_modal(rv$auto_cmp, rv$auto_id)
     })
     observeEvent(input$auto_use, ignoreInit = T, {
-      rv$auto_use_set <- rv$auto_cmp$set[as.numeric(input$auto_use)]
+      i <- as.numeric(input$auto_use)
+      rv$auto_use_set <- rv$auto_cmp$set[i]
+      rv$auto_use_shown <- opts_shown(rv$auto_use_set, rv$auto_cmp$assembler[i])
       mp_confirm("auto_use_confirm", title = "Use this result",
-                 text = paste0("Keep the result of '", rv$auto_use_set, "' for ", rv$auto_id,
+                 text = paste0("Keep the result of '", rv$auto_use_shown, "' for ", rv$auto_id,
                                "? The other results are removed from its records. ",
-                               "To pick again later, the sample has to run as Auto again."),
+                               "To pick again later, the sample has to run as multi-method again."),
                  action_label = "Use this")
     })
     observeEvent(input$auto_use_confirm, {
@@ -1679,7 +1420,7 @@ assemble_server <- function(id) {
       removeModal()
       trigger("refresh_assemble")
       if (is.null(warn)) {
-        mp_toast(paste0(rv$auto_id, " now uses '", rv$auto_use_set, "'."), type = "success")
+        mp_toast(paste0(rv$auto_id, " now uses '", rv$auto_use_shown, "'."), type = "success")
       } else {
         mp_alert("Picked, with a problem", warn, type = "warning")
       }
@@ -1687,7 +1428,7 @@ assemble_server <- function(id) {
 
     # CSV Export ----
     .export_cols_drop <- c("ignore_flags", "min_assembly_length", "output", "view", "blast_hits", "poor_blast_ref",
-                           "auto_n")
+                           "auto_n", "assemble_opts_shown")
 
     observe({
       shinyjs::toggleState("export_selected", condition = length(selected()) > 0)

@@ -26,8 +26,8 @@ MitoPilot can build a mitogenome from your reads in four ways. Three of them,
 [MitoZ](https://github.com/linzhi2013/MitoZ), assemble the genome
 *de novo* from read overlaps, with no prior model of the sequence. The fourth,
 **MapToRef**, aligns the reads to a reference mitogenome you supply and builds a
-consensus sequence from the read pileup. **Auto** runs several of the
-*de novo* methods side by side and lets you keep the best result.
+consensus sequence from the read pileup. A **multi-method set** runs two or
+more of the *de novo* methods side by side and lets you keep the best result.
 
 The method is chosen per sample in the **Assembly Opts.** window of the Assemble
 module, or for the whole project with the `assembler` argument of
@@ -202,30 +202,48 @@ the reference and consensus sequences, and, below 1,000 bp of zoom, the individu
 reads with mismatches, indels, and strand. If you change a sample's reference 
 after it has run, the window flags the change and the sample is re-queued.
 
-## Auto
+## Multi-method sets
 
-Auto is for samples where you are not sure which assembler suits your data. It
-runs several option sets on the same reads at the same time, takes every result
-through read depth and the GenBank search, and lets you keep one. It is a way to
-compare methods from the start, not a rescue for failed samples.
+A multi-method set is for samples where you are not sure which assembler suits
+your data. It runs two or more methods on the same reads at the same time, takes
+every result through read depth and the GenBank search, and lets you keep one.
+It is a way to compare methods from the start, not a rescue for failed samples.
 
-**Setting it up.** In the Assembly options window, type a new set name and pick
-**Auto** as the assembler. Each method, GetOrganelle, MitoFinder, and MitoZ, has
-its own tab. In a tab, tick the box to include that method, then choose one of
-its saved parameter sets, or type a new name to create one from the default
-values. To change a saved set, tick **Edit** at the top of the window, then the tab's **Edit** box. If other samples use
-that set, the window says how many, and saving your changes sets them to run
-again. Each tab shows a status: Ready, Needs attention (with the reason), or
-Off. You can save once at least two tabs are Ready and no included tab needs
-attention; new and edited sets are saved together with the Auto set. Auto takes
-one set per method. MapToRef cannot be part of Auto, and each set needs a
-maximum number of assembly paths of 99 or less. Auto is not available in
-projects that start from your own assemblies. The Auto set's **Min assembly
-length** applies to every result, and everything else comes from each chosen
-set. Then assign the Auto set to samples like any other set.
+**The Assembly options window.** The window has one tab per method:
+GetOrganelle, MitoFinder, MitoZ, and MapToRef. In a tab, tick **Use** to
+include that method, then pick one of its saved parameter sets, or type a new
+name to create one from the project's default values. A saved set's fields are
+read-only until you tick that tab's **Edit** box. If other samples use that set,
+the window says how many, and saving your changes sets them to run again. Each
+tab shows a status: On, Needs attention (with the reason), or Off. Switching
+tabs keeps what you typed.
 
-**Picking a result.** When the run finishes, an Auto sample's notes read
-"Auto: 2 results, pick one", and its row has a **Compare and pick** button in
+**Setting it up.** Turn on two or more methods. The **Multi-method set name**
+box at the top of the window then comes into use: pick an existing multi-method
+set, or type a new name to create one. Its **Min assembly length** applies to
+every result, and everything else comes from each method's set. **Save** writes
+new and edited sets together with the multi-method set and assigns it to the
+selected samples. Save is blocked while a tab that is on needs attention. A
+multi-method set takes one set per method, and each needs a maximum number of
+assembly paths of 99 or less. MapToRef cannot be part of a multi-method set:
+turning it on turns the other methods off. Multi-method sets are not available
+in projects that start from your own assemblies. With only one method on, Save
+assigns that method's set to the samples directly.
+
+If you change the methods or the **Min assembly length** of a multi-method set
+that other samples use, Save says how many and asks first; those samples then
+run again with the new settings.
+
+**Set names.** Each method keeps its own list of set names, so `fast` can be
+both a GetOrganelle set and a MitoZ set. The Assemble table and the window's
+messages show a set with its method in front, such as `GetOrganelle-default`,
+`MitoZ-fast`, or `Multi-fish_trio`; inside a tab you see and type only the
+short name. Output folders use the stored name: a set made in this window is
+stored with its method in front (folder `MitoZ-fast`), and sets from older
+projects keep their original name and folder.
+
+**Picking a result.** When the run finishes, a multi-method sample's notes read
+"Multi: 2 results, pick one", and its row has a **Compare and pick** button in
 place of the usual buttons. The window lists each set's result: pieces, lengths,
 circular or linear, mean read depth, closest GenBank relative and identity, and
 notes. A set that failed is listed with the reason, and the other results stay
@@ -237,25 +255,28 @@ sample's reference is chosen across all results, so it can differ from a run of
 the kept set alone; change it with **Set as reference** if needed.
 
 **Changing the pick.** The assembly details window of a picked sample has a
-**Change the pick** button. It sets the sample back to Ready to run as Auto;
-pick again after the next update. With resume on, the assembly steps come from
+**Change the pick** button. It sets the sample back to Ready to run as
+multi-method; pick again after the next update. With resume on, the assembly steps come from
 the cache, so this is quick. Edits made to the earlier pick are lost. If the sample still shows "In progress"
 after the rerun, run the update again. Editing an
-option set that is part of an Auto set also sends the samples using it back to
-Ready to run, after a warning.
+option set that is part of a multi-method set also sends the samples using it
+back to Ready to run, after a warning. Opening the Assembly options of a picked
+sample shows which result was picked; saving with two or more methods on runs it
+as multi-method again, and saving with one method on makes it an ordinary sample
+on that method's set and runs it again.
 
 **Costs.**
 
-- Every chosen set runs on every Auto sample, so expect the time and disk of
+- Every chosen set runs on every multi-method sample, so expect the time and disk of
   all of them. Each result keeps its own files, reads archive included, in
   `out/<ID>/assemble/<set>/`. The GenBank search takes longer with more results.
 - No scaffold joining before a pick, so a fragmented result is compared
   unjoined. Redo the join after picking if needed.
-- Path numbers show which set a result came from: each set in the Auto set
-  gets its own hundred, so the first set's paths are 101, 102, and so on, the
+- Path numbers show which set a result came from: each set in the multi-method
+  set gets its own hundred, so the first set's paths are 101, 102, and so on, the
   second set's 201, and so on. A set added later gets the next free hundred.
   Results keep these numbers after the pick.
-- Read depth for every Auto result comes from all trimmed reads, so GetOrganelle
+- Read depth for every multi-method result comes from all trimmed reads, so GetOrganelle
   depth differs from an ordinary GetOrganelle run, which counts only the reads
   GetOrganelle recruited.
 
@@ -263,8 +284,8 @@ Ready to run, after a warning.
 
 Options are saved as named sets, and each sample points at one, so a project can
 use GetOrganelle for most samples and MitoFinder, MitoZ, or MapToRef for the
-difficult ones. Make a second set in the Assembly options (tick **Edit**, change the
-assembler, give the set a new **Parameter set name**, click **Save**), then
-assign it to the samples that need it. The MapToRef reference is still set per
-sample. See the [Assemble walkthrough](Test-Project-Assemble.html#set-the-options)
-for the options window.
+difficult ones. Select the samples that need another method, open their
+Assembly options, and in that method's tab tick **Use** and turn the other
+methods off. Pick one of its sets (tick **Edit** to change a saved one) or type a
+new **Parameter set name**, change what you need, and click **Save**. The
+MapToRef reference is still set per sample.

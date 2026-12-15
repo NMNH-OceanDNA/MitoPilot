@@ -81,7 +81,8 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::mutate(
       blast_ref_status = poor_blast_ref,
       blast_hits = dplyr::if_else(assemble_switch > 1, "All BLAST Hits", NA_character_),
-      maptoref_ref = mtr_display_ref(assembler, maptoref_ref, maptoref_topology)
+      maptoref_ref = mtr_display_ref(assembler, maptoref_ref, maptoref_topology),
+      assemble_opts_shown = opts_shown(assemble_opts, assembler)
     )
 
   out |>
@@ -91,6 +92,7 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
       ID,
       Taxon,
       pre_opts,
+      assemble_opts_shown,
       assemble_opts,
       blast_opts,
       maptoref_ref,
@@ -222,221 +224,213 @@ pre_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
 
 #' Method-specific assembly inputs followed by the shared rows
 #'
-#' Returns a tagList of two parts: the inputs for `methods` (after a CPUs and
-#' Memory row when `resources`), then the shared rows: [[1]] method fields,
-#' [[2]] shared rows.
+#' Returns a tagList: a CPUs and Memory row, the inputs for `methods`, then the
+#' shared rows.
 #'
 #' @noRd
-assemble_method_fields <- function(ns, current,
-                                    methods = c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ"),
-                                    prefix = "", resources = FALSE) {
+assemble_method_fields <- function(ns, current, methods, prefix) {
   id <- function(x) ns(paste0(prefix, x))
   has <- function(m) m %in% methods
   tagList(
-    tagList(
-      if (resources) div(
-        style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
-        div(
-          style = "flex: 1",
-          numericInput(
-            id("assemble_opts_cpus"), "CPUs:",
-            width = "100%",
-            value = current$cpus %||% numeric(0)
-          ) |> shinyjs::disabled()
-        ),
-        div(
-          style = "flex: 1",
-          numericInput(
-            id("assemble_opts_memory"), "Memory (GB):",
-            width = "100%",
-            value = current$memory %||% numeric(0)
-          ) |> shinyjs::disabled()
-        )
-      ),
-      if (has("MitoFinder")) tagList(
-        textInput(
-          id("mitofinder"),
-          label = tagList("MitoFinder options:", tool_help_icon("mitofinder", prefix = prefix)),
-          value = current$mitofinder %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(opts_help(
-            "Extra command-line flags passed to MitoFinder.",
-            href = "https://github.com/RemiAllio/MitoFinder",
-            id = id("help_mitofinder"), nested = TRUE)),
-        textInput(
-          id("mf_db"),
-          label = "MitoFinder database:",
-          value = current$mitofinder_db %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(opts_help(
-            "Path to the MitoFinder reference database (GenBank .gb format) ",
-            "used to seed the assembly.",
-            href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
-            id = id("help_mf_db"), nested = TRUE))
-      ),
-      if (has("MitoZ")) tagList(
-        selectizeInput(
-          id("mitoz_clade"),
-          label = mp_help_label("MitoZ animal group:", mp_help_bullets(
-            "MitoZ only supports the groups listed here. It does not support cnidarians, ctenophores, or flatworms.",
-            "A wrong group makes MitoZ discard the real genome, so pick the closest match.",
-            "Tunicates may assemble poorly."
-          )),
-          choices = c("", .mitoz_clades),
-          selected = if (identical(current$assembler, "MitoZ")) current$mitoz_clade else "",
+    div(
+      style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
+      div(
+        style = "flex: 1",
+        numericInput(
+          id("assemble_opts_cpus"), "CPUs:",
           width = "100%",
-          options = list(placeholder = "Pick an animal group", create = FALSE,
-                         maxItems = 1)
-        ) |> shinyjs::disabled(),
-        textInput(
-          id("mitoz"),
-          label = mp_help_label("MitoZ options:", mp_help_bullets(
-            "Extra command-line flags passed to MitoZ.",
-            "If a sample fails, try adding --slow_search or --min_abundance."
-          )),
-          value = current$mitoz %||% .mitoz_default,
-          width = "100%"
+          value = current$cpus %||% numeric(0)
         ) |> shinyjs::disabled()
       ),
-      if (has("GetOrganelle")) tagList(
-        textInput(
-          id("getOrganelle"),
-          label = tagList("GetOrganelle options:", tool_help_icon("getOrganelle", prefix = prefix)),
-          value = current$getOrganelle %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(opts_help(
-            "Extra command-line flags passed to GetOrganelle.",
-            href = "https://github.com/Kinggerm/GetOrganelle/wiki",
-            id = id("help_getOrganelle"), nested = TRUE)),
-        textInput(
-          id("seeds_db"),
-          label = "GetOrganelle seed database:",
-          value = current$seeds_db %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(opts_help(
-            "Seed database: reference sequences GetOrganelle uses to start ",
-            "recruiting mitochondrial reads.",
-            href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
-            id = id("help_seeds_db"), nested = TRUE)),
-        textInput(
-          id("labels_db"),
-          label = "GetOrganelle label database:",
-          value = current$labels_db %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(opts_help(
-            "Label database: reference genes GetOrganelle uses to identify ",
-            "and extend mitochondrial contigs.",
-            href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
-            id = id("help_labels_db"), nested = TRUE))
-      ),
-      if (has("MapToRef")) tagList(
-        selectInput(
-          id("maptoref_mapper"),
-          label = mp_help_label("MapToRef mapper:", mp_help_bullets(
-            "bowtie2 and bwa-mem: modern reads.",
-            "bwa-aln: short or damaged reads (ancient DNA, degraded museum tissue).",
-            "First pass maps to your reference with relaxed seeding, so a distant reference still recruits reads.",
-            "Later passes map to the sample's own consensus, with the options as given."
-          )),
-          choices = c("bowtie2", "bwa-mem", "bwa-aln"),
-          selected = current$maptoref_mapper %||% "bowtie2",
-          width = "100%"
-        ) |> shinyjs::disabled(),
-        textInput(
-          id("maptoref"),
-          label = tagList(
-            "MapToRef mapper options:",
-            mtr_mapper_help(current$maptoref_mapper %||% "bowtie2", ns)
-          ),
-          value = current$maptoref %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled() |>
-          tagAppendChild(mtr_mapper_help_text(current$maptoref_mapper %||% "bowtie2", ns)),
-        textInput(
-          id("maptoref_consensus"),
-          label = tagList("MapToRef samtools consensus options:",
-                          tool_help_icon("samtools-consensus", intro = tagList(HTML(mp_help_bullets(
-                            "Flags passed to samtools consensus.",
-                            "-d: depth below which a site is called N. --min-BQ: lowest base quality counted.",
-                            "Options MitoPilot sets itself are refused."
-                          )), tags$a(href = "https://www.htslib.org/doc/samtools-consensus.html",
-                                     target = "_blank", rel = "noopener", "Learn more")))),
-          value = current$maptoref_consensus %||% character(0),
-          width = "100%"
-        ) |> shinyjs::disabled(),
+      div(
+        style = "flex: 1",
         numericInput(
-          id("maptoref_iter"),
-          label = mp_help_label("Maximum passes:", mp_help_bullets(
-            "How many times reads are re-mapped to the new consensus.",
-            "Stops early when the sequence stops changing.",
-            "Distant reference: try 10 to 25."
-          )),
-          value = current$maptoref_iter %||% 5,
-          min = 1, step = 1,
-          width = "100%"
+          id("assemble_opts_memory"), "Memory (GB):",
+          width = "100%",
+          value = current$memory %||% numeric(0)
         ) |> shinyjs::disabled()
       )
     ),
-    tagList(
+    if (has("MitoFinder")) tagList(
+      textInput(
+        id("mitofinder"),
+        label = tagList("MitoFinder options:", tool_help_icon("mitofinder", prefix = prefix)),
+        value = current$mitofinder %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(opts_help(
+          "Extra command-line flags passed to MitoFinder.",
+          href = "https://github.com/RemiAllio/MitoFinder", nested = TRUE)),
+      textInput(
+        id("mf_db"),
+        label = "MitoFinder database:",
+        value = current$mitofinder_db %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(opts_help(
+          "Path to the MitoFinder reference database (GenBank .gb format) ",
+          "used to seed the assembly.",
+          href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
+          id = id("help_mf_db"), nested = TRUE))
+    ),
+    if (has("MitoZ")) tagList(
+      selectizeInput(
+        id("mitoz_clade"),
+        label = mp_help_label("MitoZ animal group:", mp_help_bullets(
+          "MitoZ only supports the groups listed here. It does not support cnidarians, ctenophores, or flatworms.",
+          "A wrong group makes MitoZ discard the real genome, so pick the closest match.",
+          "Tunicates may assemble poorly."
+        )),
+        choices = c("", .mitoz_clades),
+        selected = if (identical(current$assembler, "MitoZ")) current$mitoz_clade %||% NA %|NA|% "" else "",
+        width = "100%",
+        options = list(placeholder = "Pick an animal group", create = FALSE,
+                       maxItems = 1)
+      ) |> shinyjs::disabled(),
+      textInput(
+        id("mitoz"),
+        label = tagList("MitoZ options:", tool_help_icon("mitoz", intro = tagList(HTML(mp_help_bullets(
+          "Extra command-line flags passed to MitoZ.",
+          "If a sample fails, try adding --slow_search or --min_abundance."
+        ))), prefix = prefix)),
+        value = current$mitoz %||% NA %|NA|% .mitoz_default,
+        width = "100%"
+      ) |> shinyjs::disabled()
+    ),
+    if (has("GetOrganelle")) tagList(
+      textInput(
+        id("getOrganelle"),
+        label = tagList("GetOrganelle options:", tool_help_icon("getOrganelle", prefix = prefix)),
+        value = current$getOrganelle %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(opts_help(
+          "Extra command-line flags passed to GetOrganelle.",
+          href = "https://github.com/Kinggerm/GetOrganelle/wiki", nested = TRUE)),
+      textInput(
+        id("seeds_db"),
+        label = "GetOrganelle seed database:",
+        value = current$seeds_db %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(opts_help(
+          "Seed database: reference sequences GetOrganelle uses to start ",
+          "recruiting mitochondrial reads.",
+          href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
+          id = id("help_seeds_db"), nested = TRUE)),
+      textInput(
+        id("labels_db"),
+        label = "GetOrganelle label database:",
+        value = current$labels_db %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(opts_help(
+          "Label database: reference genes GetOrganelle uses to identify ",
+          "and extend mitochondrial contigs.",
+          href = "https://nmnh-oceandna.github.io/MitoPilot/articles/custom_dbs.html",
+          id = id("help_labels_db"), nested = TRUE))
+    ),
+    if (has("MapToRef")) tagList(
+      selectInput(
+        id("maptoref_mapper"),
+        label = mp_help_label("MapToRef mapper:", mp_help_bullets(
+          "bowtie2 and bwa-mem: modern reads.",
+          "bwa-aln: short or damaged reads (ancient DNA, degraded museum tissue).",
+          "First pass maps to your reference with relaxed seeding, so a distant reference still recruits reads.",
+          "Later passes map to the sample's own consensus, with the options as given."
+        )),
+        choices = c("bowtie2", "bwa-mem", "bwa-aln"),
+        selected = current$maptoref_mapper %||% NA %|NA|% "bowtie2",
+        width = "100%"
+      ) |> shinyjs::disabled(),
+      textInput(
+        id("maptoref"),
+        label = tagList(
+          "MapToRef mapper options:",
+          mtr_mapper_help(current$maptoref_mapper %||% NA %|NA|% "bowtie2", ns, prefix)
+        ),
+        value = current$maptoref %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled() |>
+        tagAppendChild(mtr_mapper_help_text(current$maptoref_mapper %||% NA %|NA|% "bowtie2", ns, prefix)),
+      textInput(
+        id("maptoref_consensus"),
+        label = tagList("MapToRef samtools consensus options:",
+                        tool_help_icon("samtools-consensus", intro = tagList(HTML(mp_help_bullets(
+                          "Flags passed to samtools consensus.",
+                          "-d: depth below which a site is called N. --min-BQ: lowest base quality counted.",
+                          "Options MitoPilot sets itself are refused."
+                        )), tags$a(href = "https://www.htslib.org/doc/samtools-consensus.html",
+                                   target = "_blank", rel = "noopener", "Learn more")),
+                                        prefix = prefix)),
+        value = current$maptoref_consensus %||% character(0),
+        width = "100%"
+      ) |> shinyjs::disabled(),
+      numericInput(
+        id("maptoref_iter"),
+        label = mp_help_label("Maximum passes:", mp_help_bullets(
+          "How many times reads are re-mapped to the new consensus.",
+          "Stops early when the sequence stops changing.",
+          "Distant reference: try 10 to 25."
+        )),
+        value = current$maptoref_iter %||% NA %|NA|% 5,
+        min = 1, step = 1,
+        width = "100%"
+      ) |> shinyjs::disabled()
+    ),
+    div(
+      style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
       div(
-        id = id("max_row"),
+        style = "flex: 1",
+        numericInput(
+          id("max_paths"), "Max assembly paths:",
+          width = "100%",
+          min = 1,
+          step = 1,
+          value = current$max_paths %||% 10
+        ) |> shinyjs::disabled()
+      ),
+      div(
+        style = "flex: 1",
+        numericInput(
+          id("max_scaffolds"), "Max scaffolds:",
+          width = "100%",
+          min = 1,
+          step = 1,
+          value = current$max_scaffolds %||% 10
+        ) |> shinyjs::disabled()
+      )
+    ),
+    opts_help("Samples above the max paths or max scaffolds threshold are ",
+              "marked as failed."),
+    div(
+      id = id("min_len_row"),
+      div(
         style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
         div(
           style = "flex: 1",
           numericInput(
-            id("max_paths"), "Max assembly paths:",
+            id("min_assembly_length"), "Min assembly length (bp):",
             width = "100%",
             min = 1,
             step = 1,
-            value = current$max_paths %||% 10
-          ) |> shinyjs::disabled()
-        ),
-        div(
-          style = "flex: 1",
-          numericInput(
-            id("max_scaffolds"), "Max scaffolds:",
-            width = "100%",
-            min = 1,
-            step = 1,
-            value = current$max_scaffolds %||% 10
+            value = current$min_assembly_length %||% 500
           ) |> shinyjs::disabled()
         )
       ),
-      opts_help("Samples above the max paths or max scaffolds threshold are ",
-                "marked as failed.", id = id("help_max")),
-      if (prefix == "") tagList(
-        div(
-          style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
-          div(
-            style = "flex: 1",
-            numericInput(
-              id("min_assembly_length"), "Min assembly length (bp):",
-              width = "100%",
-              min = 1,
-              step = 1,
-              value = current$min_assembly_length %||% 500
-            ) |> shinyjs::disabled()
-          )
-        ),
-        opts_help("Scaffolds shorter than this threshold are stored, but left ",
-                  "out of any further processing.")
-      ),
-      mp_check_help(
-        mp_checkbox(
-          id("join_scaffolds"),
-          label = "Automatically join multi-scaffold assemblies (Path 0)",
-          value = as.logical(current$join_scaffolds %||% 0)
-        ) |> shinyjs::disabled(),
-        "On: an assembly split into several scaffolds on one path is ordered against the reference and joined into Path 0.",
-        "Only when the scaffolds share a BLAST hit.",
-        "The join editor in Assembly details works with this on or off.",
-        label = "Automatically join multi-scaffold assemblies"
-      ) |> tagAppendAttributes(id = id("join_box"))
+      opts_help("Scaffolds shorter than this threshold are stored, but left ",
+                "out of any further processing.")
+    ),
+    mp_check_help(
+      mp_checkbox(
+        id("join_scaffolds"),
+        label = "Automatically join multi-scaffold assemblies (Path 0)",
+        value = as.logical(current$join_scaffolds %||% 0)
+      ) |> shinyjs::disabled(),
+      "On: an assembly split into several scaffolds on one path is ordered against the reference and joined into Path 0.",
+      "Only when the scaffolds share a BLAST hit.",
+      "The join editor in Assembly details works with this on or off.",
+      label = "Automatically join multi-scaffold assemblies"
     )
   )
 }
@@ -449,140 +443,7 @@ assemble_method_fields <- function(ns, current,
 #' @noRd
 assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
   ns <- session$ns
-
-  current <- list()
-  if (length(unique(rv$updating$assemble_opts)) == 1) {
-    current <- rv$assemble_opts[rv$assemble_opts$assemble_opts == rv$updating$assemble_opts[1], ]
-    tab_sets <- auto_tab_sets(rv$assemble_opts, current$auto_members[1])
-    fields <- assemble_method_fields(ns, current)
-
-    showModal(
-      modalDialog(
-        title = mp_modal_title(
-          paste("Assembly options for", mp_n(nrow(rv$updating), "sample"))
-        ),
-        div(
-          style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
-          selectizeInput(
-            ns("assemble_opts"),
-            label = mp_pset_label(),
-            choices = rv$assemble_opts$assemble_opts,
-            selected = current$assemble_opts,
-            options = list(
-              create = TRUE,
-              maxItems = 1
-            )
-          ),
-          div(
-            class = "form-group shiny-input-container mp-opts-checkbox",
-            mp_checkbox(ns("edit_assemble_opts"), label = "Edit", value = FALSE)
-          )
-        ),
-        div(
-          id = ns("res_row"),
-          style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
-          div(
-            style = "flex: 1",
-            numericInput(
-              ns("assemble_opts_cpus"), "CPUs:",
-              width = "100%",
-              value = current$cpus %||% numeric(0)
-            ) |> shinyjs::disabled()
-          ),
-          div(
-            style = "flex: 1",
-            numericInput(
-              ns("assemble_opts_memory"), "Memory (GB):",
-              width = "100%",
-              value = current$memory %||% numeric(0)
-            ) |> shinyjs::disabled()
-          )
-        ),
-        # Assembler choice + its tool-specific options, boxed off.
-        div(
-          style = paste(
-            "border: 1px solid #ddd; border-radius: 6px;",
-            "padding: 12px 14px 4px; margin: 8px 0 14px;"
-          ),
-        tags$div(
-          style = "font-weight: bold; margin-bottom: 8px;",
-          mp_help_label("Assembler", mp_help_bullets(
-            tagList(
-              tags$a(href = "https://github.com/Kinggerm/GetOrganelle",
-                     target = "_blank", rel = "noopener", "GetOrganelle"),
-              " and ",
-              tags$a(href = "https://github.com/RemiAllio/MitoFinder",
-                     target = "_blank", rel = "noopener", "MitoFinder"),
-              " build the mitogenome from reads."),
-            tagList(
-              tags$a(href = "https://github.com/linzhi2013/MitoZ",
-                     target = "_blank", rel = "noopener", "MitoZ"),
-              " also builds it from reads, with no database; you pick the animal group."),
-            "MapToRef maps reads to a reference mitogenome you supply.",
-            "Auto runs several option sets on each sample so you can compare the results and keep one.",
-            "Options for the chosen tool appear below."
-          ))
-        ),
-        div(
-          style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
-          div(
-            style = "flex: 1",
-            selectizeInput(
-              ns("assembler"),
-              label = NULL,
-              choices = c("GetOrganelle", "MitoFinder", "MapToRef", "MitoZ", "Auto"),
-              selected = current$assembler %||% character(0),
-              width = "100%",
-              options = list(
-                create = FALSE,
-                maxItems = 1
-              )
-            ) |> shinyjs::disabled()
-          )
-        ),
-        div(
-          id = ns("auto_box"),
-          do.call(tabsetPanel, c(list(id = ns("auto_tabs")), lapply(names(tab_sets), function(m) {
-            auto_tab_panel(ns, rv$assemble_opts, m, tab_sets[[m]])
-          }))),
-          opts_help("Auto needs at least two methods.")
-        ),
-        fields[[1]]
-        ),
-        fields[[2]],
-        size = "m",
-        footer = mp_footer(primary = actionButton(ns("update_assemble_opts"), "Save"))
-      )
-    )
-
-    # Hide the non-selected assembler's inputs. Each help line lives inside its
-    # input's container, so hiding the input hides its help too - do NOT hide the
-    # help_* ids separately, or showing the input later won't bring the help back.
-    maptoref_ids <- c("maptoref_mapper",
-                      "maptoref", "maptoref_consensus", "maptoref_iter")
-    mitoz_ids <- c("mitoz", "mitoz_clade")
-    if(current$assembler == "GetOrganelle"){
-      shinyjs::hide(id = "mitofinder")
-      shinyjs::hide(id = "mf_db")
-      for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-    } else if(current$assembler == "MitoFinder"){
-      shinyjs::hide(id = "getOrganelle")
-      shinyjs::hide(id = "seeds_db")
-      shinyjs::hide(id = "labels_db")
-      for (i in c(maptoref_ids, mitoz_ids)) shinyjs::hide(id = i)
-    } else if(current$assembler == "MapToRef"){
-      shinyjs::hide(id = "getOrganelle")
-      shinyjs::hide(id = "seeds_db")
-      shinyjs::hide(id = "labels_db")
-      shinyjs::hide(id = "mitofinder")
-      shinyjs::hide(id = "mf_db")
-      for (i in mitoz_ids) shinyjs::hide(id = i)
-    } else if(current$assembler == "MitoZ"){
-      for (i in c("getOrganelle", "seeds_db", "labels_db", "mitofinder",
-                  "mf_db", maptoref_ids)) shinyjs::hide(id = i)
-    }
-    auto_fields_toggle(current$assembler)
-  } else {
+  if (length(unique(rv$updating$assemble_opts)) != 1) {
     mp_alert(
       title = "Multiple assembly parameter sets selected",
       text = paste(
@@ -591,53 +452,102 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
       ),
       type = "warning"
     )
+    return(invisible(NULL))
   }
+  opts <- rv$assemble_opts
+  set <- rv$updating$assemble_opts[1]
+  a <- unique(rv$updating[["auto_set"]])
+  st <- opts_window_state(opts, set, if (length(a) == 1L) a else NA)
+  many <- nrow(rv$updating) > 1L
+  note <- tags$p(id = ns("picked_note"), class = "mp-help-text", if (st$picked) paste0(
+    if (many) "These samples use the " else "This sample uses the ",
+    opts_shown(set, opts$assembler[opts$assemble_opts %in% set][1]), " result picked from ",
+    opts_shown(st$multi, "Auto"), ". Saving runs ", if (many) "them" else "it",
+    " as multi-method again and the pick is lost. To run one method only, turn the others off."
+  ))
+  showModal(
+    modalDialog(
+      title = mp_modal_title(
+        paste("Assembly options for", mp_n(nrow(rv$updating), "sample"))
+      ),
+      div(
+        id = ns("multi_box"),
+        div(
+          style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
+          div(
+            style = "flex: 2",
+            selectizeInput(
+              ns("multi_name"),
+              label = "Multi-method set name:",
+              choices = c("", opts_shorts(opts, "Auto")),
+              selected = opts_short(st$multi, "Auto") %|NA|% "",
+              width = "100%",
+              options = list(create = TRUE, maxItems = 1, placeholder = "type a new name to create")
+            ) |> shinyjs::disabled()
+          ),
+          div(
+            style = "flex: 1",
+            numericInput(
+              ns("multi_min_len"), "Min assembly length (bp):",
+              value = opts_multi_min_len(opts, st$multi),
+              min = 1, step = 1, width = "100%"
+            ) |> shinyjs::disabled()
+          )
+        ),
+        tags$p(id = ns("multi_hint"), class = "text-muted mp-help-text",
+               "Turn on two or more methods to use a multi-method set."),
+        tags$p(id = ns("multi_reason"), class = "mp-fg-warning")
+      ),
+      if (st$picked) note else shinyjs::hidden(note),
+      do.call(tabsetPanel, c(
+        list(id = ns("opts_tabs"), selected = names(which(st$on))[1] %|NA|% OPTS_METHODS[1]),
+        lapply(OPTS_METHODS, function(m) auto_tab_panel(ns, opts, m, st$sets[[m]], st$on[[m]]))
+      )),
+      size = "m",
+      footer = mp_footer(primary = actionButton(ns("update_assemble_opts"), "Save"))
+    )
+  )
+  invisible(st)
 }
 
-# Auto shows its member rows and only the minimum length; other assemblers hide the rows.
-auto_fields_toggle <- function(assembler) {
-  auto <- identical(assembler, "Auto")
-  shinyjs::toggle(id = "auto_box", condition = auto)
-  for (i in c("res_row", "max_row", "help_max", "join_box")) shinyjs::toggle(id = i, condition = !auto)
-  if (auto) {
-    for (i in c("getOrganelle", "seeds_db", "labels_db", "mitofinder", "mf_db", "mitoz",
-                "mitoz_clade", "maptoref_mapper", "maptoref", "maptoref_consensus",
-                "maptoref_iter")) shinyjs::hide(id = i)
-  }
+# Multi-method Min assembly length: the set's own value, else the project default row's
+opts_multi_min_len <- function(opts, multi) {
+  v <- opts$min_assembly_length[opts$assemble_opts %in% multi]
+  if (!length(v)) v <- opts$min_assembly_length[opts$assemble_opts %in% "default"]
+  c(v, NA)[1] %|NA|% 500
 }
 
-# One Auto method tab: Include, set picker, Edit, that method's fields, status lines.
-auto_tab_panel <- function(ns, opts, m, set) {
+# One method tab: Use, set picker, Edit, that method's fields, status line.
+# A method with no saved set offers a new "default" set.
+auto_tab_panel <- function(ns, opts, m, set, on) {
   id <- function(x) ns(paste0(x, m))
-  row <- if (is.na(set)) list() else opts[opts$assemble_opts %in% set, ]
-  fields <- assemble_method_fields(ns, row, methods = m, prefix = paste0("auto_", m, "_"),
-                                   resources = TRUE)
+  new <- is.na(set)
+  short <- if (new) "default" else opts_short(set, m)
+  row <- if (new) auto_tab_new_row(opts, m, opts_stored(short, m, opts)) else opts[opts$assemble_opts %in% set, ]
+  fields <- assemble_method_fields(ns, row, methods = m, prefix = paste0("opts_", m, "_"))
   tabPanel(
-    title = tags$span(id = id("auto_tab_"), m),
+    title = tags$span(id = id("opts_tab_"), m),
     value = m,
     div(
       style = "margin-top: 10px;",
-      mp_checkbox(id("auto_inc_"), label = paste("Include", m, "in Auto"),
-                  value = !is.na(set)) |> shinyjs::disabled()
+      mp_checkbox(id("opts_use_"), label = paste("Use", m), value = on)
     ),
     div(
       style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
       selectizeInput(
-        id("auto_set_"),
+        id("opts_set_"),
         label = mp_pset_label(),
-        choices = c("", opts$assemble_opts[opts$assembler %in% m]),
-        selected = set %|NA|% "",
+        choices = c(opts_shorts(opts, m), if (new) short),
+        selected = short,
         options = list(create = TRUE, maxItems = 1, placeholder = "type a new name to create")
-      ) |> shinyjs::disabled(),
+      ),
       div(
         class = "form-group shiny-input-container mp-opts-checkbox",
-        mp_checkbox(id("auto_edit_"), label = "Edit", value = FALSE) |> shinyjs::disabled()
+        mp_checkbox(id("opts_edit_"), label = "Edit", value = new)
       )
     ),
-    fields[[1]],
-    fields[[2]],
-    tags$p(id = id("auto_reason_"), class = "mp-fg-warning"),
-    tags$p(id = id("auto_note_"), class = "text-muted mp-help-text")
+    fields,
+    tags$p(id = id("opts_reason_"), class = "mp-fg-warning")
   )
 }
 
@@ -1018,7 +928,7 @@ refresh_assemble_summary <- function(con, id) {
   invisible(out)
 }
 
-#' "Compare and pick" window for one unpicked Auto sample
+#' "Compare and pick" window for one unpicked multi-method sample
 #'
 #' @param s [auto_candidates_summary()] of the sample
 #' @param id sample ID
@@ -1026,6 +936,7 @@ refresh_assemble_summary <- function(con, id) {
 #'
 #' @noRd
 auto_compare_modal <- function(s, id, session = getDefaultReactiveDomain()) {
+  s$set <- opts_shown(s$set, s$assembler)
   s$status <- unname(c(ok = "Usable", failed = "Failed", `no result` = "No result")[s$status])
   s <- cbind(use = ifelse(s$status == "Usable", "Use this", NA_character_), s)
   showModal(modalDialog(
@@ -1188,7 +1099,7 @@ assemble_lock_begin <- function(rv, rows, unit = "assembly",
       text = paste0(
         "Not locked: ", paste(unpicked, collapse = ", "), ". ",
         if (length(unpicked) == 1L) "This sample" else "These samples",
-        " ran as Auto, and no result has been picked yet. ",
+        " ran as multi-method, and no result has been picked yet. ",
         "Use Compare and pick in the Assemble table, then lock."
       ),
       type = "warning", session = session
@@ -1470,24 +1381,24 @@ assemble_table_status <- function(n_visible, n_total, n_selected, noun = "sample
 )
 
 #' @noRd
-mtr_mapper_help <- function(selected, ns) {
+mtr_mapper_help <- function(selected, ns, prefix = "") {
   tagList(lapply(names(.mtr_mapper_help_spec), function(m) {
     sp <- .mtr_mapper_help_spec[[m]]
     intro <- if (!is.null(sp$intro)) {
       tagList(sp$intro, " ", tags$a(href = sp$href, target = "_blank", rel = "noopener", "Learn more"))
     }
-    el <- tags$span(id = ns(paste0("help_icon_", m)), tool_help_icon(m, intro = intro))
+    el <- tags$span(id = ns(paste0(prefix, "help_icon_", m)), tool_help_icon(m, intro = intro, prefix = prefix))
     if (identical(m, selected)) el else shinyjs::hidden(el)
   }))
 }
 
 #' @noRd
-mtr_mapper_help_text <- function(selected, ns) {
+mtr_mapper_help_text <- function(selected, ns, prefix = "") {
   tagList(lapply(names(.mtr_mapper_help_spec), function(m) {
     sp <- .mtr_mapper_help_spec[[m]]
     if (is.null(sp$text)) return(NULL)
     el <- do.call(opts_help, c(as.list(sp$text), list(
-      href = sp$href, id = ns(paste0("help_maptoref_", m)), nested = TRUE)))
+      href = sp$href, id = ns(paste0(prefix, "help_maptoref_", m)), nested = TRUE)))
     if (identical(m, selected)) el else shinyjs::hidden(el)
   }))
 }

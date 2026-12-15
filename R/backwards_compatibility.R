@@ -2453,7 +2453,7 @@ schema_gaps <- function(con) {
       !has(all(c("auto_members", "auto_next_block") %in% DBI::dbListFields(con, "assemble_opts")) &&
              all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")) &&
              DBI::dbExistsTable(con, "auto_candidates"))) {
-    gaps <- c(gaps, "the project lacks the Auto assembly columns and 'auto_candidates' table")
+    gaps <- c(gaps, "the project lacks the multi-method assembly columns and 'auto_candidates' table")
   }
   if (!has(all(c("maptoref_ref", "maptoref_topology") %in% DBI::dbListFields(con, "assemble")))) {
     gaps <- c(gaps, "the assemble table lacks the per-sample MapToRef reference columns")

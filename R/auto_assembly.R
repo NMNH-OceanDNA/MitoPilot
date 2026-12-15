@@ -40,21 +40,29 @@ auto_rerun_ids <- function(con, ids, set) {
   a$ID[a$ID %in% ids & !is.na(a$auto_set) & a$assemble_opts %in% set]
 }
 
+# txn = FALSE: caller holds the transaction
+auto_txn <- function(con, txn, code) if (txn) DBI::dbWithTransaction(con, code) else code
+
 # ids get `set`, unless it is their current Auto set or pick; rerun ids go back to their Auto set.
-# Both: pick cleared, ready to run.
-auto_assign <- function(con, ids, set, rerun = character(0)) {
-  back <- auto_rerun_ids(con, ids, set)
+# Both: pick cleared, ready to run. detach: ids leave their Auto set and lose its candidates.
+auto_assign <- function(con, ids, set, rerun = character(0), detach = FALSE, txn = TRUE) {
+  back <- if (detach) character(0) else auto_rerun_ids(con, ids, set)
   ids <- setdiff(ids, back)
   rerun <- c(rerun, back)
-  DBI::dbWithTransaction(con, {
+  auto_txn(con, txn, {
     for (id in ids) {
       DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = ? WHERE ID = ?", params = list(set, id))
+      if (detach) {
+        DBI::dbExecute(con, "UPDATE assemble SET auto_set = NULL, auto_pick = NULL, assemble_switch = 1 WHERE ID = ?",
+                       params = list(id))
+        DBI::dbExecute(con, "DELETE FROM auto_candidates WHERE ID = ?", params = list(id))
+      }
     }
     for (id in rerun) {
       DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = COALESCE(auto_set, assemble_opts) WHERE ID = ?",
                      params = list(id))
     }
-    for (id in c(ids, rerun)) {
+    for (id in c(if (!detach) ids, rerun)) {
       DBI::dbExecute(con, paste(
         "UPDATE assemble SET auto_pick = NULL, assemble_switch = 1, auto_set =",
         "(SELECT o.assemble_opts FROM assemble_opts o WHERE o.assembler = 'Auto'",
@@ -69,7 +77,7 @@ auto_assign <- function(con, ids, set, rerun = character(0)) {
 }
 
 # Upserts member rows, then the Auto row, in one transaction
-auto_tabs_save <- function(con, auto_row, member_rows) {
+auto_tabs_save <- function(con, auto_row, member_rows, txn = TRUE) {
   up <- function(r) {
     r <- as.list(r)
     n <- DBI::dbExecute(con, paste0("UPDATE assemble_opts SET ", paste0(names(r), " = ?", collapse = ", "),
@@ -80,22 +88,34 @@ auto_tabs_save <- function(con, auto_row, member_rows) {
                      params = unname(r))
     }
   }
-  DBI::dbWithTransaction(con, {
+  auto_txn(con, txn, {
     for (i in seq_len(NROW(member_rows))) up(member_rows[i, , drop = FALSE])
-    up(auto_row[1, , drop = FALSE])
+    if (!is.null(auto_row)) up(auto_row[1, , drop = FALSE])
   })
   invisible()
 }
 
-# Picked samples among indirect, and among selected that saving `set` sends back to Auto
-auto_picked_rerun <- function(con, selected, set, indirect = character(0)) {
-  p <- DBI::dbGetQuery(con, "SELECT ID, auto_set FROM assemble WHERE auto_pick IS NOT NULL")
-  back <- c(auto_rerun_ids(con, selected, set), selected[selected %in% p$ID[p$auto_set %in% set]])
-  sum(p$ID %in% c(indirect, back))
+# One Save: set rows and sample assignment in one transaction
+opts_save_write <- function(con, plan, ids, rerun, detach) {
+  DBI::dbWithTransaction(con, {
+    auto_tabs_save(con, plan$auto, plan$rows, txn = FALSE)
+    auto_assign(con, ids, plan$target, rerun = rerun, detach = detach, txn = FALSE)
+  })
+  invisible()
+}
+
+# Picked samples among ids; waiting = TRUE also counts unpicked ones with candidate rows
+auto_picked_count <- function(con, ids, waiting = FALSE) {
+  q <- "SELECT ID FROM assemble WHERE auto_pick IS NOT NULL"
+  if (waiting) {
+    q <- paste(q, "OR (auto_set IS NOT NULL AND assemble_opts = auto_set",
+               "AND ID IN (SELECT ID FROM auto_candidates))")
+  }
+  sum(DBI::dbGetQuery(con, q)$ID %in% ids)
 }
 
 auto_picked_msg <- function(n) {
-  paste0(mp_n(n, "sample"), " already picked from an Auto run will run as Auto again, ",
+  paste0(mp_n(n, "sample"), " already picked from a multi-method run will run as multi-method again, ",
          "and changes made to the picked result will be lost.")
 }
 
@@ -176,7 +196,7 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
   a <- DBI::dbGetQuery(con, "SELECT * FROM assemble WHERE ID = ?", params = list(id))
   if (isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before picking a result.")
   if (!length(auto_unpicked(con, id)) || !identical(a$assemble_opts, a$auto_set)) {
-    stop("Sample ", id, " has no Auto results waiting for a pick.")
+    stop("Sample ", id, " has no multi-method results waiting for a pick.")
   }
   s <- auto_candidates_summary(con, id)
   if (!isTRUE(s$status[match(set, s$set)] == "ok")) {
@@ -225,7 +245,7 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
 # in place of details, output and BLAST hits; at state 2 its notes give the count.
 auto_table_actions <- function(df) {
   pick <- !is.na(df$auto_n) & df$assemble_switch %in% c(2, 3)
-  txt <- paste0("Auto: ", df$auto_n, ifelse(df$auto_n %in% 1, " result", " results"), ", pick one")
+  txt <- paste0("Multi: ", df$auto_n, ifelse(df$auto_n %in% 1, " result", " results"), ", pick one")
   st2 <- pick & df$assemble_switch %in% 2
   df$assemble_notes[st2] <- txt[st2]
   df$view[pick] <- "pick"
@@ -234,39 +254,83 @@ auto_table_actions <- function(df) {
   df
 }
 
+OPTS_METHODS <- c("GetOrganelle", "MitoFinder", "MitoZ", "MapToRef")
+
+opts_kind <- function(assembler) ifelse(assembler %in% "Auto", "Multi", assembler)
+
+opts_short <- function(stored, assembler) {
+  pre <- paste0(opts_kind(assembler), "-")
+  ifelse(!is.na(stored) & startsWith(stored, pre), substring(stored, nchar(pre) + 1L), stored)
+}
+
+opts_shown <- function(stored, assembler) {
+  ifelse(is.na(stored) | is.na(assembler), stored,
+         paste0(opts_kind(assembler), "-", opts_short(stored, assembler)))
+}
+
+opts_shorts <- function(opts, assembler) {
+  o <- opts[opts$assembler %in% assembler, , drop = FALSE]
+  opts_short(o$assemble_opts, o$assembler)
+}
+
+opts_stored <- function(short, assembler, opts) {
+  o <- opts[opts$assembler %in% assembler, , drop = FALSE]
+  hit <- o$assemble_opts[opts_short(o$assemble_opts, o$assembler) %in% short]
+  if (length(hit)) hit[1] else paste0(opts_kind(assembler), "-", short)
+}
+
+opts_name_problem <- function(short, assembler, opts) {
+  if (length(short) != 1L || is.na(short) || !nzchar(trimws(short))) {
+    return(if (identical(assembler, "Auto")) "Name the multi-method set." else "Choose or name a parameter set.")
+  }
+  if (grepl("[;=]", short)) return("The set name cannot contain ; or =.")
+  a <- opts$assembler[opts$assemble_opts == opts_stored(short, assembler, opts)]
+  if (length(a) && !identical(a[1], assembler)) return("That name is taken. Choose another.")
+  ""
+}
+
 auto_tab_fields <- function(method) {
-  c("cpus", "memory", "max_paths", "max_scaffolds", "join_scaffolds",
+  c("cpus", "memory", "max_paths", "max_scaffolds", "min_assembly_length", "join_scaffolds",
     switch(method,
            GetOrganelle = c("getOrganelle", "seeds_db", "labels_db"),
            MitoFinder = c("mitofinder", "mitofinder_db"),
-           MitoZ = c("mitoz", "mitoz_clade")))
+           MitoZ = c("mitoz", "mitoz_clade"),
+           MapToRef = c("maptoref_mapper", "maptoref", "maptoref_consensus", "maptoref_iter")))
 }
 
 .auto_tab_labels <- c(cpus = "CPUs", memory = "Memory", max_paths = "Max assembly paths",
-                      max_scaffolds = "Max scaffolds",
+                      max_scaffolds = "Max scaffolds", min_assembly_length = "Min assembly length",
                       getOrganelle = "GetOrganelle options", seeds_db = "GetOrganelle seed database",
                       labels_db = "GetOrganelle label database", mitofinder = "MitoFinder options",
-                      mitofinder_db = "MitoFinder database")
+                      mitofinder_db = "MitoFinder database", maptoref_mapper = "MapToRef mapper",
+                      maptoref_iter = "Maximum passes")
 
-auto_tab_status <- function(method, include, set, vals, opts, auto_name,
-                            other_sets = character(0)) {
+auto_tab_status <- function(method, use, short, vals, opts, n_on) {
   bad <- function(msg) list(state = "attention", reason = msg)
-  if (!isTRUE(include)) return(list(state = "off", reason = ""))
-  if (length(set) != 1L || is.na(set) || !nzchar(set)) return(bad("Choose or name a parameter set."))
-  if (grepl("[;=]", set)) return(bad("The set name cannot contain ; or =."))
-  if (identical(set, auto_name)) return(bad("An Auto set cannot include itself."))
-  a <- opts$assembler[opts$assemble_opts == set]
-  if (length(a) && !identical(a[1], method)) return(bad(paste0("That name belongs to ", if (grepl("^[AEIOU]", a[1])) "an " else "a ", a[1], " set.")))
-  if (set %in% other_sets) return(bad("Another tab uses the same set name."))
+  if (!isTRUE(use)) return(list(state = "off", reason = ""))
+  p <- opts_name_problem(short, method, opts)
+  if (nzchar(p)) return(bad(p))
   mp <- suppressWarnings(as.numeric(vals$max_paths))
-  for (f in setdiff(auto_tab_fields(method), c("mitoz", "mitoz_clade", "join_scaffolds"))) {
+  skip <- c("mitoz", "mitoz_clade", "join_scaffolds", "maptoref", "maptoref_consensus")
+  if (n_on >= 2) skip <- c(skip, "min_assembly_length")
+  for (f in setdiff(auto_tab_fields(method), skip)) {
     x <- if (f == "max_paths") mp else vals[[f]]
     if (length(x) != 1L || is.na(x) || !nzchar(trimws(x))) return(bad(paste0(.auto_tab_labels[[f]], " is not set.")))
   }
-  if (mp > 99) return(bad("Max assembly paths must be 99 or less in Auto."))
+  stored <- opts_stored(short, method, opts)
+  members <- unlist(lapply(opts$auto_members[opts$assembler %in% "Auto"], function(x) auto_members_parse(x)$set))
+  if (mp > 99 && (n_on >= 2 || stored %in% members)) {
+    return(bad("Max assembly paths must be 99 or less for multi-method runs."))
+  }
   p <- mitoz_opts_problem(method, vals$mitoz_clade, vals$mitoz)
   if (!is.null(p)) return(bad(p))
-  list(state = "ready", reason = "")
+  if (identical(method, "MapToRef") &&
+      grepl(.mtr_bad_chars_re, paste(vals$maptoref %||% "", vals$maptoref_consensus %||% ""))) {
+    return(bad(paste("The mapper and samtools consensus values",
+                     "are passed through a shell call, so they cannot",
+                     "contain a quote, dollar sign, backtick, or backslash.")))
+  }
+  list(state = "on", reason = "")
 }
 
 auto_tab_new_row <- function(opts, method, name) {
@@ -290,20 +354,70 @@ auto_tab_changed <- function(vals, row) {
   any(vapply(names(vals), function(f) norm(vals[[f]], f) != norm(row[[f]], f), logical(1)))
 }
 
-auto_tab_sets <- function(opts, members = NA) {
-  m <- auto_members_parse(members)
-  m <- m$set[order(m$block)]
-  out <- c(GetOrganelle = NA_character_, MitoFinder = NA_character_, MitoZ = NA_character_)
-  dropped <- character(0)
-  if (length(m)) {
-    for (a in names(out)) {
+opts_window_state <- function(opts, set, auto_set = NA) {
+  is_multi <- function(x) length(x) == 1L && !is.na(x) && any(opts$assemble_opts == x & opts$assembler %in% "Auto")
+  multi <- if (is_multi(set)) set else if (is_multi(auto_set)) auto_set else NA_character_
+  first <- vapply(OPTS_METHODS, function(m) c(opts$assemble_opts[opts$assembler %in% m], NA_character_)[1], "")
+  on <- setNames(rep(FALSE, length(OPTS_METHODS)), OPTS_METHODS)
+  sets <- first
+  if (!is.na(multi)) {
+    m <- auto_members_parse(opts$auto_members[opts$assemble_opts == multi][1])
+    m <- m$set[order(m$block)]
+    for (a in OPTS_METHODS) {
       s <- m[m %in% opts$assemble_opts[opts$assembler %in% a]]
-      if (length(s)) out[a] <- s[1]
-      dropped <- c(dropped, s[-1])
+      if (length(s)) { on[a] <- TRUE; sets[a] <- s[1] }
     }
   } else {
-    out["GetOrganelle"] <- c(opts$assemble_opts[opts$assembler %in% "GetOrganelle"], NA)[1]
+    a <- opts$assembler[opts$assemble_opts %in% set][1]
+    if (!is.na(a) && a %in% OPTS_METHODS) { on[a] <- TRUE; sets[a] <- set }
   }
-  attr(out, "dropped") <- dropped
-  out
+  list(on = on, sets = sets, multi = multi, picked = !is.na(multi) && !identical(multi, set))
+}
+
+opts_multi_changed <- function(opts, multi, members, min_len) {
+  r <- opts[opts$assemble_opts %in% multi & opts$assembler %in% "Auto", , drop = FALSE]
+  if (!nrow(r)) return(TRUE)
+  !setequal(auto_members_parse(r$auto_members[1])$set, members) ||
+    !isTRUE(as.numeric(r$min_assembly_length[1]) == as.numeric(min_len))
+}
+
+# What Save writes. tabs: list by method of list(short, vals) for the on tabs.
+# Returns member rows to write, their stored names, the target set, the Auto row
+# (NULL if unchanged), and whether that Auto set already existed.
+opts_save_plan <- function(opts, tabs, multi = NA, min_len = NA) {
+  many <- length(tabs) >= 2L
+  stored <- vapply(names(tabs), function(m) opts_stored(tabs[[m]]$short, m, opts), "")
+  rows <- NULL
+  for (m in names(tabs)) {
+    saved <- opts[opts$assemble_opts %in% stored[[m]], , drop = FALSE]
+    vals <- tabs[[m]]$vals
+    if (many) vals$min_assembly_length <- NULL
+    if (!auto_tab_changed(vals, saved)) next
+    r <- if (nrow(saved)) saved else auto_tab_new_row(opts, m, stored[[m]])
+    vals$join_scaffolds <- as.integer(isTRUE(as.logical(vals$join_scaffolds)))
+    for (f in intersect(names(vals), c("cpus", "memory", "max_paths", "max_scaffolds",
+                                       "min_assembly_length", "maptoref_iter"))) {
+      vals[[f]] <- as.integer(vals[[f]] %||% NA)
+    }
+    blank <- function(f) !nzchar(trimws(vals[[f]] %||% NA %|NA|% ""))
+    if (m == "MitoZ" && blank("mitoz")) vals$mitoz <- .mitoz_default
+    if (m == "MapToRef") {
+      if (blank("maptoref")) vals$maptoref <- .mtr_mapper_defaults[[vals$maptoref_mapper %||% "bowtie2"]]
+      if (blank("maptoref_consensus")) vals$maptoref_consensus <- .mtr_default_consensus
+    }
+    for (f in names(vals)) r[[f]] <- vals[[f]] %||% NA
+    rows <- rbind(rows, r)
+  }
+  target <- if (many) opts_stored(multi, "Auto", opts) else unname(stored)
+  old <- opts[opts$assemble_opts %in% target & opts$assembler %in% "Auto", , drop = FALSE]
+  auto <- NULL
+  if (many && opts_multi_changed(opts, target, unname(stored), min_len)) {
+    auto <- if (nrow(old)) old else auto_tab_new_row(opts, "Auto", target)
+    s <- auto_members_set(old$auto_members[1], unname(stored), old$auto_next_block[1] %|NA|% 1L)
+    auto$auto_members <- s$members
+    auto$auto_next_block <- s$next_block
+    auto$min_assembly_length <- as.integer(min_len)
+  }
+  list(rows = rows, changed = rows$assemble_opts, target = target, auto = auto,
+       shared = !is.null(auto) && nrow(old) > 0L)
 }

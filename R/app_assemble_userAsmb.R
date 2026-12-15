@@ -280,7 +280,7 @@ assemble_server_userAsmb <- function(id) {
               name = mp_col_name("pre_opts"),
               header = mp_col_header("pre_opts"),
               html = T,
-              width = 130,
+              minWidth = 130,
               cell = rt_link(ns("set_pre_opts"), title = "Edit preprocessing options",
                              lock_col = "assemble_lock")
             ),
@@ -289,7 +289,7 @@ assemble_server_userAsmb <- function(id) {
               name = mp_col_name("find_mito_opts"),
               header = mp_col_header("find_mito_opts"),
               html = T,
-              width = 140,
+              minWidth = 140,
               cell = if (user_annot) function(value) "off" else
                 rt_link(ns("set_find_mito_opts"), title = "Edit mitogenome search options",
                         lock_col = "assemble_lock")
@@ -310,7 +310,7 @@ assemble_server_userAsmb <- function(id) {
               name = mp_col_name("circularize_opts"),
               header = mp_col_header("circularize_opts"),
               html = T,
-              width = 140,
+              minWidth = 140,
               cell = if (user_annot) function(value) "off" else
                 rt_link(ns("set_circularize_opts"), title = "Edit circularization options",
                         lock_col = "assemble_lock")
@@ -340,7 +340,7 @@ assemble_server_userAsmb <- function(id) {
               name = mp_col_name("blast_opts"),
               header = mp_col_header("blast_opts"),
               html = T,
-              width = 120,
+              minWidth = 120,
               cell = rt_link(ns("set_blast_opts"), title = "Edit BLAST options",
                              lock_col = "assemble_lock")
             ),

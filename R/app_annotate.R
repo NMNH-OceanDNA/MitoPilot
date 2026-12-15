@@ -375,7 +375,7 @@ annotate_server <- function(id) {
             show = TRUE, class = .grp("annotate_opts"), headerClass = .grp("annotate_opts"),
             name = .nm("annotate_opts"), header = .hd("annotate_opts"),
             html = TRUE,
-            width = 130,
+            minWidth = 130,
             cell = rt_link(ns("set_annotate_opts"),
                            title = "Edit annotation options",
                            lock_col = "annotate_lock")
@@ -384,7 +384,7 @@ annotate_server <- function(id) {
             show = TRUE, class = .grp("curate_opts"), headerClass = .grp("curate_opts"),
             name = .nm("curate_opts"), header = .hd("curate_opts"),
             html = TRUE,
-            width = 110,
+            minWidth = 110,
             cell = rt_link(ns("set_curate_opts"),
                            title = "Edit curation options",
                            lock_col = "annotate_lock")
@@ -393,7 +393,7 @@ annotate_server <- function(id) {
             show = TRUE, class = .grp("orf_opts"), headerClass = .grp("orf_opts"),
             name = .nm("orf_opts"), header = .hd("orf_opts"),
             html = TRUE,
-            width = 110,
+            minWidth = 110,
             cell = rt_link(ns("set_orf_opts"),
                            title = "Edit ORF options",
                            lock_col = "annotate_lock")

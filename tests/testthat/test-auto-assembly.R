@@ -236,15 +236,17 @@ test_that("a selected picked sample saved with a set outside its Auto set leaves
   expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) n FROM auto_candidates WHERE ID = 'S2'")$n, 2L)
 })
 
-test_that("auto_picked_rerun counts picked samples a save sends back to Auto", {
+test_that("auto_picked_count counts picked samples among ids", {
   con <- auto_use_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(con))
-  expect_identical(auto_picked_rerun(con, "S3", "mf"), 1L)
-  expect_identical(auto_picked_rerun(con, "S3", "default"), 0L)
-  expect_identical(auto_picked_rerun(con, "S3", "other"), 0L)
-  expect_identical(auto_picked_rerun(con, c("S1", "S4"), "mf"), 0L)
-  expect_identical(auto_picked_rerun(con, "S1", "mf", indirect = c("S2", "S3")), 1L)
-  expect_match(auto_picked_msg(1L), "1 sample already picked from an Auto run will run as Auto again")
+  expect_identical(auto_picked_count(con, "S3"), 1L)
+  expect_identical(auto_picked_count(con, c("S1", "S4")), 0L)
+  expect_identical(auto_picked_count(con, c("S2", "S3")), 1L)
+  expect_identical(auto_picked_count(con, c("S2", "S3"), waiting = TRUE), 2L)
+  expect_identical(auto_picked_count(con, c("S1", "S4"), waiting = TRUE), 0L)
+  DBI::dbExecute(con, "DELETE FROM auto_candidates WHERE ID = 'S2'")
+  expect_identical(auto_picked_count(con, c("S2", "S3"), waiting = TRUE), 1L)
+  expect_match(auto_picked_msg(1L), "1 sample already picked from a multi-method run will run as multi-method again")
 })
 
 # S1 ordinary (path 1); S2 unpicked Auto on auto1: default block 1 (paths 101, 102),
@@ -447,7 +449,7 @@ test_that("auto_table_actions swaps the row buttons only for finished unpicked A
   expect_equal(out$view, c("details", "pick", "details", "pick"))
   expect_equal(out$output, c("output", NA, "output", "output"))
   expect_equal(out$blast_hits, c("All BLAST Hits", "none", "All BLAST Hits", "none"))
-  expect_equal(out$assemble_notes, c("note", "Auto: 2 results, pick one", "", "failed"))
+  expect_equal(out$assemble_notes, c("note", "Multi: 2 results, pick one", "", "failed"))
 })
 
 # The SQL text of a Groovy `params.<name> = '...' + "..." + ...` assignment
@@ -502,43 +504,119 @@ auto_tab_opts <- function() {
                     stringsAsFactors = FALSE)
     r[cols]
   }
-  rbind(mk("default", "GetOrganelle"), mk("mf1", "MitoFinder"),
+  o <- rbind(mk("default", "GetOrganelle"), mk("mf1", "MitoFinder"),
         mk("mz1", "MitoZ", clade = .mitoz_clades[1]), mk("map1", "MapToRef"),
-        mk("auto1", "Auto", members = "1=default;2=mf1"))
+        mk("auto1", "Auto", members = "1=default;2=mf1"),
+        mk("MitoFinder-fast", "MitoFinder"),
+        mk("Multi-trio", "Auto", members = "1=default;2=MitoFinder-fast;3=mz1"),
+        mk("MitoZ-odd", "GetOrganelle"))
+  o$min_assembly_length[o$assemble_opts == "Multi-trio"] <- 800L
+  o
 }
 
-test_that("auto_tab_status covers off, ready, and each attention reason", {
+test_that("name helpers map stored, short, and shown", {
+  opts <- auto_tab_opts()
+  expect_equal(opts_kind(c("Auto", "MitoZ")), c("Multi", "MitoZ"))
+  expect_equal(opts_short(c("default", "MitoFinder-fast", "MitoZ-odd"),
+                          c("GetOrganelle", "MitoFinder", "GetOrganelle")),
+               c("default", "fast", "MitoZ-odd"))
+  expect_equal(opts_shown(c("default", "MitoFinder-fast", "auto1", "Multi-trio", NA),
+                          c("GetOrganelle", "MitoFinder", "Auto", "Auto", NA)),
+               c("GetOrganelle-default", "MitoFinder-fast", "Multi-auto1", "Multi-trio", NA))
+  expect_equal(opts_shorts(opts, "MitoFinder"), c("mf1", "fast"))
+  expect_equal(opts_shown("x", NA), "x")
+  expect_equal(opts_stored("default", "GetOrganelle", opts), "default")
+  expect_equal(opts_stored("fast", "MitoFinder", opts), "MitoFinder-fast")
+  expect_equal(opts_stored("default", "MitoZ", opts), "MitoZ-default")
+  expect_equal(opts_stored("trio", "Auto", opts), "Multi-trio")
+  expect_equal(opts_stored("new", "Auto", opts), "Multi-new")
+})
+
+test_that("opts_name_problem flags empty, bad characters, and clashes", {
+  opts <- auto_tab_opts()
+  expect_equal(opts_name_problem("default", "MitoZ", opts), "")
+  expect_equal(opts_name_problem("", "MitoZ", opts), "Choose or name a parameter set.")
+  expect_equal(opts_name_problem(NA, "Auto", opts), "Name the multi-method set.")
+  expect_equal(opts_name_problem("a;b", "MitoZ", opts), "The set name cannot contain ; or =.")
+  expect_equal(opts_name_problem("odd", "MitoZ", opts), "That name is taken. Choose another.")
+  expect_equal(opts_name_problem("mf1", "MitoFinder", opts), "")
+})
+
+test_that("auto_tab_status uses on/attention/off and the multi-only max paths rule", {
   opts <- auto_tab_opts()
   v <- as.list(opts[opts$assemble_opts == "default", auto_tab_fields("GetOrganelle")])
   st <- function(...) auto_tab_status(...)$state
-  expect_equal(st("GetOrganelle", FALSE, "default", v, opts, "auto1"), "off")
-  expect_equal(st("GetOrganelle", TRUE, "default", v, opts, "auto1"), "ready")
-  expect_equal(st("GetOrganelle", TRUE, "", v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, NA, v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "a;b", v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "a=b", v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "auto1", v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "mf1", v, opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "new1", v, opts, "auto1", other_sets = "new1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "new1", v, opts, "auto1"), "ready")
-  expect_equal(st("GetOrganelle", TRUE, "default", modifyList(v, list(max_paths = 100)), opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "default", modifyList(v, list(max_paths = NA)), opts, "auto1"), "attention")
-  expect_equal(st("GetOrganelle", TRUE, "default", modifyList(v, list(seeds_db = "")), opts, "auto1"), "attention")
-  mf <- as.list(opts[opts$assemble_opts == "mf1", auto_tab_fields("MitoFinder")])
-  expect_equal(st("MitoFinder", TRUE, "mf1", modifyList(mf, list(mitofinder_db = "")), opts, "auto1"), "attention")
-  mz <- as.list(opts[opts$assemble_opts == "mz1", auto_tab_fields("MitoZ")])
-  expect_equal(st("MitoZ", TRUE, "mz1", mz, opts, "auto1"), "ready")
-  expect_equal(st("MitoZ", TRUE, "mz1", modifyList(mz, list(mitoz_clade = NA)), opts, "auto1"), "attention")
-  r <- auto_tab_status("MitoFinder", TRUE, "mf1", modifyList(mf, list(mitofinder_db = "")), opts, "auto1")
-  expect_equal(r$reason, "MitoFinder database is not set.")
-  expect_equal(auto_tab_status("GetOrganelle", TRUE, "mf1", v, opts, "auto1")$reason,
-               "That name belongs to a MitoFinder set.")
-  expect_equal(auto_tab_status("GetOrganelle", TRUE, "auto1b", v, rbind(opts, transform(opts[opts$assemble_opts == "auto1", ], assemble_opts = "auto1b")), "auto1")$reason,
-               "That name belongs to an Auto set.")
-  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", modifyList(v, list(seeds_db = "")), opts, "auto1")$reason,
+  expect_equal(st("GetOrganelle", FALSE, "default", v, opts, 1), "off")
+  expect_equal(st("GetOrganelle", TRUE, "default", v, opts, 1), "on")
+  expect_equal(st("GetOrganelle", TRUE, "", v, opts, 1), "attention")
+  expect_equal(st("MitoZ", TRUE, "odd", as.list(opts[opts$assemble_opts == "mz1", auto_tab_fields("MitoZ")]), opts, 1), "attention")
+  big <- modifyList(v, list(max_paths = 150))
+  expect_equal(st("GetOrganelle", TRUE, "brandnew", big, opts, 1), "on")
+  expect_equal(st("GetOrganelle", TRUE, "brandnew", big, opts, 2), "attention")
+  expect_equal(st("GetOrganelle", TRUE, "default", big, opts, 1), "attention")
+  mp <- as.list(opts[opts$assemble_opts == "map1", auto_tab_fields("MapToRef")])
+  expect_equal(st("MapToRef", TRUE, "map1", mp, opts, 1), "on")
+  expect_equal(st("MapToRef", TRUE, "map1", modifyList(mp, list(maptoref = "a$b")), opts, 1), "attention")
+  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", modifyList(v, list(seeds_db = "")), opts, 1)$reason,
                "GetOrganelle seed database is not set.")
-  expect_false("min_assembly_length" %in% auto_tab_fields("MitoZ"))
-  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", v, opts, "auto1")$reason, "")
+  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", modifyList(v, list(min_assembly_length = NA)), opts, 1)$reason,
+               "Min assembly length is not set.")
+  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", big, opts, 2)$reason,
+               "Max assembly paths must be 99 or less for multi-method runs.")
+  expect_equal(auto_tab_status("GetOrganelle", TRUE, "default", v, opts, 1)$reason, "")
+  expect_equal(st("GetOrganelle", TRUE, "default", modifyList(v, list(min_assembly_length = NA)), opts, 2), "on")
+  abc <- auto_tab_status("GetOrganelle", TRUE, "default", modifyList(v, list(max_paths = "abc")), opts, 1)
+  expect_equal(abc$state, "attention")
+  expect_equal(abc$reason, "Max assembly paths is not set.")
+  txt <- modifyList(v, list(max_paths = "100"))
+  expect_equal(st("GetOrganelle", TRUE, "brandnew", txt, opts, 2), "attention")
+  expect_equal(st("GetOrganelle", TRUE, "brandnew", txt, opts, 1), "on")
+  expect_true("min_assembly_length" %in% auto_tab_fields("MitoZ"))
+})
+
+test_that("opts_window_state reads single, multi, and picked samples", {
+  opts <- auto_tab_opts()
+  s <- opts_window_state(opts, "mf1")
+  expect_equal(names(s$on), OPTS_METHODS)
+  expect_equal(unname(s$on), c(FALSE, TRUE, FALSE, FALSE))
+  expect_equal(s$sets[["MitoFinder"]], "mf1")
+  expect_equal(s$sets[["GetOrganelle"]], "default")
+  expect_true(is.na(s$multi)); expect_false(s$picked)
+  m <- opts_window_state(opts, "Multi-trio")
+  expect_equal(unname(m$on), c(TRUE, TRUE, TRUE, FALSE))
+  expect_equal(unname(m$sets[1:3]), c("default", "MitoFinder-fast", "mz1"))
+  expect_equal(m$multi, "Multi-trio")
+  p <- opts_window_state(opts, "default", auto_set = "Multi-trio")
+  expect_equal(unname(p$on), c(TRUE, TRUE, TRUE, FALSE))
+  expect_equal(p$multi, "Multi-trio"); expect_true(p$picked)
+})
+
+test_that("opts_window_state with no GetOrganelle rows leaves it unset", {
+  opts <- auto_tab_opts()
+  expect_true(is.na(opts_window_state(opts[opts$assembler != "GetOrganelle", ], "mf1")$sets[["GetOrganelle"]]))
+})
+
+test_that("opts_multi_changed detects new, member, and min length changes", {
+  opts <- auto_tab_opts()
+  expect_true(opts_multi_changed(opts, "Multi-new", c("default", "mf1"), 500))
+  expect_false(opts_multi_changed(opts, "Multi-trio", c("mz1", "default", "MitoFinder-fast"), 800))
+  expect_true(opts_multi_changed(opts, "Multi-trio", c("default", "mz1"), 800))
+  expect_true(opts_multi_changed(opts, "Multi-trio", c("default", "MitoFinder-fast", "mz1"), 500))
+})
+
+test_that("auto_assign detach leaves the Auto set for good", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_assign(con, "S3", "mf", detach = TRUE)
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "mf", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_false("S3" %in% DBI::dbGetQuery(con, "SELECT ID FROM auto_candidates")$ID)
+  auto_assign(con, "S2", "auto1", detach = TRUE)
+  expect_equal(auto_row(con, "S2")$auto_set, NA_character_)
+  con2 <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con2), add = TRUE)
+  auto_assign(con2, "S3", "mf")
+  expect_equal(auto_row(con2, "S3")$assemble_opts, "auto1")
 })
 
 test_that("auto_tab_new_row copies default with new name and method", {
@@ -565,17 +643,6 @@ test_that("auto_tab_changed is TRUE only for new or different values", {
   expect_true(auto_tab_changed(modifyList(v, list(join_scaffolds = FALSE)), row))
 })
 
-test_that("auto_tab_sets reads members and defaults", {
-  opts <- auto_tab_opts()
-  expect_equal(as.vector(auto_tab_sets(opts, "1=default;2=mf1")), c("default", "mf1", NA))
-  expect_equal(as.vector(auto_tab_sets(opts, NA)), c("default", NA, NA))
-  o2 <- rbind(opts, transform(opts[opts$assemble_opts == "default", ], assemble_opts = "go2"))
-  s <- auto_tab_sets(o2, "1=default;2=mf1;3=go2")
-  expect_equal(unname(s[["GetOrganelle"]]), "default")
-  expect_equal(attr(s, "dropped"), "go2")
-  expect_equal(attr(auto_tab_sets(opts, NA), "dropped"), character(0))
-})
-
 test_that("auto_tab_changed compares numbers numerically", {
   opts <- auto_tab_opts()
   row <- opts[opts$assemble_opts == "default", ]
@@ -584,22 +651,6 @@ test_that("auto_tab_changed compares numbers numerically", {
   expect_false(auto_tab_changed(modifyList(v, list(cpus = 100000)), row))
   expect_false(auto_tab_changed(modifyList(v, list(memory = "16")), row))
   expect_true(auto_tab_changed(modifyList(v, list(cpus = 100001)), row))
-})
-
-test_that("auto_tab_sets handles opts without GetOrganelle sets", {
-  o <- auto_tab_opts()
-  o <- o[o$assembler != "GetOrganelle", ]
-  s <- auto_tab_sets(o, NA)
-  expect_true(all(is.na(as.vector(s))))
-})
-
-test_that("auto_tab_status checks max_paths numerically", {
-  opts <- auto_tab_opts()
-  v <- as.list(opts[opts$assemble_opts == "default", auto_tab_fields("GetOrganelle")])
-  st <- function(x) auto_tab_status("GetOrganelle", TRUE, "default", modifyList(v, list(max_paths = x)), opts, "auto1")$state
-  expect_equal(st("100"), "attention")
-  expect_equal(st(99), "ready")
-  expect_equal(st("abc"), "attention")
 })
 
 test_that("auto_tab_new_row keeps opts columns when optional ones are missing", {
@@ -639,4 +690,90 @@ test_that("auto_tabs_save writes nothing when a later row fails", {
   a <- auto_tab_new_row(o, "Auto", NA_character_)
   expect_error(auto_tabs_save(con, a, auto_tab_new_row(o, "MitoZ", "mz_new")))
   expect_false("mz_new" %in% DBI::dbGetQuery(con, "SELECT assemble_opts FROM assemble_opts")$assemble_opts)
+})
+
+test_that("auto_tabs_save with no Auto row writes only the member rows", {
+  d <- withr::local_tempdir()
+  con <- DBI::dbConnect(RSQLite::SQLite(), auto_test_db(d))
+  on.exit(DBI::dbDisconnect(con))
+  o <- DBI::dbGetQuery(con, "SELECT * FROM assemble_opts")
+  auto_tabs_save(con, NULL, auto_tab_new_row(o, "MitoFinder", "MitoFinder-default"))
+  o2 <- DBI::dbGetQuery(con, "SELECT * FROM assemble_opts")
+  expect_equal(nrow(o2), nrow(o) + 1L)
+  expect_equal(o2$assembler[o2$assemble_opts == "MitoFinder-default"], "MitoFinder")
+  auto_tabs_save(con, NULL, NULL)
+  expect_equal(nrow(DBI::dbGetQuery(con, "SELECT * FROM assemble_opts")), nrow(o2))
+})
+
+test_that("opts_save_plan picks rows, target, and the Auto row", {
+  opts <- auto_tab_opts()
+  tab <- function(m, short, set = short, ...) {
+    list(short = short, vals = modifyList(as.list(opts[opts$assemble_opts == set, auto_tab_fields(m)]), list(...)))
+  }
+  p <- opts_save_plan(opts, list(GetOrganelle = tab("GetOrganelle", "default")))
+  expect_null(p$rows); expect_null(p$auto); expect_equal(p$target, "default"); expect_false(p$shared)
+  p <- opts_save_plan(opts, list(MitoFinder = tab("MitoFinder", "default", "mf1")))
+  expect_equal(p$rows$assemble_opts, "MitoFinder-default")
+  expect_equal(p$rows$assembler, "MitoFinder")
+  expect_equal(p$changed, "MitoFinder-default"); expect_equal(p$target, "MitoFinder-default")
+  p <- opts_save_plan(opts, list(GetOrganelle = tab("GetOrganelle", "default", cpus = 3)))
+  expect_identical(p$rows$cpus, 3L)
+  # one method: min length is the tab's own; two or more: it is left out
+  p <- opts_save_plan(opts, list(GetOrganelle = tab("GetOrganelle", "default", min_assembly_length = 1234)))
+  expect_identical(p$rows$min_assembly_length, 1234L)
+  two <- list(GetOrganelle = tab("GetOrganelle", "default", min_assembly_length = 1234),
+              MitoFinder = tab("MitoFinder", "mf1"))
+  p <- opts_save_plan(opts, two, "new", 700)
+  expect_null(p$rows)
+  expect_equal(p$target, "Multi-new")
+  expect_equal(p$auto$assembler, "Auto")
+  expect_equal(p$auto$auto_members, "1=default;2=mf1")
+  expect_equal(p$auto$auto_next_block, 3L)
+  expect_identical(p$auto$min_assembly_length, 700L)
+  expect_false(p$shared)
+  two$GetOrganelle <- tab("GetOrganelle", "default", cpus = 2, min_assembly_length = 1234)
+  p <- opts_save_plan(opts, two, "new", 700)
+  expect_equal(p$rows$assemble_opts, "default")
+  expect_identical(p$rows$min_assembly_length, 1000L)
+  trio <- list(GetOrganelle = tab("GetOrganelle", "default"), MitoFinder = tab("MitoFinder", "fast", "MitoFinder-fast"),
+               MitoZ = tab("MitoZ", "mz1"))
+  p <- opts_save_plan(opts, trio, "trio", 800)
+  expect_null(p$auto); expect_null(p$rows); expect_equal(p$target, "Multi-trio")
+  p <- opts_save_plan(opts, trio, "trio", 900)
+  expect_equal(p$auto$auto_members, "1=default;2=MitoFinder-fast;3=mz1")
+  expect_true(p$shared)
+  p <- opts_save_plan(opts, trio[1:2], "trio", 800)
+  expect_equal(p$auto$auto_members, "1=default;2=MitoFinder-fast")
+  mp <- tab("MapToRef", "map1", maptoref_mapper = "bowtie2", maptoref = " ", maptoref_iter = 2)
+  p <- opts_save_plan(opts, list(MapToRef = mp))
+  expect_equal(p$rows$maptoref, .mtr_mapper_defaults[["bowtie2"]])
+  expect_equal(p$rows$maptoref_consensus, .mtr_default_consensus)
+  expect_identical(p$rows$maptoref_iter, 2L)
+})
+
+test_that("auto_assign detach still sends rerun samples back to their Auto set", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  auto_assign(con, "S3", "default", rerun = "S2", detach = TRUE)
+  expect_equal(auto_row(con, "S3"), data.frame(assemble_opts = "default", auto_set = NA_character_,
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_equal(auto_row(con, "S2"), data.frame(assemble_opts = "auto1", auto_set = "auto1",
+                                               auto_pick = NA_character_, assemble_switch = 1L))
+  expect_true("S2" %in% DBI::dbGetQuery(con, "SELECT ID FROM auto_candidates")$ID)
+})
+
+test_that("opts_save_write writes nothing when the assignment fails after the set rows", {
+  con <- auto_use_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(con))
+  o <- DBI::dbGetQuery(con, "SELECT * FROM assemble_opts")
+  a <- DBI::dbGetQuery(con, "SELECT * FROM assemble")
+  DBI::dbExecute(con, "CREATE TRIGGER no_assign BEFORE UPDATE ON assemble BEGIN SELECT RAISE(ABORT, 'busy'); END")
+  plan <- list(rows = auto_tab_new_row(o, "MitoFinder", "MitoFinder-new"), auto = NULL, target = "MitoFinder-new")
+  expect_error(opts_save_write(con, plan, "S4", "S1", detach = TRUE), "busy")
+  expect_equal(DBI::dbGetQuery(con, "SELECT * FROM assemble_opts"), o)
+  expect_equal(DBI::dbGetQuery(con, "SELECT * FROM assemble"), a)
+  DBI::dbExecute(con, "DROP TRIGGER no_assign")
+  opts_save_write(con, plan, "S4", "S1", detach = TRUE)
+  expect_true("MitoFinder-new" %in% DBI::dbGetQuery(con, "SELECT assemble_opts FROM assemble_opts")$assemble_opts)
+  expect_equal(auto_row(con, "S4")$assemble_opts, "MitoFinder-new")
 })

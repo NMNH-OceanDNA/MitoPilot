@@ -31,8 +31,9 @@ raw input and performs the following steps.
       - [GetOrganelle](https://github.com/Kinggerm/GetOrganelle)
         (default), [MitoFinder](https://github.com/RemiAllio/MitoFinder),
         [MitoZ](https://doi.org/10.1093/nar/gkz173), or MapToRef for
-        mitogenome assembly, or Auto to run GetOrganelle, MitoFinder, and
-        MitoZ side by side and keep one result (see [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
+        mitogenome assembly, or a multi-method set to run two or more of
+        GetOrganelle, MitoFinder, and MitoZ side by side and keep one
+        result (see [choosing an assembly method](https://nmnh-oceandna.github.io/MitoPilot/articles/Assembly-Methods.html))
       - [bowtie2](https://github.com/BenLangmead/bowtie2) for read
         mapping to calculate coverage and error rates.
       - [NCBI BLAST](https://blast.ncbi.nlm.nih.gov/Blast.cgi) against a

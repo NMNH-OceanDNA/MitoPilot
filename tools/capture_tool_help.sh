@@ -27,7 +27,7 @@ fi
 echo "Capturing help docs from image: $image" >&2
 
 # Each entry: <out-name>||<help-cmd>|<version-cmd>     (3 separators, 4 fields)
-# Tools installed into a named conda env (mitos, trnascan-se, aragorn) are
+# Tools installed into a named conda env (mitos, mitoz, trnascan-se, aragorn) are
 # invoked through their absolute path in /opt/conda/envs/<env>/bin so we don't
 # depend on `conda activate` working in a non-interactive bash. Version cmd is
 # best-effort — set to `true` when the tool has no --version flag.
@@ -35,6 +35,7 @@ TOOLS=(
     "fastp||fastp --help|fastp --version"
     "getOrganelle||get_organelle_from_reads.py --help|get_organelle_from_reads.py --version"
     "mitofinder||mitofinder -h|true"
+    "mitoz||/opt/conda/envs/mitoz/bin/mitoz assemble --help|/opt/conda/envs/mitoz/bin/mitoz --version"
     "mitos||/opt/conda/envs/mitos/bin/runmitos --help|/opt/conda/envs/mitos/bin/runmitos --version"
     "trnaScan-SE||/opt/conda/envs/trnascan-se/bin/tRNAscan-SE --help|/opt/conda/envs/trnascan-se/bin/tRNAscan-SE --version"
     "arwen||arwen -h|true"
