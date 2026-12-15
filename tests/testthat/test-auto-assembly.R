@@ -340,7 +340,7 @@ test_that("auto_candidates_summary lists every member with its result", {
   expect_equal(s$relative[1:2], c("Danio rerio", "Danio kyathit"))
   expect_equal(s$pident[1:2], c(99.5, 97.2))
   expect_match(s$notes[1], "^Suggested; checks not available; Unable to resolve single assembly from reads$")
-  expect_match(s$notes[2], "not circular; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
+  expect_match(s$notes[2], "^in 2 pieces; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
   expect_equal(s$notes[3], "failed assembly")
   expect_match(s$notes[4], "no result", ignore.case = TRUE)
   expect_equal(nrow(auto_candidates_summary(f$con, "S1")), 0L)
@@ -413,7 +413,8 @@ test_that("summary ranks usable sets, marks the suggestion, keeps failed rows la
   expect_equal(s$rank, c(1L, 2L, NA, NA))
   expect_equal(s$suggested, c(TRUE, FALSE, FALSE, FALSE))
   expect_match(s$notes[1], "^Suggested; 1.5 kb repeat block")
-  expect_match(s$notes[2], "in 2 pieces; not circular")
+  expect_match(s$notes[2], "in 2 pieces")
+  expect_no_match(s$notes[2], "not circular")
   expect_equal(s$notes[3], "failed assembly")
   expect_equal(s$length_note[1:2], c("16,500 (+0.6%)", "16,000 (-2.4%)"))
   expect_equal(s$repeats[1:2], c("1.5 kb", "none"))
@@ -461,6 +462,34 @@ test_that("Use this picks the right set after the shape switch reorders the rows
     session$setInputs(auto_shape = "circular")
     session$setInputs(auto_use = "mf")
     expect_equal(rv$auto_use_set, "mf")
+  }))
+})
+
+test_that("the compare window shows the picked GenBank reference and resets on a new row", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  DBI::dbExecute(f$con, "INSERT INTO blast_ref_alignment (ID, path, scaffold, accession, aligned_sample, aligned_ref,
+                         ref_length) VALUES ('S2', 101, 1, 'ACCX', 'ACGT', 'ACGA', 4), ('S2', 101, 1, 'ACCS', 'ACGT', 'ACGT', 4),
+                         ('S2', 201, 1, 'ACC2', 'ACGT', 'ACGT', 4)")
+  testthat::local_mocked_bindings(showModal = function(ui, ...) invisible())
+  ms <- shiny::MockShinySession$new()
+  ms$userData$con <- f$con
+  ms$userData$dir_out <- f$out
+  suppressWarnings(shiny::testServer(assemble_server, args = list(id = "a"), session = ms, {
+    session$flushReact()
+    session$setInputs(compare_pick = which(filtered_data()$ID == "S2"))
+    session$setInputs(auto_cmp_row = "default")
+    expect_equal(auto_alns()$accession, c("ACCS", "ACCX"))
+    expect_equal(auto_aln()$refAcc, "ACCS")
+    expect_match(as.character(output$auto_aln_ui$html), "a-auto_ref")
+    session$setInputs(auto_ref = "ACCX")
+    expect_equal(auto_aln()$refAcc, "ACCX")
+    session$setInputs(auto_cmp_row = "mf")
+    expect_equal(auto_aln()$refAcc, "ACC2")
+    expect_no_match(as.character(output$auto_aln_ui$html), "a-auto_ref")
+    session$setInputs(auto_cmp_row = "default")
+    expect_equal(auto_aln()$refAcc, "ACCS")
   }))
 })
 
@@ -520,18 +549,37 @@ test_that("compare window builds from a summary", {
   testthat::local_mocked_bindings(showModal = function(ui, ...) ui)
   ses <- list(ns = shiny::NS("x"))
   html <- as.character(shiny::withReactiveDomain(ses, auto_compare_modal(s, "S2", "circular", session = ses)))
-  expect_match(html, "Expected shape")
+  expect_match(html, "Expected topology")
   expect_match(html, "x-auto_cmp_tbl")
   expect_match(html, "x-auto_cmp_detail")
   tbl <- as.character(htmltools::as.tags(auto_compare_table(s, ses)))
   expect_match(tbl, "Suggested")
   expect_match(tbl, "polyline")
-  expect_match(tbl, "Length vs relative")
+  expect_match(tbl, "Length (vs GenBank reference)", fixed = TRUE)
   expect_match(tbl, "data-set='default'")
   expect_match(tbl, "x-auto_cmp_row")
   expect_match(tbl, "150x")
   expect_equal(auto_spark_svg(numeric(0)), "")
   expect_equal(auto_repeat_rects("100-200;16000-16600", 16500), data.frame(start = c(100, 16000, 1), end = c(200, 16500, 100)))
+})
+
+test_that("the GenBank reference picker lists aligned references, closest first", {
+  aln <- data.frame(accession = c("B.1", "C.1", "A.1"), aligned_sample = "A", aligned_ref = "A")
+  cand <- data.frame(accession = c("A.1", "B.1", "C.1", "D.1"), rank = c(1L, 2L, 3L, 4L),
+                     species = c("Danio rerio", "Danio kyathit", NA, "Other"), pident = c(99.5, 97.2, 90, 80),
+                     qcovs = c(100, 98, 95, 90))
+  a <- auto_ref_rows(aln, cand, "A.1")
+  expect_equal(a$accession, c("A.1", "B.1", "C.1"))
+  expect_equal(auto_ref_rows(aln, cand, "C.1")$accession, c("C.1", "A.1", "B.1"))
+  expect_equal(auto_ref_rows(aln, cand[0, ], NA)$accession, c("A.1", "B.1", "C.1"))
+  html <- as.character(auto_ref_picker(a, shiny::NS("x")))
+  expect_match(html, "x-auto_ref")
+  expect_match(html, "GenBank reference")
+  expect_match(html, '<option value="A.1" selected>1. Danio rerio (A.1) | pid 99.5% cov 100%</option>', fixed = TRUE)
+  expect_match(html, '<option value="C.1">3. C.1 (C.1) | pid 90.0% cov 95%</option>', fixed = TRUE)
+  expect_no_match(html, "D.1")
+  expect_null(auto_ref_picker(a[1, ], shiny::NS("x")))
+  expect_null(auto_ref_picker(NULL, shiny::NS("x")))
 })
 
 test_that("auto_unpicked and auto_unpicked_counts find unpicked Auto samples", {
@@ -592,7 +640,8 @@ test_that("the pick drops the sample's early alignment rows and keeps the kept b
   on.exit(DBI::dbDisconnect(f$con))
   DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold) VALUES ('S2', 201, 1), ('S2', 201, 2)")
   DBI::dbExecute(f$con, "INSERT INTO blast_ref_alignment (ID, path, scaffold, accession, aligned_sample, aligned_ref,
-                         ref_length) VALUES ('S2', 201, 1, 'ACC2', 'A', 'A', 1), ('S2', 101, 1, 'ACCS', 'A', 'A', 1),
+                         ref_length) VALUES ('S2', 201, 1, 'ACC2', 'A', 'A', 1), ('S2', 201, 1, 'ACC3', 'A', 'A', 1),
+                         ('S2', 101, 1, 'ACCS', 'A', 'A', 1),
                          ('S1', 1, 1, 'ACCS', 'A', 'A', 1)")
   auto_pick_candidate(f$con, f$out, "S2", "mf")
   expect_equal(DBI::dbGetQuery(f$con, "SELECT ID FROM blast_ref_alignment")$ID, "S1")

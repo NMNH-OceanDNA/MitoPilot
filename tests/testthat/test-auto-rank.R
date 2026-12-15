@@ -16,7 +16,7 @@ nrow_chk <- function(set, order, ...) u(set, order, ref_length = NA, ref_complet
 test_that("circular beats linear by default", {
   r <- auto_rank(rbind(u("a", 1, "linear"), u("b", 2, "circular")))
   expect_equal(r$set[1], "b")
-  expect_match(r$notes[r$set == "a"], "not circular")
+  expect_no_match(r$notes[r$set == "a"], "not circular")
 })
 
 test_that("linear expected: circular earns nothing and is flagged", {
@@ -36,7 +36,7 @@ test_that("length band beats exact difference", {
 test_that("shape is compared before length", {
   r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, "linear")))
   expect_equal(r$set[1], "a")
-  expect_match(r$notes[1], "25% longer than closest relative")
+  expect_match(r$notes[1], "25% longer than closest GenBank reference")
   expect_equal(r$len_band[1], "bad")
 })
 
@@ -44,12 +44,12 @@ test_that("caution band beats bad, ok beats caution", {
   r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, length = 18150)))
   expect_equal(r$set[1], "b")
   expect_equal(r$len_band[1], "caution")
-  expect_match(r$notes[1], "10% longer than closest relative")
+  expect_match(r$notes[1], "10% longer than closest GenBank reference")
   r <- auto_rank(rbind(u("a", 1, length = 18150), u("b", 2, length = 16830)))
   expect_equal(r$set[1], "b")
   expect_equal(r$len_band[1], "ok")
   r <- auto_rank(u("a", 1, length = 14850))
-  expect_match(r$notes, "10% shorter than closest relative")
+  expect_match(r$notes, "10% shorter than closest GenBank reference")
 })
 
 test_that("repeat with spike is worse than plain repeat is worse than none", {
@@ -80,7 +80,7 @@ test_that("coverage then error break remaining ties", {
 test_that("partial relative: longer is ok and unnoted, and says so", {
   r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, ref_complete = 0, length = 30000)))
   expect_equal(r$len_band, c("ok", "ok"))
-  expect_true(all(grepl("closest relative may be partial", r$notes)))
+  expect_true(all(grepl("closest GenBank reference may be partial", r$notes)))
   expect_false(any(grepl("longer|shorter", r$notes)))
   expect_equal(r$set[1], "a")
 })
@@ -93,14 +93,14 @@ test_that("partial relative is a lower bound: much shorter still counts", {
     ))
     expect_equal(r$set[1], "b")
     expect_equal(r$len_band[r$set == "a"], "bad")
-    expect_match(r$notes[r$set == "a"], "32% shorter than closest relative")
-    expect_true(all(grepl("closest relative may be partial", r$notes)))
+    expect_match(r$notes[r$set == "a"], "32% shorter than closest GenBank reference")
+    expect_true(all(grepl("closest GenBank reference may be partial", r$notes)))
     expect_false(grepl("longer|shorter", r$notes[r$set == "b"]))
   }
   r <- auto_rank(u("a", 1, length = 21450, ref_complete = 0))
   expect_equal(r$len_band, "ok"); expect_false(grepl("longer", r$notes))
   r <- auto_rank(u("a", 1, length = 14850, ref_complete = 0))
-  expect_equal(r$len_band, "caution"); expect_match(r$notes, "10% shorter than closest relative")
+  expect_equal(r$len_band, "caution"); expect_match(r$notes, "10% shorter than closest GenBank reference")
 })
 
 test_that("missing length with a relative gives no band and no error", {
@@ -118,14 +118,14 @@ test_that("partial and missing relatives: length ignored in ordering, own phrase
   ))
   expect_equal(r$set[1], "a")
   expect_equal(r$len_band[r$set == "a"], "bad")
-  expect_match(r$notes[r$set == "a"], "closest relative may be partial; 30% shorter than closest relative")
-  expect_match(r$notes[r$set == "b"], "no relative to compare")
+  expect_match(r$notes[r$set == "a"], "closest GenBank reference may be partial; 30% shorter than closest GenBank reference")
+  expect_match(r$notes[r$set == "b"], "no GenBank reference to compare")
 })
 
 test_that("no relative skips length", {
   r <- auto_rank(rbind(u("a", 1, ref_length = NA, ref_complete = NA), u("b", 2, ref_length = NA, ref_complete = NA)))
   expect_true(all(is.na(r$len_band)))
-  expect_match(r$notes[1], "no relative to compare")
+  expect_match(r$notes[1], "no GenBank reference to compare")
 })
 
 test_that("several paths: best path represents the set", {
@@ -147,7 +147,7 @@ test_that("several scaffolds: summed, not circular, noted", {
     u("b", 2, "linear", length = 16500)
   ))
   expect_match(r$notes[r$set == "a"], "in 2 pieces")
-  expect_match(r$notes[r$set == "a"], "not circular")
+  expect_no_match(r$notes[r$set == "a"], "not circular")
   expect_equal(r$len_band[r$set == "a"], "ok")
   expect_false(r$shape_ok[r$set == "a"])
 })
@@ -193,21 +193,21 @@ test_that("missing checks never count against a candidate", {
 test_that("checkless set does not hide another set's length problem", {
   r <- auto_rank(rbind(nrow_chk("a", 1), u("b", 2, length = 21450)))
   expect_equal(r$len_band[r$set == "b"], "bad")
-  expect_match(r$notes[r$set == "b"], "30% longer than closest relative")
-  expect_false(grepl("no relative", r$notes[r$set == "b"]))
+  expect_match(r$notes[r$set == "b"], "30% longer than closest GenBank reference")
+  expect_false(grepl("no GenBank reference", r$notes[r$set == "b"]))
 })
 
 test_that("each set gets its own relative phrase", {
   r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, ref_length = NA, ref_complete = NA)))
-  expect_match(r$notes[r$set == "a"], "closest relative may be partial")
-  expect_match(r$notes[r$set == "b"], "no relative to compare")
-  expect_false(grepl("no relative", r$notes[r$set == "a"]))
+  expect_match(r$notes[r$set == "a"], "closest GenBank reference may be partial")
+  expect_match(r$notes[r$set == "b"], "no GenBank reference to compare")
+  expect_false(grepl("no GenBank reference", r$notes[r$set == "a"]))
 })
 
 test_that("length ignored in ordering when a set lacks a comparison, notes still show", {
   r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, ref_length = NA, ref_complete = NA)))
   expect_equal(r$set[1], "a")
-  expect_match(r$notes[r$set == "a"], "25% longer than closest relative")
+  expect_match(r$notes[r$set == "a"], "25% longer than closest GenBank reference")
   expect_equal(r$len_band[r$set == "a"], "bad")
 })
 

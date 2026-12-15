@@ -287,14 +287,17 @@ workflow BLAST_GENBANK {
                             byacc[acc] = v
                         }
                     }
+                    def rows = []
                     byacc.values().toList().eachWithIndex { v, i ->
-                        out << tuple(id, path as Integer, scaffold as Integer, i + 1,
-                                     v[0], v[1], v[2], v[3], v[4], params.ts)
+                        rows << tuple(id, path as Integer, scaffold as Integer, i + 1,
+                                      v[0], v[1], v[2], v[3], v[4], params.ts)
                     }
+                    if (rows) out << rows
                 }
                 out
             }
-            .set { scaffold_candidates }  // (id, path, scaffold, rank, acc, species, pident, qcovs, evalue, ts)
+            .set { unit_candidates }  // one list of candidate rows per scaffold
+        unit_candidates.flatMap { rows -> rows }.set { scaffold_candidates }  // (id, path, scaffold, rank, acc, species, pident, qcovs, evalue, ts)
 
         // Per-path candidate + scaffold-accession summary (exactly one tuple per
         // blasted path, empty lists allowed) parsed from the same BLAST result.
@@ -639,4 +642,6 @@ workflow BLAST_GENBANK {
         scaffold_map = scaffold_accession
         // Consumed by SCAFFOLD_JOIN (per-scaffold hits as a ';'-joined string).
         scaffold_hits = scaffold_hits_ch
+        // (id, path, scaffold, [accessions by rank]) for each scaffold with hits.
+        candidates = unit_candidates.map { rows -> tuple(rows[0][0], rows[0][1], rows[0][2], rows.collect { it[4] }) }
 }

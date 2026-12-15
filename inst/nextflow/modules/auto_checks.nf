@@ -22,8 +22,9 @@ process auto_checks {
 
     input:
         // A missing coverage file or reference arrives as an empty placeholder;
-        // fixed stage names keep two placeholders from colliding.
-        tuple val(id), val(path), val(scaffold), val(accession), path(fasta), path(coverage_csv, stageAs: 'coverage.csv'), path(ref_seq, stageAs: 'ref_seq.txt'), val(ref_topology)
+        // fixed stage names keep two placeholders from colliding. The other
+        // references all share one file name, so they are numbered.
+        tuple val(id), val(path), val(scaffold), val(accession), path(fasta), path(coverage_csv, stageAs: 'coverage.csv'), path(ref_seq, stageAs: 'ref_seq.txt'), val(ref_topology), val(alt_accessions), path(alt_refs, stageAs: 'alt_ref_?.txt'), val(alt_topologies)
 
     output:
         // alignment.csv is always created (empty without a reference): an
@@ -40,7 +41,11 @@ process auto_checks {
         ref_seq_file = 'ref_seq.txt', \
         ref_topology = '!{ref_topology}', \
         checks_file = 'checks.csv', \
-        alignment_file = 'alignment.csv' \
+        alignment_file = 'alignment.csv', \
+        ref_accession = '!{accession}', \
+        alt_ref_files = strsplit('!{alt_refs}', ' ')[[1]], \
+        alt_accessions = strsplit('!{alt_accessions.join(',')}', ',')[[1]], \
+        alt_topologies = strsplit('!{alt_topologies.collect { it ?: 'NA' }.join(',')}', ',')[[1]] \
     )"
     [ -f alignment.csv ] || : > alignment.csv
     '''
@@ -57,7 +62,7 @@ params.sqlWriteAutoAlignment = '''INSERT OR REPLACE INTO blast_ref_alignment
     (ID, path, scaffold, accession, aligned_sample, aligned_ref, rotation, ref_length, ref_start, strand, sample_rotation, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
 
-// Driver-side write of one unit's checks (and alignment) in a single transaction.
+// Driver-side write of one unit's checks (and alignments) in a single transaction.
 process write_auto_checks {
 
     executor 'local'
@@ -83,11 +88,12 @@ process write_auto_checks {
     def check_row = key + [c.ref_length, c.ref_complete, c.length_diff, c.repeat_bp, c.repeat_max,
                            c.repeat_blocks, c.repeat_spike, c.depth_cv, c.depth_low, c.depth_high,
                            c.error_mean, c.error_high].collect(cell) + [ts]
-    def aln = (key[3] && alignment.size() > 0) ? alignment.splitCsv(header: true, quote: '"') : []
-    def aln_row = aln ? key + ['aligned_sample', 'aligned_ref', 'rotation', 'ref_length', 'ref_start',
-                               'strand', 'sample_rotation'].collect { k -> cell(aln[0][k]) } + [ts] : null
+    def aln = (alignment.size() > 0) ? alignment.splitCsv(header: true, quote: '"') : []
     // An incomplete alignment would break NOT NULL and roll back the checks row
-    if (aln_row?.contains(null)) aln_row = null
+    def aln_rows = aln.collect { a ->
+        key[0..2] + ['accession', 'aligned_sample', 'aligned_ref', 'rotation', 'ref_length', 'ref_start',
+                     'strand', 'sample_rotation'].collect { k -> cell(a[k]) } + [ts]
+    }.findAll { !it.contains(null) }
 
     def driverClass = null
     try {
@@ -105,9 +111,8 @@ process write_auto_checks {
         def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
         conn.setAutoCommit(false)
         try {
-            [[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row],
-             [params.sqlWriteAutoAlignment, aln_row]].each { sql, row ->
-                if (row == null) return
+            ([[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row]] +
+             aln_rows.collect { [params.sqlWriteAutoAlignment, it] }).each { sql, row ->
                 def st = conn.prepareStatement(sql)
                 row.eachWithIndex { v, i -> st.setObject(i + 1, v) }
                 st.executeUpdate(); st.close()

@@ -116,18 +116,38 @@ auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", r
 }
 
 # Columns where sample and reference carry the same base
-auto_aln_matches <- function(file) {
-  a <- tryCatch(utils::read.csv(file, stringsAsFactors = FALSE), error = function(e) NULL)
+auto_aln_matches <- function(a) {
   if (!NROW(a)) return(0L)
   s <- strsplit(a$aligned_sample[1], "")[[1]]
   sum(s == strsplit(a$aligned_ref[1], "")[[1]] & s != "-")
 }
 
+# Best one-row alignment over the rotation candidates, or NULL
+auto_best_alignment <- function(seq, ref, topology, ref_topology) {
+  if (!nzchar(ref)) return(NULL)
+  best <- NULL
+  bm <- -1L
+  for (rot in auto_seq_rotation(seq, ref, topology, ref_topology, all = TRUE)) {
+    tf <- tempfile(fileext = ".csv")
+    compute_blast_ref_alignment(seq, ref, rot$rotation, tf, rot$sample_rotation)
+    a <- tryCatch(utils::read.csv(tf, colClasses = "character"), error = function(e) NULL)
+    unlink(tf)
+    m <- auto_aln_matches(a)
+    if (m > bm) {
+      bm <- m
+      best <- a
+    }
+    if (bm >= 0.99 * nchar(seq)) break
+  }
+  if (NROW(best)) best[1, , drop = FALSE] else NULL
+}
+
 #' Compute quality checks and a reference alignment for one assembly unit
 #'
 #' Reads one scaffold from a path's FASTA and coverageStats CSV, writes a
-#' one-row checks CSV and, when a reference is given, an alignment CSV. Always
-#' writes the checks file, with NA values on any error.
+#' one-row checks CSV and, when a reference is given, an alignment CSV with one
+#' row per aligned reference. Always writes the checks file, with NA values on
+#' any error. Checks use the top reference only.
 #'
 #' @param seq_id scaffold id, "<id>.<path>.<scaffold>"
 #' @param fasta assembly FASTA for the path
@@ -136,9 +156,14 @@ auto_aln_matches <- function(file) {
 #' @param ref_topology topology of the reference record
 #' @param checks_file output checks CSV
 #' @param alignment_file output alignment CSV
+#' @param ref_accession accession of the top reference
+#' @param alt_ref_files,alt_accessions,alt_topologies further references to
+#'   align to, in the same order; a failed one is left out
 #' @export
 compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL,
-                                ref_topology = NA, checks_file, alignment_file) {
+                                ref_topology = NA, checks_file, alignment_file,
+                                ref_accession = NA, alt_ref_files = character(),
+                                alt_accessions = character(), alt_topologies = character()) {
   # ref_complete here is circular topology only; auto_candidate_units()
   # also counts a "complete genome" title (assemblies.blast_species).
   out <- NULL
@@ -156,29 +181,25 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
       num <- function(v) suppressWarnings(as.numeric(gsub("#", "", as.character(v))))
       data.frame(Depth = num(x$Depth), ErrorRate = num(x$ErrorRate))
     }, error = function(e) data.frame(Depth = numeric(0), ErrorRate = numeric(0)))
-    ref <- ""
-    if (length(ref_seq_file) == 1 && !is.na(ref_seq_file) && nzchar(ref_seq_file) &&
-        file.exists(ref_seq_file)) {
-      ref <- gsub("\\s", "", paste(readLines(ref_seq_file, warn = FALSE), collapse = ""))
+    read_ref <- function(f) {
+      if (length(f) != 1 || is.na(f) || !nzchar(f) || !file.exists(f)) return("")
+      gsub("\\s", "", paste(readLines(f, warn = FALSE), collapse = ""))
     }
+    ref <- read_ref(ref_seq_file)
     has_ref <- nzchar(ref)
     out <- auto_unit_checks(
       seq, topology, cv$Depth, cv$ErrorRate,
       ref_length = if (has_ref) nchar(ref) else NA, ref_topology = ref_topology
     )
-    if (has_ref) {
-      best <- -1L
-      for (rot in auto_seq_rotation(seq, ref, topology, ref_topology, all = TRUE)) {
-        tf <- tempfile(fileext = ".csv")
-        compute_blast_ref_alignment(seq, ref, rot$rotation, tf, rot$sample_rotation)
-        m <- auto_aln_matches(tf)
-        if (m > best) {
-          best <- m
-          file.copy(tf, alignment_file, overwrite = TRUE)
-        }
-        unlink(tf)
-      }
-    }
+    accs <- c(ref_accession[has_ref], alt_accessions)
+    files <- c(ref_seq_file[has_ref], alt_ref_files)
+    topos <- c(ref_topology[has_ref], alt_topologies)
+    aln <- lapply(seq_along(accs), function(i) tryCatch({
+      a <- auto_best_alignment(seq, read_ref(files[i]), topology, topos[i])
+      if (NROW(a)) cbind(accession = accs[i], a)
+    }, error = function(e) message("compute_auto_checks alignment error: ", e$message)))
+    aln <- do.call(rbind, aln)
+    if (NROW(aln)) write.csv(aln, alignment_file, row.names = FALSE)
   }, error = function(e) message("compute_auto_checks error: ", e$message))
   if (is.null(out)) {
     out <- auto_unit_checks("", "linear", numeric(0), numeric(0))
@@ -228,14 +249,13 @@ auto_rank <- function(units, shape = "circular") {
     none <- all(is.na(unlist(d[chk])))
     notes <- character()
     if (n > 1) notes <- c(notes, sprintf("in %d pieces", n))
-    if (shape == "circular" && !circ) notes <- c(notes, "not circular")
     if (shape == "linear" && circ) notes <- c(notes, "circular, expected linear")
     if (none) {
       notes <- c(notes, "checks not available")
     } else if (!has_ref) {
-      notes <- c(notes, "no relative to compare")
+      notes <- c(notes, "no GenBank reference to compare")
     } else if (!complete) {
-      notes <- c(notes, "closest relative may be partial")
+      notes <- c(notes, "closest GenBank reference may be partial")
     }
     if (rep > 0L && is.finite(rmax)) {
       notes <- c(notes, paste(auto_fmt_bp(rmax), "repeat block"))
@@ -244,7 +264,7 @@ auto_rank <- function(units, shape = "circular") {
     if (cov) notes <- c(notes, "uneven coverage")
     if (err) notes <- c(notes, "high error rate")
     if (!is.na(band) && band != "ok") {
-      notes <- c(notes, sprintf("%d%% %s than closest relative", as.integer(round(abs(pct) * 100)), if (pct > 0) "longer" else "shorter"))
+      notes <- c(notes, sprintf("%d%% %s than closest GenBank reference", as.integer(round(abs(pct) * 100)), if (pct > 0) "longer" else "shorter"))
     }
     list(
       set = d$set[1], path = d$path[1], band = band, notes = notes, none = none,

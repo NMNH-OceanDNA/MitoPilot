@@ -93,17 +93,18 @@ mp_pset_label <- function(noun = "samples") {
 auto_compare_help <- function() {
   list(
     shape = mp_help_bullets(
-      "The shape you expect for this genome. Most animal mitogenomes are circular.",
+      "The topology you expect for this genome: circular or linear. Most animal mitogenomes are circular.",
       "Changing it only reorders the results and their notes. Nothing is rerun.",
       "Saved on the multi-method option set, so it covers every sample on that set."
     ),
     columns = mp_help_bullets(
       "Suggested (star): the result that did best on the checks. Its notes still list any problems, and any usable result can be picked.",
-      "Length vs relative: total length, and how much longer or shorter it is than the closest GenBank relative.",
+      "Length (vs GenBank reference): total length, and how much longer or shorter it is than the closest GenBank reference.",
       "Repeats: the longest repeated stretch. A long one can mean part of the genome was assembled twice.",
       "Depth: read depth along the assembly and its mean. Spikes or dips can point to a problem.",
       "Error: average read error rate against the assembly.",
-      "Checks not available: no checks were saved for this result, so only its shape counts toward the suggestion."
+      "Checks not available: no checks were saved for this result, so only its topology counts toward the suggestion.",
+      "GenBank reference: a row's details show its alignment to the closest GenBank reference. When the search found more references, pick one from this list to see that alignment instead. This only changes the view."
     )
   )
 }

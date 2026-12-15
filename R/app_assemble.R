@@ -1427,25 +1427,40 @@ assemble_server <- function(id) {
       auto_depth_plot(d, u$repeat_blocks)
     })
     auto_syn_version <- 0L
-    auto_aln <- reactive({
+    auto_alns <- reactive({
       u <- auto_unit()
       con <- session$userData$con
       if (!DBI::dbExistsTable(con, "blast_ref_alignment")) return(NULL)
-      a <- DBI::dbGetQuery(con, "SELECT * FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?",
-                           params = list(rv$auto_id, u$path, u$scaffold))
-      if (u$accession %in% a$accession) a <- a[a$accession == u$accession, ]
+      q <- function(t, cols) DBI::dbGetQuery(con, paste("SELECT", cols, "FROM", t, "WHERE ID = ? AND path = ? AND scaffold = ?"),
+                                             params = list(rv$auto_id, u$path, u$scaffold))
+      a <- q("blast_ref_alignment", "*")
       if (!nrow(a)) return(NULL)
-      a <- normalize_blast_ref_alignment(a[1, ])
-      ref <- DBI::dbGetQuery(con, "SELECT * FROM blast_ref_annotations WHERE accession = ?", params = list(a$accession))
+      cand <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) q("blast_ref_candidates", "accession, rank, species, pident, qcovs")
+      auto_ref_rows(a, cand, u$accession)
+    })
+    auto_ref_pick <- reactiveVal(NULL)
+    observeEvent(auto_alns(), auto_ref_pick(NULL), ignoreNULL = FALSE, priority = 10)
+    observeEvent(input$auto_ref, auto_ref_pick(input$auto_ref))
+    auto_aln <- reactive({
+      a <- auto_alns()
+      if (is.null(a)) return(NULL)
+      j <- match(auto_ref_pick(), a$accession)
+      a <- normalize_blast_ref_alignment(a[if (length(j) == 1 && !is.na(j)) j else 1, ])
+      ref <- DBI::dbGetQuery(session$userData$con, "SELECT * FROM blast_ref_annotations WHERE accession = ?",
+                             params = list(a$accession))
       none <- data.frame(gene = character(0), type = character(0), pos1 = integer(0), pos2 = integer(0),
                          direction = character(0), partial_start = integer(0), partial_stop = integer(0))
       auto_syn_version <<- auto_syn_version + 1L
       synteny_payload(none, ref, a, rv$auto_id, a$accession, a$accession, version = auto_syn_version)
     })
     output$auto_aln_ui <- renderUI({
-      if (is.null(auto_aln())) return(p(class = "text-muted", "No alignment available for this result."))
-      tags$details(open = NA, tags$summary("Alignment to the closest relative (reference genes only)"),
-                   synteny_viewer_ui(ns, prefix = "auto_synteny"))
+      a <- auto_alns()
+      if (is.null(a)) return(p(class = "text-muted", "No alignment available for this result."))
+      tagList(
+        auto_ref_picker(a, ns),
+        tags$details(open = NA, tags$summary("Alignment to GenBank reference (reference genes only)"),
+                     synteny_viewer_ui(ns, prefix = "auto_synteny"))
+      )
     })
     observe({
       p <- req(auto_aln())

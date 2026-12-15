@@ -1,5 +1,20 @@
 # R/app_annotate_synteny.R
 
+# Reference picker choices, "rank. species (accession) | pid x% cov y%"
+blast_ref_choices <- function(cand) {
+  stats::setNames(
+    cand$accession,
+    sprintf(
+      "%s%s (%s) | pid %s%% cov %s%%",
+      ifelse(is.na(cand$rank), "", paste0(cand$rank, ". ")),
+      ifelse(is.na(cand$species) | !nzchar(cand$species), cand$accession, cand$species),
+      cand$accession,
+      ifelse(is.na(cand$pident), "?", format(cand$pident, trim = TRUE)),
+      ifelse(is.na(cand$qcovs), "?", format(cand$qcovs, trim = TRUE))
+    )
+  )
+}
+
 #' Synteny viewer payload (tools/synteny_viewer_spec.md, section 4)
 #'
 #' Pure: no Shiny, no database. Coordinates pass through as stored; the browser

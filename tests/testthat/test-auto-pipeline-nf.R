@@ -123,7 +123,7 @@ test_that("multi-method checks run per unit and are written in one transaction",
   expect_length(gregexpr("conn.commit()", w, fixed = TRUE)[[1]], 1L)
   expect_match(nf, "params.sqlDeleteAutoAlignment = 'DELETE FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?'",
                fixed = TRUE)
-  expect_match(w, "[[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row],", fixed = TRUE)
+  expect_match(w, "([[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row]] +", fixed = TRUE)
   expect_false(grepl("assemble_switch", nf, fixed = TRUE))
 })
 
@@ -158,5 +158,29 @@ test_that("a bad header, NaN cell, or incomplete alignment cannot sink a checks 
   expect_false(grepl("tokenize('.')[-1]", main, fixed = TRUE))
   nf <- paste(nf_text("auto_checks.nf"), collapse = "\n")
   expect_match(nf, "['', 'NA', 'NaN', 'Inf', '-Inf']", fixed = TRUE)
-  expect_match(nf, "if (aln_row?.contains(null)) aln_row = null", fixed = TRUE)
+  expect_match(nf, ".findAll { !it.contains(null) }", fixed = TRUE)
+})
+
+test_that("each unit is aligned to all of its fetched GenBank references in one task", {
+  bg <- paste(nf_text("blast_genbank_workflow.nf"), collapse = "\n")
+  emit <- sub("^[\\s\\S]*emit:", "", bg, perl = TRUE)
+  expect_match(emit, "candidates = unit_candidates", fixed = TRUE)
+  expect_match(bg, "unit_candidates.flatMap { rows -> rows }.set { scaffold_candidates }", fixed = TRUE)
+  main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
+  wf1 <- sub("workflow WF1_userAsmb[\\s\\S]*$", "", main, perl = TRUE)
+  expect_match(wf1, "BLAST_GENBANK.out.candidates", fixed = TRUE)
+  expect_match(wf1, "groupKey(unit, n)", fixed = TRUE)
+  expect_match(wf1, ".groupTuple(remainder: true)", fixed = TRUE)
+  blk <- sub("^[\\s\\S]*def no_file = ", "", sub("write_auto_checks\\(auto_checks.out\\)[\\s\\S]*$", "", wf1, perl = TRUE), perl = TRUE)
+  expect_false(grepl("fromQuery", blk, fixed = TRUE))
+  nf <- paste(nf_text("auto_checks.nf"), collapse = "\n")
+  expect_match(nf, "val(alt_accessions), path(alt_refs, stageAs: 'alt_ref_?.txt'), val(alt_topologies)", fixed = TRUE)
+  chk <- sub("process write_auto_checks[\\s\\S]*$", "", nf, perl = TRUE)
+  for (s in c("ref_accession = '!{accession}'", "alt_ref_files = strsplit('!{alt_refs}', ' ')[[1]]",
+              "alt_accessions = strsplit('!{alt_accessions.join(',')}', ',')[[1]]")) {
+    expect_match(chk, s, fixed = TRUE)
+  }
+  w <- sub("^[\\s\\S]*process write_auto_checks", "", nf, perl = TRUE)
+  expect_match(w, "['accession', 'aligned_sample', 'aligned_ref', 'rotation'", fixed = TRUE)
+  expect_match(w, ".findAll { !it.contains(null) }", fixed = TRUE)
 })

@@ -944,7 +944,7 @@ auto_compare_modal <- function(s, id, shape = "circular", session = getDefaultRe
     p("Each row is what one option set made for this sample. Keep one with Use this. ",
       "The others are then removed from this sample's records; their files stay in their own folders. ",
       "Click a row for details.", mp_help_tip(h$columns, label = "the comparison columns")),
-    radioButtons(ns("auto_shape"), mp_help_label("Expected shape:", h$shape),
+    radioButtons(ns("auto_shape"), mp_help_label("Expected topology:", h$shape),
                  c(Circular = "circular", Linear = "linear"), selected = shape, inline = TRUE),
     reactable::reactableOutput(ns("auto_cmp_tbl")),
     uiOutput(ns("auto_cmp_detail")),
@@ -995,8 +995,8 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       mark = colDef(name = "", html = TRUE, width = 30, align = "center"),
       set = colDef(name = "Option set", minWidth = 120),
       assembler = colDef(name = "Assembler"),
-      shape = colDef(name = "Shape"),
-      length_note = colDef(name = "Length vs relative", minWidth = 130),
+      shape = colDef(name = "Topology"),
+      length_note = colDef(name = "Length (vs GenBank reference)", minWidth = 170),
       repeats = colDef(name = "Repeats", width = 80),
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
       error = colDef(name = "Error", width = 70, align = "center"),
@@ -1034,9 +1034,19 @@ auto_compare_detail <- function(r, units, ns) {
   u <- units[units$set == r$set, , drop = FALSE]
   key <- paste(u$path, u$scaffold)
   tagList(
-    tags$h5(opts_shown(r$set, r$assembler)),
-    p(if (is.na(r$relative)) "No closest GenBank relative found." else
-      sprintf("Closest GenBank relative: %s, %s%% identity.", r$relative, r$pident)),
+    div(
+      style = "border-left: 4px solid #2c7fb8; background: #f1f6fa; padding: 6px 10px; margin-bottom: 10px;",
+      if (is.na(r$relative)) "No closest GenBank reference found." else {
+        acc <- u$accession[match(r$path, u$path)]
+        tagList(
+          tags$strong("Closest GenBank reference: "), tags$em(r$relative),
+          if (!is.na(acc) && nzchar(acc)) tagList(
+            " (", tags$a(acc, href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank"), ")"
+          ),
+          sprintf(", %s%% identity", r$pident)
+        )
+      }
+    ),
     if (length(key) > 1) {
       selectInput(ns("auto_unit"), "Assembly path and piece",
                   setNames(key, sprintf("Path %s, piece %s", u$path, u$scaffold)),
@@ -1046,6 +1056,21 @@ auto_compare_detail <- function(r, units, ns) {
     div(class = "mp-coverage-caption", "Read depth along this piece. Shaded: repeat blocks."),
     uiOutput(ns("auto_aln_ui"))
   )
+}
+
+# One unit's alignment rows with GenBank labels, closest reference first, then by rank
+auto_ref_rows <- function(aln, cand, closest) {
+  i <- match(aln$accession, cand$accession)
+  for (k in c("rank", "species", "pident", "qcovs")) {
+    aln[[k]] <- if (length(cand[[k]])) cand[[k]][i] else rep(NA, nrow(aln))
+  }
+  aln[order(aln$accession != (closest %|NA|% ""), aln$rank, aln$accession), , drop = FALSE]
+}
+
+# View-only GenBank reference dropdown; none with fewer than two aligned references
+auto_ref_picker <- function(a, ns) {
+  if (NROW(a) < 2) return(NULL)
+  selectInput(ns("auto_ref"), "GenBank reference", blast_ref_choices(a), selected = a$accession[1], width = "100%")
 }
 
 #' Set-state modal, shared by both Assemble variants

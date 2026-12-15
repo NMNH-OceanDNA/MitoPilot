@@ -219,3 +219,48 @@ test_that("a circular sample covering only the middle of a linear relative keeps
   bad <- rle(s[k[1]:k[2]] != f[k[1]:k[2]])
   expect_lt(max(c(0, bad$lengths[bad$values])), 50)
 })
+
+test_that("entry point aligns every reference, top first, and drops only a failed extra one", {
+  set.seed(11)
+  td <- tempfile(); dir.create(td)
+  ref <- rnd(5000); alt <- rnd(5000)
+  fa <- file.path(td, "a.fasta"); writeLines(c(">S1.1.1 circular", ref), fa)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  af <- file.path(td, "alt.txt"); writeLines(alt, af)
+  bad <- file.path(td, "bad.txt"); writeLines("<html>", bad)
+  ck <- file.path(td, "ck.csv"); al <- file.path(td, "al.csv")
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "circular", ck, al,
+                      ref_accession = "TOP.1", alt_ref_files = c(bad, af, file.path(td, "missing.txt")),
+                      alt_accessions = c("BAD.1", "ALT.1", "GONE.1"), alt_topologies = c("circular", "NA", "linear"))
+  a <- read.csv(al)
+  expect_equal(a$accession, c("TOP.1", "ALT.1"))
+  expect_true(all(c("aligned_sample", "aligned_ref", "rotation", "ref_length", "ref_start", "strand",
+                    "sample_rotation") %in% names(a)))
+  expect_equal(a$ref_length, c(5000, 5000))
+  expect_equal(read.csv(ck)$ref_length, 5000)
+
+  al2 <- file.path(td, "al2.csv")
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "circular", file.path(td, "ck2.csv"), al2,
+                      ref_accession = "TOP.1", alt_ref_files = bad, alt_accessions = "BAD.1",
+                      alt_topologies = "linear")
+  expect_equal(read.csv(al2)$accession, "TOP.1")
+})
+
+test_that("rotation candidates stop once one matches nearly the whole sample", {
+  set.seed(12)
+  td <- tempfile(); dir.create(td)
+  ref <- rnd(6000); k <- 2500
+  smp <- paste0(substr(ref, k + 1, 6000), substr(ref, 1, k))
+  expect_gt(length(auto_seq_rotation(smp, ref, "circular", "circular", all = TRUE)), 1)
+  fa <- file.path(td, "a.fasta"); writeLines(c(">S1.1.1 circular", smp), fa)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  n <- 0L
+  orig <- compute_blast_ref_alignment
+  testthat::local_mocked_bindings(compute_blast_ref_alignment = function(...) {
+    n <<- n + 1L
+    orig(...)
+  })
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "circular", file.path(td, "ck.csv"),
+                      file.path(td, "al.csv"), ref_accession = "TOP.1")
+  expect_equal(n, 1L)
+})

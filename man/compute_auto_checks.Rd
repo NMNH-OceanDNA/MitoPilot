@@ -11,7 +11,11 @@ compute_auto_checks(
   ref_seq_file = NULL,
   ref_topology = NA,
   checks_file,
-  alignment_file
+  alignment_file,
+  ref_accession = NA,
+  alt_ref_files = character(),
+  alt_accessions = character(),
+  alt_topologies = character()
 )
 }
 \arguments{
@@ -28,9 +32,15 @@ compute_auto_checks(
 \item{checks_file}{output checks CSV}
 
 \item{alignment_file}{output alignment CSV}
+
+\item{ref_accession}{accession of the top reference}
+
+\item{alt_ref_files, alt_accessions, alt_topologies}{further references to
+align to, in the same order; a failed one is left out}
 }
 \description{
 Reads one scaffold from a path's FASTA and coverageStats CSV, writes a
-one-row checks CSV and, when a reference is given, an alignment CSV. Always
-writes the checks file, with NA values on any error.
+one-row checks CSV and, when a reference is given, an alignment CSV with one
+row per aligned reference. Always writes the checks file, with NA values on
+any error. Checks use the top reference only.
 }

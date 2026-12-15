@@ -1005,17 +1005,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       is_poor <- isTRUE(ctx$poor_blast_ref == "poor")
       # Reference picker (rank-ordered; default = active accession). Switching only
       # changes which reference the synteny plot displays, not the curation result.
-      ref_choices <- stats::setNames(
-        cand$accession,
-        sprintf(
-          "%s%s (%s) | pid %s%% cov %s%%",
-          ifelse(is.na(cand$rank), "", paste0(cand$rank, ". ")),
-          ifelse(is.na(cand$species) | !nzchar(cand$species), cand$accession, cand$species),
-          cand$accession,
-          ifelse(is.na(cand$pident), "?", format(cand$pident, trim = TRUE)),
-          ifelse(is.na(cand$qcovs), "?", format(cand$qcovs, trim = TRUE))
-        )
-      )
+      ref_choices <- blast_ref_choices(cand)
       toggle <- local({
         tg <- shinyWidgets::prettyToggle(
           ns("poor_blast_ref_toggle"),

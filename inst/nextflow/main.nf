@@ -121,17 +121,38 @@ workflow WF1 {
         }
         .set { auto_units }
 
-    // (id, path, scaffold, accession, sequence file, topology) for scaffolds whose
-    // GenBank hit was fetched; topology is read from the fetched JSON.
+    // (id, accession) -> (sequence file, topology) for every fetched GenBank reference
     BLAST_REF_FETCH.out.ref_files
         .map { id, accession, seq_file, json_file ->
             def topology = ''
             try { topology = new groovy.json.JsonSlurper().parse(json_file)?.topology ?: '' } catch (ignored) {}
             tuple(tuple(id, accession), seq_file, topology.toString())
         }
-        .combine(BLAST_GENBANK.out.scaffold_map.map { id, path, scaffold, accession ->
-            tuple(tuple(id, accession), path, scaffold) }, by: 0)
-        .map { key, seq_file, topology, path, scaffold -> tuple(key[0], path, scaffold, key[1], seq_file, topology) }
+        .set { ref_by_acc }
+
+    // Per unit: its top hit, then its other candidates by rank, whichever were fetched;
+    // (id, path, scaffold, top accession, sequence file, topology, [accessions], [files], [topologies]).
+    // groupKey lets a unit go as soon as all its references arrive.
+    BLAST_GENBANK.out.scaffold_map
+        .map { id, path, scaffold, accession -> tuple(tuple(id, path, scaffold), accession) }
+        .join(BLAST_GENBANK.out.candidates.map { id, path, scaffold, accs -> tuple(tuple(id, path, scaffold), accs) },
+              remainder: true)
+        .filter { unit, top, accs -> top != null }
+        .flatMap { unit, top, accs ->
+            def all = ([top] + (accs ?: [])).unique()
+            all.withIndex().collect { acc, i -> tuple(tuple(unit[0], acc), unit, i, all.size()) }
+        }
+        .combine(ref_by_acc, by: 0)
+        .map { key, unit, i, n, seq_file, topology -> tuple(groupKey(unit, n), i, key[1], seq_file, topology) }
+        .groupTuple(remainder: true)
+        .map { unit, idx, accs, seqs, topos ->
+            def o = (0..<idx.size()).toList().sort { idx[it] }
+            def u = unit.getGroupTarget()
+            def alt = o.findAll { idx[it] > 0 }
+            idx[o[0]] == 0 ? tuple(u[0], u[1], u[2], accs[o[0]], seqs[o[0]], topos[o[0]],
+                                   accs[alt], seqs[alt], topos[alt]) : null
+        }
+        .filter { it != null }
         .set { unit_refs }
 
     // A unit with no reference comes back from remainder padded with one null
@@ -139,8 +160,8 @@ workflow WF1 {
         .join(unit_refs, by: [0, 1, 2], remainder: true)
         .filter { row -> row[3] != null }
         .map { row ->
-            def ref = (row.size() == 8) ? row[5..7] : ['', no_file, '']
-            tuple(row[0], row[1], row[2], ref[0], row[3], row[4], ref[1], ref[2])
+            def ref = (row.size() == 11) ? row[5..10] : ['', no_file, '', [], [], []]
+            tuple(row[0], row[1], row[2], ref[0], row[3], row[4], ref[1], ref[2], ref[3], ref[4], ref[5])
         }
         .set { auto_checks_in }
 
