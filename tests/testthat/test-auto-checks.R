@@ -66,9 +66,9 @@ test_that("origin-spanning repeat is capped at unit length", {
 test_that("rotation is found without genes, on either strand", {
   ref <- rnd(6000); k <- 2500
   smp <- paste0(substr(ref, k + 1, 6000), substr(ref, 1, k))
-  expect_lte(abs(auto_seq_rotation(smp, ref)$rotation - k), 5)
+  expect_lte(abs(auto_seq_rotation(smp, ref, "circular", "circular")$rotation - k), 5)
   rcs <- rc(smp)
-  r <- auto_seq_rotation(rcs, ref)$rotation
+  r <- auto_seq_rotation(rcs, ref, "circular", "circular")$rotation
   of <- tempfile()
   compute_blast_ref_alignment(rcs, ref, r, of)
   a <- read.csv(of)
@@ -115,7 +115,7 @@ test_that("rotation survives a divergent start", {
   ref <- rnd(16000); k <- 7000
   smp <- paste0(substr(ref, k + 1, 16000), substr(ref, 1, k))
   smp <- paste0(mut(substr(smp, 1, 3000), 0.25), mut(substr(smp, 3001, 16000), 0.03))
-  expect_lte(abs(auto_seq_rotation(smp, ref)$rotation - k), 5)
+  expect_lte(abs(auto_seq_rotation(smp, ref, "circular", "circular")$rotation - k), 5)
 })
 test_that("missing coverage file only blanks depth and error columns", {
   td <- tempfile(); dir.create(td)
@@ -147,4 +147,42 @@ test_that("hash-prefixed coverage values are read as numbers", {
   x1 <- read.csv(k1); x2 <- read.csv(k2)
   expect_false(is.na(x2$error_mean))
   expect_equal(x2[, c("depth_cv", "error_mean", "error_high")], x1[, c("depth_cv", "error_mean", "error_high")])
+})
+
+aln_idn <- function(smp, ref, r) {
+  of <- tempfile()
+  compute_blast_ref_alignment(smp, ref, r$rotation, of, r$sample_rotation)
+  a <- read.csv(of)
+  s <- strsplit(a$aligned_sample, "")[[1]]; f <- strsplit(a$aligned_ref, "")[[1]]
+  k <- range(which(s != "-"))
+  list(idn = mean(s[k[1]:k[2]] == f[k[1]:k[2]]), strand = a$strand)
+}
+set.seed(8)
+uu <- rnd(300)
+
+test_that("linear contig with repeated ends against a linear relative is not rotated", {
+  ref <- paste0(rnd(500), uu, rnd(6000), uu, rnd(500))
+  smp <- rc(substr(ref, 501, 7100))
+  r <- auto_seq_rotation(smp, ref, "linear", "linear")
+  expect_equal(r$rotation, 0L); expect_equal(r$sample_rotation, 0L)
+  expect_gt(aln_idn(smp, ref, r)$idn, 0.95)
+})
+test_that("circular relative is rotated by a unique anchor, not a repeat", {
+  ref <- paste0(rnd(1000), uu, rnd(4000), uu, rnd(3000))
+  for (st in c(1001, 5301)) {
+    smp <- substr(paste0(ref, ref), st, st + 3999)
+    r <- auto_seq_rotation(smp, ref, "linear", "circular")
+    expect_lte(abs(r$rotation - (st - 1)), 5); expect_equal(r$sample_rotation, 0L)
+    expect_gt(aln_idn(smp, ref, r)$idn, 0.95)
+  }
+})
+test_that("circular sample against a linear relative rotates the sample", {
+  ref <- rnd(8000)
+  smp <- paste0(substr(ref, 3001, 8000), substr(ref, 1, 3000))
+  for (x in list(list(smp, "+"), list(rc(smp), "-"))) {
+    r <- auto_seq_rotation(x[[1]], ref, "circular", "linear")
+    expect_equal(r$rotation, 0L)
+    a <- aln_idn(x[[1]], ref, r)
+    expect_gt(a$idn, 0.95); expect_equal(a$strand, x[[2]])
+  }
 })

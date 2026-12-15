@@ -77,11 +77,41 @@ test_that("coverage then error break remaining ties", {
   expect_match(r$notes[r$set == "a"], "high error rate")
 })
 
-test_that("partial relative skips length and says so", {
+test_that("partial relative: longer is ok and unnoted, and says so", {
   r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, ref_complete = 0, length = 30000)))
-  expect_true(all(is.na(r$len_band)))
-  expect_match(r$notes[1], "closest relative may be partial")
+  expect_equal(r$len_band, c("ok", "ok"))
+  expect_true(all(grepl("closest relative may be partial", r$notes)))
+  expect_false(any(grepl("longer|shorter", r$notes)))
   expect_equal(r$set[1], "a")
+})
+
+test_that("partial relative is a lower bound: much shorter still counts", {
+  for (o in list(c(2, 1), c(1, 2))) {
+    r <- auto_rank(rbind(
+      u("a", o[1], length = 12851, ref_length = 19013, ref_complete = 0),
+      u("b", o[2], length = 19332, ref_length = 19013, ref_complete = 0, repeat_max = 1183)
+    ))
+    expect_equal(r$set[1], "b")
+    expect_equal(r$len_band[r$set == "a"], "bad")
+    expect_match(r$notes[r$set == "a"], "32% shorter than closest relative")
+    expect_true(all(grepl("closest relative may be partial", r$notes)))
+    expect_false(grepl("longer|shorter", r$notes[r$set == "b"]))
+  }
+  r <- auto_rank(u("a", 1, length = 21450, ref_complete = 0))
+  expect_equal(r$len_band, "ok"); expect_false(grepl("longer", r$notes))
+  r <- auto_rank(u("a", 1, length = 14850, ref_complete = 0))
+  expect_equal(r$len_band, "caution"); expect_match(r$notes, "10% shorter than closest relative")
+})
+
+test_that("partial and missing relatives: length ignored in ordering, own phrases", {
+  r <- auto_rank(rbind(
+    u("a", 1, length = 11550, ref_complete = 0),
+    u("b", 2, ref_length = NA, ref_complete = NA)
+  ))
+  expect_equal(r$set[1], "a")
+  expect_equal(r$len_band[r$set == "a"], "bad")
+  expect_match(r$notes[r$set == "a"], "closest relative may be partial; 30% shorter than closest relative")
+  expect_match(r$notes[r$set == "b"], "no relative to compare")
 })
 
 test_that("no relative skips length", {
@@ -151,7 +181,7 @@ test_that("each set gets its own relative phrase", {
 })
 
 test_that("length ignored in ordering when a set lacks a comparison, notes still show", {
-  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, ref_complete = 0)))
+  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, ref_length = NA, ref_complete = NA)))
   expect_equal(r$set[1], "a")
   expect_match(r$notes[r$set == "a"], "25% longer than closest relative")
   expect_equal(r$len_band[r$set == "a"], "bad")

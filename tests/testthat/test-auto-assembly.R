@@ -383,6 +383,22 @@ test_that("auto_candidate_units joins checks onto current units only", {
   expect_true(all(is.na(u$repeat_max)))
 })
 
+test_that("a complete genome title marks the relative complete", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "INSERT INTO auto_checks (ID, path, scaffold, ref_length, ref_complete) VALUES
+                         ('S2', 101, 1, 16400, 0), ('S2', 102, 1, 16400, 0), ('S2', 201, 1, NULL, 0)")
+  DBI::dbExecute(f$con, "UPDATE assemblies SET blast_species = CASE path
+                           WHEN 101 THEN 'X y mitochondrion, Complete Genome'
+                           WHEN 102 THEN 'X y mitochondrion, partial genome'
+                           ELSE 'X y mitochondrion, complete genome' END WHERE ID = 'S2'")
+  u <- auto_candidate_units(f$con, "S2")
+  expect_equal(u$ref_complete[u$path == 101], 1)
+  expect_equal(u$ref_complete[u$path == 102], 0)
+  expect_equal(u$ref_complete[u$path == 201 & u$scaffold == 1], 0)
+  expect_true(is.na(u$ref_complete[u$path == 201 & u$scaffold == 2]))
+})
+
 test_that("summary ranks usable sets, marks the suggestion, keeps failed rows last", {
   f <- auto_pick_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(f$con))

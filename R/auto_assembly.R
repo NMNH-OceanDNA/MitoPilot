@@ -189,7 +189,7 @@ auto_candidate_units <- function(con, id) {
   ok <- DBI::dbGetQuery(con, "SELECT assemble_opts AS \"set\", block FROM auto_candidates WHERE ID = ? AND status = 'ok'",
                         params = list(id))
   m <- merge(m, ok, by = c("block", "set"))
-  asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, topology, length, depth FROM assemblies
+  asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, topology, length, depth, blast_species FROM assemblies
                                WHERE ID = ? AND path > 0", params = list(id))
   asm$block <- asm$path %/% 100
   u <- merge(m, asm, by = "block")
@@ -199,6 +199,7 @@ auto_candidate_units <- function(con, id) {
     u <- merge(u, chk, by = c("path", "scaffold"), all.x = TRUE)
   }
   for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
+  u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE)] <- 1
   u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth",
                                                AUTO_CHECK_COLS), drop = FALSE]
   rownames(u) <- NULL

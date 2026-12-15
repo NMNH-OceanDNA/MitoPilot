@@ -79,29 +79,36 @@ auto_unit_checks <- function(seq, topology, depth, error, ref_length = NA, ref_t
   )
 }
 
-auto_seq_rotation <- function(sample_seq, ref_seq) {
+# Same side rule as alignment_rotations(), anchored on the first window of q
+# with exactly one hit in t (both strands)
+auto_seq_rotation <- function(sample_seq, ref_seq, sample_topology = "linear", ref_topology = "linear") {
   none <- list(rotation = 0L, sample_rotation = 0L)
+  circ <- function(t) length(t) == 1L && !is.na(t) && t == "circular"
   tryCatch({
-    clean <- function(s) gsub("[^ACGTNacgtn]", "N", s)
-    ref <- Biostrings::DNAString(clean(ref_seq))
-    smp <- Biostrings::DNAString(clean(sample_seq))
-    n <- length(ref)
-    ns <- length(smp)
-    w <- 200L
-    for (o in seq(0L, max(ns - w, 0L), by = 500L)) {
-      if (o + w > ns) break
-      pat <- Biostrings::subseq(smp, o + 1L, o + w)
-      for (strand in c("+", "-")) {
-        p <- if (strand == "+") pat else Biostrings::reverseComplement(pat)
-        h <- Biostrings::matchPattern(p, ref, max.mismatch = 20, with.indels = FALSE)
-        if (length(h)) {
-          s <- BiocGenerics::start(h)[1]
-          r <- if (strand == "+") s - 1L - o else s - 1L - (ns - o - w)
-          return(list(rotation = as.integer(r %% n), sample_rotation = 0L))
+    dna <- function(s) Biostrings::DNAString(gsub("[^ACGTNacgtn]", "N", s))
+    anchor <- function(q, t, rot_ref) {
+      nq <- length(q)
+      w <- 200L
+      for (o in seq(0L, max(nq - w, 0L), by = 500L)) {
+        if (o + w > nq) break
+        p <- Biostrings::subseq(q, o + 1L, o + w)
+        hit <- function(x) BiocGenerics::start(Biostrings::matchPattern(x, t, max.mismatch = 20, with.indels = FALSE))
+        f <- hit(p)
+        r <- hit(Biostrings::reverseComplement(p))
+        if (length(f) + length(r) == 1L) {
+          k <- if (length(f)) f - 1L - o else if (rot_ref) r - 1L - (nq - o - w) else r + w - 1L + o
+          return(as.integer(k %% length(t)))
         }
       }
+      0L
     }
-    none
+    if (circ(ref_topology)) {
+      list(rotation = anchor(dna(sample_seq), dna(ref_seq), TRUE), sample_rotation = 0L)
+    } else if (circ(sample_topology)) {
+      list(rotation = 0L, sample_rotation = anchor(dna(ref_seq), dna(sample_seq), FALSE))
+    } else {
+      none
+    }
   }, error = function(e) none)
 }
 
@@ -121,8 +128,8 @@ auto_seq_rotation <- function(sample_seq, ref_seq) {
 #' @export
 compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL,
                                 ref_topology = NA, checks_file, alignment_file) {
-  # ponytail: "complete relative" is judged by circular topology only; the
-  # relative's title is not stored. Upgrade: store the GenBank definition line at fetch time.
+  # ponytail: ref_complete here is circular topology only; auto_candidate_units()
+  # also counts a "complete genome" title (assemblies.blast_species).
   out <- NULL
   tryCatch({
     fa <- Biostrings::readDNAStringSet(fasta)
@@ -149,7 +156,7 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
       ref_length = if (has_ref) nchar(ref) else NA, ref_topology = ref_topology
     )
     if (has_ref) {
-      rot <- auto_seq_rotation(seq, ref)
+      rot <- auto_seq_rotation(seq, ref, topology, ref_topology)
       compute_blast_ref_alignment(seq, ref, rot$rotation, alignment_file, rot$sample_rotation)
     }
   }, error = function(e) message("compute_auto_checks error: ", e$message))
@@ -182,7 +189,11 @@ auto_rank <- function(units, shape = "circular") {
     pct <- (len - rl) / rl
     has_ref <- !is.na(rl)
     complete <- has_ref && first_ok(d$ref_complete) %in% 1
-    band <- if (!complete) NA_character_ else if (abs(pct) <= A$len_ok) "ok" else if (abs(pct) <= A$len_bad) "caution" else "bad"
+    band <- if (!has_ref) {
+      NA_character_
+    } else if (complete) {
+      if (abs(pct) <= A$len_ok) "ok" else if (abs(pct) <= A$len_bad) "caution" else "bad"
+    } else if (pct < -A$len_bad) "bad" else if (pct < -A$len_ok) "caution" else "ok"
     rmax <- suppressWarnings(max(d$repeat_max, na.rm = TRUE))
     spike <- any(d$repeat_spike %in% 1)
     rep <- if (spike) 2L else if (is.finite(rmax) && rmax >= A$repeat_note) 1L else 0L
