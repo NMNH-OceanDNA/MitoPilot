@@ -189,7 +189,7 @@ auto_rank <- function(units, shape = "circular") {
     pct <- (len - rl) / rl
     has_ref <- !is.na(rl)
     complete <- has_ref && first_ok(d$ref_complete) %in% 1
-    band <- if (!has_ref) {
+    band <- if (!has_ref || is.na(pct)) {
       NA_character_
     } else if (complete) {
       if (abs(pct) <= A$len_ok) "ok" else if (abs(pct) <= A$len_bad) "caution" else "bad"

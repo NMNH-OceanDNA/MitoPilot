@@ -395,6 +395,11 @@ test_that("a complete genome title marks the relative complete", {
   u <- auto_candidate_units(f$con, "S2")
   expect_equal(u$ref_complete[u$path == 101], 1)
   expect_equal(u$ref_complete[u$path == 102], 0)
+  for (t in c("incomplete genome", "nearly complete genome")) {
+    DBI::dbExecute(f$con, "UPDATE assemblies SET blast_species = ? WHERE ID = 'S2' AND path = 101",
+                   params = list(paste("X y mitochondrion,", t)))
+    expect_equal(auto_candidate_units(f$con, "S2")$ref_complete[1], 0)
+  }
   expect_equal(u$ref_complete[u$path == 201 & u$scaffold == 1], 0)
   expect_true(is.na(u$ref_complete[u$path == 201 & u$scaffold == 2]))
 })

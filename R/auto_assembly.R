@@ -199,7 +199,8 @@ auto_candidate_units <- function(con, id) {
     u <- merge(u, chk, by = c("path", "scaffold"), all.x = TRUE)
   }
   for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
-  u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE)] <- 1
+  u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE) &
+                   !grepl("(in|nearly |near |almost |partial )complete genome", u$blast_species, ignore.case = TRUE)] <- 1
   u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth",
                                                AUTO_CHECK_COLS), drop = FALSE]
   rownames(u) <- NULL

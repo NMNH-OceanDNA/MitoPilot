@@ -103,6 +103,14 @@ test_that("partial relative is a lower bound: much shorter still counts", {
   expect_equal(r$len_band, "caution"); expect_match(r$notes, "10% shorter than closest relative")
 })
 
+test_that("missing length with a relative gives no band and no error", {
+  for (rc in c(1, 0)) {
+    r <- auto_rank(rbind(u("a", 1, length = NA, ref_complete = rc), u("b", 2, ref_complete = rc)))
+    expect_true(is.na(r$len_band[r$set == "a"]))
+    expect_false(grepl("longer|shorter", r$notes[r$set == "a"]))
+  }
+})
+
 test_that("partial and missing relatives: length ignored in ordering, own phrases", {
   r <- auto_rank(rbind(
     u("a", 1, length = 11550, ref_complete = 0),

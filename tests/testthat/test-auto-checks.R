@@ -186,3 +186,18 @@ test_that("circular sample against a linear relative rotates the sample", {
     expect_gt(a$idn, 0.95); expect_equal(a$strand, x[[2]])
   }
 })
+
+test_that("entry point rotates a circular sample against a linear relative", {
+  td <- tempfile(); dir.create(td)
+  ref <- rnd(6000)
+  fa <- file.path(td, "a.fasta")
+  writeLines(c(">S1.1.1 circular", paste0(substr(ref, 2501, 6000), substr(ref, 1, 2500))), fa)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  al <- file.path(td, "al.csv")
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "linear", file.path(td, "ck.csv"), al)
+  a <- read.csv(al)
+  expect_equal(a$rotation, 0); expect_true(a$sample_rotation != 0)
+  s <- strsplit(a$aligned_sample, "")[[1]]; f <- strsplit(a$aligned_ref, "")[[1]]
+  k <- range(which(s != "-"))
+  expect_gt(mean(s[k[1]:k[2]] == f[k[1]:k[2]]), 0.95)
+})
