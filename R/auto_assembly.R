@@ -219,12 +219,14 @@ auto_set_checks <- function(u) {
   rl <- u$ref_length[!is.na(u$ref_length)][1]
   rmax <- suppressWarnings(max(u$repeat_max, na.rm = TRUE))
   err <- suppressWarnings(max(u$error_mean, na.rm = TRUE))
+  d <- unlist(lapply(u$depth, auto_depth_num))
   list(
     length_note = paste0(format(len, big.mark = ","),
                          if (!is.na(rl)) sprintf(" (%+.1f%%)", 100 * (len - rl) / rl)),
     repeats = if (!is.finite(rmax)) NA_character_ else if (rmax < AUTO_CHECK$repeat_note) "none" else auto_fmt_bp(rmax),
     error = if (is.finite(err)) round(100 * err, 1) else NA_real_,
-    spark = auto_downsample(unlist(lapply(u$depth, auto_depth_num)))
+    spark = auto_downsample(d),
+    rep_depth = if (any(!is.na(d))) round(mean(d, na.rm = TRUE), 1) else NA_real_
   )
 }
 
@@ -271,7 +273,7 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
   s$path <- rk$path[k]
   s$suggested <- rk$suggested[k] %in% TRUE
   s$length_note <- s$repeats <- rep(NA_character_, nrow(s))
-  s$error <- rep(NA_real_, nrow(s))
+  s$error <- s$rep_depth <- rep(NA_real_, nrow(s))
   s$spark <- rep(list(numeric(0)), nrow(s))
   for (i in which(!is.na(k))) {
     ck <- auto_set_checks(units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE])
@@ -279,7 +281,14 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
     s$repeats[i] <- ck$repeats
     s$error[i] <- ck$error
     s$spark[[i]] <- ck$spark
-    s$notes[i] <- paste(c(if (s$suggested[i]) "Suggested", if (nzchar(rk$notes[k[i]])) rk$notes[k[i]],
+    s$rep_depth[i] <- ck$rep_depth
+    nt <- rk$notes[k[i]]
+    j <- regexpr("similar to ", nt, fixed = TRUE)
+    if (j > 0) {
+      sim <- substring(nt, j + 11L)
+      nt <- paste0(substr(nt, 1L, j + 10L), opts_shown(sim, o$assembler[match(sim, o$assemble_opts)]))
+    }
+    s$notes[i] <- paste(c(if (s$suggested[i]) "Suggested", if (nzchar(nt)) nt,
                           stats::na.omit(s$notes[i])), collapse = "; ")
   }
   s <- s[order(is.na(s$rank), s$rank, match(s$status, c("ok", "failed", "no result"))), , drop = FALSE]

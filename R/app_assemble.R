@@ -1388,9 +1388,11 @@ assemble_server <- function(id) {
     })
 
     # Compare and pick (multi-method) ----
+    auto_sel_set <- reactiveVal(NULL)
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
       shape <- auto_shape_get(session$userData$con, rv$auto_id)
+      auto_sel_set(NULL)
       rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
       auto_compare_modal(rv$auto_cmp, rv$auto_id, shape)
     })
@@ -1399,11 +1401,13 @@ assemble_server <- function(id) {
       con <- session$userData$con
       req(rv$auto_id, input$auto_shape != auto_shape_get(con, rv$auto_id))
       auto_shape_set(con, auto_sample_set(con, rv$auto_id), input$auto_shape)
+      auto_sel_set(NULL)
       rv$auto_cmp <- auto_candidates_summary(con, rv$auto_id, input$auto_shape)
     })
+    observeEvent(input$auto_cmp_row, auto_sel_set(input$auto_cmp_row))
     auto_row <- reactive({
-      i <- reactable::getReactableState("auto_cmp_tbl", "selected")
-      req(length(i) == 1, i <= nrow(rv$auto_cmp))
+      i <- match(req(auto_sel_set()), rv$auto_cmp$set)
+      req(!is.na(i))
       rv$auto_cmp[i, ]
     })
     output$auto_cmp_detail <- renderUI(auto_compare_detail(auto_row(), attr(rv$auto_cmp, "units"), ns))
@@ -1448,7 +1452,8 @@ assemble_server <- function(id) {
       session$sendCustomMessage("mpsyn", p)
     })
     observeEvent(input$auto_use, ignoreInit = T, {
-      i <- as.numeric(input$auto_use)
+      i <- match(input$auto_use, rv$auto_cmp$set)
+      req(!is.na(i), rv$auto_cmp$status[i] == "ok")
       rv$auto_use_set <- rv$auto_cmp$set[i]
       rv$auto_use_shown <- opts_shown(rv$auto_use_set, rv$auto_cmp$assembler[i])
       mp_confirm("auto_use_confirm", title = "Use this result",

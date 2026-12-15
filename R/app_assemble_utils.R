@@ -971,14 +971,23 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     repeats = s$repeats,
     depth = vapply(seq_len(nrow(s)), function(i) {
       if (!ok[i]) return("")
-      paste(auto_spark_svg(s$spark[[i]]), if (!is.na(s$mean_depth[i])) paste0(round(s$mean_depth[i]), "x"))
+      paste(auto_spark_svg(s$spark[[i]]), if (!is.na(s$rep_depth[i])) paste0(round(s$rep_depth[i]), "x"))
     }, ""),
     error = ifelse(is.na(s$error), NA, sprintf("%.1f%%", s$error)),
     notes = s$notes,
-    use = ifelse(ok, "Use this", NA_character_)
+    use = ifelse(ok, sprintf(paste0(
+      "<button type='button' class='icon-bttn-text grow' title='Keep this result for the sample' data-set='%s' ",
+      "onclick='event.stopPropagation(); Shiny.setInputValue(\"%s\", this.dataset.set, {priority: \"event\"})'>",
+      "<i class='fas fa-check' aria-hidden='true' style='margin-right: 4px;'></i><small>Use this</small></button>"
+    ), mp_js_attr(s$set), session$ns("auto_use")), NA_character_),
+    key = s$set
   )
   reactable::reactable(
-    d, compact = TRUE, sortable = FALSE, onClick = "select", selection = "single",
+    d, compact = TRUE, sortable = FALSE, selection = "single",
+    onClick = htmlwidgets::JS(sprintf(paste(
+      "function(rowInfo) { rowInfo.toggleRowSelected(true);",
+      "Shiny.setInputValue('%s', rowInfo.values.key, {priority: 'event'}); }"
+    ), session$ns("auto_cmp_row"))),
     rowStyle = rt_highlight_row(),
     rowClass = function(i) if (isTRUE(s$suggested[i])) "mp-auto-suggested",
     columns = list(
@@ -992,9 +1001,8 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
       error = colDef(name = "Error", width = 70, align = "center"),
       notes = colDef(name = "Notes", minWidth = 220),
-      use = colDef(name = "", html = TRUE, width = 100, align = "center",
-                   cell = rt_icon_bttn_text(session$ns("auto_use"), "fas fa-check", label = "Use this",
-                                            title = "Keep this result for the sample"))
+      use = colDef(name = "", html = TRUE, width = 100, align = "center"),
+      key = colDef(show = FALSE)
     )
   )
 }

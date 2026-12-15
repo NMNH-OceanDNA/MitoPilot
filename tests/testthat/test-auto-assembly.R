@@ -398,11 +398,45 @@ test_that("summary ranks usable sets, marks the suggestion, keeps failed rows la
   expect_equal(s$repeats[1:2], c("1.5 kb", "none"))
   expect_equal(s$error[1:2], c(0.1, 0.2))
   expect_equal(s$spark[[1]], c(100, 200))
+  expect_equal(s$rep_depth[1], 150)
+  expect_equal(s$mean_depth[1], 100)
   expect_true(all(is.na(s$rank[3:4])) && !any(s$suggested[3:4]))
   l <- auto_candidates_summary(f$con, "S2", shape = "linear")
   expect_equal(l$set, c("mf", "default", "mz", "go2"))
   expect_match(l$notes[1], "^Suggested")
   expect_match(l$notes[2], "circular, expected linear")
+})
+
+test_that("the similar-to note uses the shown option set name", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  l <- auto_candidates_summary(f$con, "S2", shape = "linear")
+  expect_match(l$notes[1], "similar to MitoFinder-mf")
+})
+
+test_that("Use this picks the right set after the shape switch reorders the rows", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  auto_checks_fill(f$con)
+  testthat::local_mocked_bindings(showModal = function(ui, ...) invisible())
+  ms <- shiny::MockShinySession$new()
+  ms$userData$con <- f$con
+  ms$userData$dir_out <- f$out
+  suppressWarnings(shiny::testServer(assemble_server, args = list(id = "a"), session = ms, {
+    session$flushReact()
+    session$setInputs(compare_pick = which(filtered_data()$ID == "S2"))
+    expect_equal(rv$auto_cmp$set, c("default", "mf", "mz", "go2"))
+    session$setInputs(auto_cmp_row = "mf")
+    expect_equal(auto_row()$set, "mf")
+    session$setInputs(auto_shape = "linear")
+    expect_equal(rv$auto_cmp$set, c("mf", "default", "mz", "go2"))
+    expect_null(auto_sel_set())
+    session$setInputs(auto_use = "default")
+    expect_equal(rv$auto_use_set, "default")
+    session$setInputs(auto_shape = "circular")
+    session$setInputs(auto_use = "mf")
+    expect_equal(rv$auto_use_set, "mf")
+  }))
 })
 
 test_that("summary works without saved checks", {
@@ -444,6 +478,9 @@ test_that("compare window builds from a summary", {
   expect_match(tbl, "Suggested")
   expect_match(tbl, "polyline")
   expect_match(tbl, "Length vs relative")
+  expect_match(tbl, "data-set='default'")
+  expect_match(tbl, "x-auto_cmp_row")
+  expect_match(tbl, "150x")
   expect_equal(auto_spark_svg(numeric(0)), "")
   expect_equal(auto_repeat_rects("100-200;16000-16600", 16500), data.frame(start = c(100, 16000, 1), end = c(200, 16500, 100)))
 })
