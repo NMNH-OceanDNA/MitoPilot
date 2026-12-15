@@ -88,7 +88,7 @@ auto_seq_rotation <- function(sample_seq, ref_seq) {
     n <- length(ref)
     ns <- length(smp)
     w <- 200L
-    for (o in head(seq(0L, max(ns - w, 0L), by = 500L), 6)) {
+    for (o in seq(0L, max(ns - w, 0L), by = 500L)) {
       if (o + w > ns) break
       pat <- Biostrings::subseq(smp, o + 1L, o + w)
       for (strand in c("+", "-")) {
@@ -131,9 +131,11 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
     if (is.na(i)) stop("seq_id not in fasta")
     seq <- as.character(fa[[i]])
     topology <- trimws(sub("^\\S+\\s*", "", names(fa)[i]))
-    cv <- read.csv(coverage_csv, stringsAsFactors = FALSE)
-    cv <- cv[cv$SeqId == seq_id, , drop = FALSE]
-    cv <- cv[order(cv$Position), , drop = FALSE]
+    cv <- tryCatch({
+      x <- suppressWarnings(read.csv(coverage_csv, stringsAsFactors = FALSE))
+      x <- x[x$SeqId == seq_id, , drop = FALSE]
+      x[order(x$Position), , drop = FALSE]
+    }, error = function(e) data.frame(Depth = numeric(0), ErrorRate = numeric(0)))
     ref <- ""
     if (length(ref_seq_file) == 1 && !is.na(ref_seq_file) && nzchar(ref_seq_file) &&
         file.exists(ref_seq_file)) {

@@ -68,7 +68,12 @@ test_that("rotation is found without genes, on either strand", {
   smp <- paste0(substr(ref, k + 1, 6000), substr(ref, 1, k))
   expect_lte(abs(auto_seq_rotation(smp, ref)$rotation - k), 5)
   rcs <- rc(smp)
-  expect_false(is.null(auto_seq_rotation(rcs, ref)$rotation))
+  r <- auto_seq_rotation(rcs, ref)$rotation
+  of <- tempfile()
+  compute_blast_ref_alignment(rcs, ref, r, of)
+  a <- read.csv(of)
+  expect_equal(a$strand, "-")
+  expect_gt(mean(strsplit(a$aligned_sample, "")[[1]] == strsplit(a$aligned_ref, "")[[1]]), 0.95)
 })
 test_that("entry point writes checks, and an alignment only with a reference", {
   ref <- rnd(6000); k <- 2500
@@ -100,4 +105,27 @@ test_that("entry point writes checks, and an alignment only with a reference", {
   ck3 <- file.path(td, "ck3.csv")
   compute_auto_checks("S1.1.2", file.path(td, "nope.fasta"), cov, rf, "circular", ck3, file.path(td, "al3.csv"))
   expect_true(file.exists(ck3)); expect_true(is.na(read.csv(ck3)$repeat_bp))
+})
+
+test_that("rotation survives a divergent start", {
+  mut <- function(x, p) {
+    v <- strsplit(x, "")[[1]]; i <- runif(length(v)) < p
+    v[i] <- sample(c("A", "C", "G", "T"), sum(i), TRUE); paste(v, collapse = "")
+  }
+  ref <- rnd(16000); k <- 7000
+  smp <- paste0(substr(ref, k + 1, 16000), substr(ref, 1, k))
+  smp <- paste0(mut(substr(smp, 1, 3000), 0.25), mut(substr(smp, 3001, 16000), 0.03))
+  expect_lte(abs(auto_seq_rotation(smp, ref)$rotation - k), 5)
+})
+test_that("missing coverage file only blanks depth and error columns", {
+  td <- tempfile(); dir.create(td)
+  ref <- rnd(3000)
+  fa <- file.path(td, "a.fasta"); writeLines(c(">S1.1.1 circular", ref), fa)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  ck <- file.path(td, "ck.csv"); al <- file.path(td, "al.csv")
+  compute_auto_checks("S1.1.1", fa, file.path(td, "none.csv"), rf, "circular", ck, al)
+  x <- read.csv(ck)
+  expect_equal(x$length_diff, 0); expect_equal(x$repeat_bp, 0)
+  expect_true(is.na(x$depth_cv)); expect_true(is.na(x$error_mean))
+  expect_equal(nrow(read.csv(al)), 1)
 })
