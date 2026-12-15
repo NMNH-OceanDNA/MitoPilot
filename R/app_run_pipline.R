@@ -8,7 +8,8 @@
 MITOPILOT_PROCESS_ORDER <- c(
   # WF1 (Assemble)
   "preprocess", "assemble", "assemble_auto_GetOrganelle", "assemble_auto_MitoFinder",
-  "assemble_auto_MitoZ", "coverage", "coverage_userAsmb",
+  "assemble_auto_MitoZ", "record_assembly",
+  "coverage", "coverage_userAsmb",
   "blast_genbank", "blast_ref_fetch", "blast_ref_stamp", "scaffold_join",
   # WF2 (Annotate)
   "annotate", "curate", "validate", "write_curated_result", "orf",

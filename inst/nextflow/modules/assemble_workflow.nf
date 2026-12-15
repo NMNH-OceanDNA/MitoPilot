@@ -156,6 +156,51 @@ def asmOpts(it, maptoref_placeholder, path_offset = 0) {
     )
 }
 
+// Writes one passing sample's assemble row and commits before the sample moves
+// on. Later steps promote the state with their own writes (4 -> 2, or 3), and
+// sqlInsert operators commit in no fixed order, so on a fully cached rerun the
+// promotion could land first and this write then left the sample at 4.
+process record_assembly {
+
+    executor 'local'
+    // No `opts` input: set these so the config's opts-based defaults are not evaluated
+    cpus 1
+    memory 4.GB
+    maxForks 1
+    cache false
+    errorStrategy 'ignore'
+    tag "${row[7]}"
+
+    input:
+    val(row)        // sqlWriteAssemble placeholders, ID last
+
+    output:
+    val(id)
+
+    exec:
+    id = row[7]
+    def driverClass = null
+    try {
+        def pcl = nextflow.plugin.Plugins.manager?.getPluginClassLoader('nf-sqldb')
+        if (pcl) driverClass = pcl.loadClass("org.sqlite.JDBC")
+    } catch (Throwable ignored) {}
+    if (driverClass == null) {
+        try { driverClass = Class.forName("org.sqlite.JDBC") } catch (Throwable ignored) {}
+    }
+    if (driverClass == null)
+        throw new RuntimeException("Could not load org.sqlite.JDBC from the nf-sqldb plugin or the classpath")
+    def conn = driverClass.getDeclaredConstructor().newInstance()
+        .connect("jdbc:sqlite:${workflow.launchDir}/.sqlite", new java.util.Properties())
+    try {
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def st = conn.prepareStatement(params.sqlWriteAssemble)
+        row.eachWithIndex { v, i -> st.setObject(i + 1, v instanceof CharSequence ? v.toString() : v) }
+        st.executeUpdate(); st.close()
+    } finally {
+        conn.close()
+    }
+}
+
 // "1=default;2=MitoFinder_default" -> [[1, 'default'], [2, 'MitoFinder_default']]
 def autoMembers(s) {
     (s ?: '').tokenize(';').collect { m -> def kv = m.split('=', 2); [kv[0] as Integer, kv[1]] }
@@ -488,8 +533,9 @@ workflow ASSEMBLE {
             .set { pass_ch }
 
         // Live per-sample UPDATE of the assemble table
-        pass_ch.db_write
-            .sqlInsert(statement: params.sqlWriteAssemble, db: 'sqlite')
+        record_assembly(pass_ch.db_write)
+            .map { id -> tuple(id, true) }
+            .set { recorded }
 
         // Per-scaffold rows (still live; no groupTuple). Kept in a channel because
         // the annotate seed below needs the same per-unit records: they are written
@@ -634,9 +680,13 @@ workflow ASSEMBLE {
                         .filter { raw, status -> (status == '4' || status == '2') && raw[7] == 'Auto' }
                         .map    { raw, status -> tuple(raw[0]) }
                         .combine(member_ok, by: 0))
+        //           Released only once the sample's assemble row is committed
+        //           (recorded): every later state write sits downstream of here.
         blast = pass_ch.downstream
                     .filter { raw, status -> status == '4' }
-                    .map    { raw, status -> raw }
+                    .map    { raw, status -> tuple(raw[0], raw) }
+                    .join(recorded)
+                    .map    { id, raw, done -> raw }
         // Single-path multi-scaffold samples eligible for scaffold joining. The
         // mapping precompute runs for ALL eligible samples; the join_scaffolds
         // toggle (joined in here) only gates the automatic Path 0 BUILD downstream.

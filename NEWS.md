@@ -6,6 +6,8 @@
 
 - **Fix: read depth could go missing after a rerun.** Depth is now written only after the sample's assembly records are saved. Before, a rerun whose steps came from the Nextflow cache could leave depth empty for some samples, ordinary ones included.
 
+- **Fix: samples could stay "In progress" after a rerun.** A rerun whose steps all came from the Nextflow cache sometimes finished with samples still shown as in progress, and they needed another rerun to clear. Each sample's assembly record is now saved before its GenBank search starts, so the final state is always written last. The progress window shows this as a new `record_assembly` step. Reruns could also stop with "database is locked"; reference gene tables are now saved in one go, and new or regenerated project configs wait up to 30 seconds for the database instead of 5.
+
 - **After updating, assembly steps run once more.** The first time you resume a rerun of existing samples after this update, their assembly steps run again instead of coming from the Nextflow cache. The results are the same.
 
 - **Container image is larger.** Adding MitoZ and its offline taxonomy database grows the image from about 14.2 GB to about 19.6 GB. Images built before this change have no MitoZ; a MitoZ sample run in one fails with "MitoZ is not installed in this image/environment". The native install adds MitoZ as an optional tool (skipped with `--no-optional`).

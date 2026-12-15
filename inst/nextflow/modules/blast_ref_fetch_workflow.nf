@@ -159,7 +159,9 @@ workflow BLAST_REF_FETCH {
                     .collect { tuple(accession, it.gene, it.type, it.pos1.toLong(), it.pos2.toLong(), it.direction,
                                      it.ref_length.toLong(), partialFlag(it.partial_start), partialFlag(it.partial_stop), ts) }
             }
-            .sqlInsert(statement: params.sqlWriteBlastRef, db: 'sqlite')
+            // Large batch: at the default 10 rows this writer commits hundreds of
+            // times back to back and starves the other writers past busy_timeout.
+            .sqlInsert(statement: params.sqlWriteBlastRef, db: 'sqlite', batchSize: 1000)
 
         // Store reference nucleotide sequence + per-accession lineage (one row per
         // accession; dedup by PK). Lineage is read from the same JSON the fetch
