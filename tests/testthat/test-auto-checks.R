@@ -44,3 +44,60 @@ test_that("short and all-N input are safe", {
   expect_equal(nrow(auto_repeat_blocks("ACGT")), 0)
   expect_equal(nrow(auto_repeat_blocks(strrep("N", 500))), 0)
 })
+
+test_that("unit checks report length, repeats, coverage, and error", {
+  s <- paste0(rnd(1000), strrep(u120, 3), rnd(1000))
+  d <- rep(100, nchar(s)); d[1001:1360] <- 300
+  x <- auto_unit_checks(s, "circular", d, rep(0.001, nchar(s)), ref_length = 2300L, ref_topology = "circular")
+  expect_equal(x$length_diff, nchar(s) - 2300L)
+  expect_equal(x$ref_complete, 1); expect_gte(x$repeat_max, 340); expect_equal(x$repeat_spike, 1)
+  expect_gt(x$depth_cv, 0); expect_equal(x$error_high, 0)
+})
+test_that("no reference and no depth are safe", {
+  x <- auto_unit_checks(rnd(2000), "linear", numeric(0), numeric(0))
+  expect_true(is.na(x$length_diff)); expect_true(is.na(x$depth_cv)); expect_equal(x$repeat_bp, 0)
+  expect_equal(x$repeat_spike, 0)
+})
+test_that("origin-spanning repeat is capped at unit length", {
+  x <- auto_unit_checks(wrap, "circular", rep(50, nchar(wrap)), rep(0, nchar(wrap)))
+  expect_lte(x$repeat_bp, nchar(wrap)); expect_lte(x$repeat_max, nchar(wrap))
+  expect_gt(x$repeat_bp, 0)
+})
+test_that("rotation is found without genes, on either strand", {
+  ref <- rnd(6000); k <- 2500
+  smp <- paste0(substr(ref, k + 1, 6000), substr(ref, 1, k))
+  expect_lte(abs(auto_seq_rotation(smp, ref)$rotation - k), 5)
+  rcs <- rc(smp)
+  expect_false(is.null(auto_seq_rotation(rcs, ref)$rotation))
+})
+test_that("entry point writes checks, and an alignment only with a reference", {
+  ref <- rnd(6000); k <- 2500
+  smp <- rc(paste0(substr(ref, k + 1, 6000), substr(ref, 1, k)))
+  other <- rnd(800)
+  td <- tempfile(); dir.create(td)
+  fa <- file.path(td, "a.fasta")
+  writeLines(c(">S1.1.1 linear", other, ">S1.1.2 circular", smp), fa)
+  cov <- file.path(td, "cov.csv")
+  n <- nchar(smp)
+  write.csv(rbind(
+    data.frame(SeqId = "S1.1.1", Position = 1:800, Call = "A", Depth = 1, Correct = 1, ErrorRate = 0.5, MeanDepth = "#1", GC = NA),
+    data.frame(SeqId = "S1.1.2", Position = n:1, Call = "A", Depth = 80, Correct = 80, ErrorRate = 0, MeanDepth = "#80", GC = NA)
+  ), cov, row.names = FALSE)
+  rf <- file.path(td, "ref.txt"); writeLines(ref, rf)
+  ck <- file.path(td, "ck.csv"); al <- file.path(td, "al.csv")
+  compute_auto_checks("S1.1.2", fa, cov, rf, "circular", ck, al)
+  x <- read.csv(ck); a <- read.csv(al)
+  expect_equal(x$length_diff, 0); expect_equal(x$ref_complete, 1)
+  expect_equal(x$error_high, 0); expect_equal(x$depth_low, 0)
+  expect_equal(nrow(a), 1); expect_equal(a$strand, "-")
+  idn <- mean(strsplit(a$aligned_sample, "")[[1]] == strsplit(a$aligned_ref, "")[[1]])
+  expect_gt(idn, 0.95)
+
+  ck2 <- file.path(td, "ck2.csv"); al2 <- file.path(td, "al2.csv")
+  compute_auto_checks("S1.1.2", fa, cov, NULL, NA, ck2, al2)
+  expect_true(is.na(read.csv(ck2)$length_diff)); expect_false(file.exists(al2))
+
+  ck3 <- file.path(td, "ck3.csv")
+  compute_auto_checks("S1.1.2", file.path(td, "nope.fasta"), cov, rf, "circular", ck3, file.path(td, "al3.csv"))
+  expect_true(file.exists(ck3)); expect_true(is.na(read.csv(ck3)$repeat_bp))
+})
