@@ -158,3 +158,78 @@ compute_auto_checks <- function(seq_id, fasta, coverage_csv, ref_seq_file = NULL
   write.csv(out, checks_file, row.names = FALSE)
   invisible(NULL)
 }
+
+auto_rank <- function(units, shape = "circular") {
+  A <- AUTO_CHECK
+  if (!nrow(units)) {
+    return(data.frame(
+      set = units$set, rank = integer(), suggested = logical(),
+      path = units$path, shape_ok = logical(), len_band = character(),
+      notes = character()
+    ))
+  }
+  first_ok <- function(x) if (all(is.na(x))) NA else x[!is.na(x)][1]
+  no_ref <- any(is.na(units$ref_length))
+  skip <- no_ref || any(!(units$ref_complete %in% 1))
+  chk <- c("ref_length", "repeat_max", "repeat_spike", "depth_cv", "error_mean")
+  key <- paste(units$set, units$path, sep = "\t")
+  P <- lapply(unique(key), function(k) {
+    d <- units[key == k, , drop = FALSE]
+    n <- nrow(d)
+    len <- sum(d$length)
+    circ <- n == 1 && isTRUE(d$topology[1] == "circular")
+    rl <- first_ok(d$ref_length)
+    pct <- (len - rl) / rl
+    band <- if (skip || is.na(pct)) NA_character_ else if (abs(pct) <= A$len_ok) "ok" else if (abs(pct) <= A$len_bad) "caution" else "bad"
+    rmax <- suppressWarnings(max(d$repeat_max, na.rm = TRUE))
+    spike <- any(d$repeat_spike %in% 1)
+    rep <- if (spike) 2L else if (is.finite(rmax) && rmax >= A$repeat_note) 1L else 0L
+    cov <- any(d$depth_cv > A$cv, na.rm = TRUE)
+    err <- any(d$error_mean > A$err_mean, na.rm = TRUE)
+    none <- all(is.na(unlist(d[chk])))
+    notes <- character()
+    if (n > 1) notes <- c(notes, sprintf("in %d pieces", n))
+    if (shape == "circular" && !circ) notes <- c(notes, "not circular")
+    if (shape == "linear" && circ) notes <- c(notes, "circular, expected linear")
+    if (none) {
+      notes <- c(notes, "checks not available")
+    } else if (skip) {
+      notes <- c(notes, if (no_ref) "no relative to compare" else "closest relative may be partial")
+    }
+    if (rep > 0L) {
+      notes <- c(notes, if (rmax >= 1000) sprintf("%.1f kb repeat block", rmax / 1000) else sprintf("%d bp repeat block", as.integer(rmax)))
+    }
+    if (spike) notes <- c(notes, "repeat block with depth spike")
+    if (cov) notes <- c(notes, "uneven coverage")
+    if (err) notes <- c(notes, "high error rate")
+    if (!is.na(band) && band != "ok") {
+      notes <- c(notes, sprintf("%d%% %s than closest relative", as.integer(round(abs(pct) * 100)), if (pct > 0) "longer" else "shorter"))
+    }
+    list(
+      set = d$set[1], path = d$path[1], band = band, notes = notes,
+      shape_ok = if (shape == "circular") circ else !circ,
+      s = c(shape == "circular" && !circ, match(band, c("ok", "caution", "bad"), nomatch = 1L) - 1L, rep, cov, err),
+      ord = min(d$order)
+    )
+  })
+  S <- t(vapply(P, function(p) c(as.integer(p$s), p$ord), numeric(6)))
+  P <- P[do.call(order, unname(as.data.frame(S)))]
+  S <- S[do.call(order, unname(as.data.frame(S))), , drop = FALSE]
+  keep <- !duplicated(vapply(P, `[[`, "", "set"))
+  P <- P[keep]
+  S <- S[keep, , drop = FALSE]
+  out <- data.frame(
+    set = vapply(P, `[[`, units$set[1], "set"),
+    rank = seq_along(P),
+    suggested = seq_along(P) == 1L,
+    path = vapply(P, `[[`, units$path[1], "path"),
+    shape_ok = vapply(P, `[[`, NA, "shape_ok"),
+    len_band = vapply(P, function(p) p$band, ""),
+    notes = vapply(P, function(p) paste(p$notes, collapse = "; "), ""),
+    stringsAsFactors = FALSE
+  )
+  if (nrow(out) > 1 && all(S[1, 1:5] == S[2, 1:5])) {
+    out$notes[1] <- paste(c(if (nzchar(out$notes[1])) out$notes[1], paste("similar to", out$set[2])), collapse = "; ")
+  }
+  out
+}

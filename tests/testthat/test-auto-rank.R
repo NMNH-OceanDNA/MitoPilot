@@ -1,0 +1,142 @@
+u <- function(set, order, topology = "circular", length = 16500, path = 1L,
+              scaffold = "s1", ref_length = 16500, ref_complete = 1, ...) {
+  d <- data.frame(
+    set = set, order = order, path = path, scaffold = scaffold,
+    topology = topology, length = length, ref_length = ref_length,
+    ref_complete = ref_complete, length_diff = length - ref_length,
+    repeat_bp = 0, repeat_max = 0, repeat_blocks = 0, repeat_spike = 0,
+    depth_cv = 0.1, depth_low = 0, depth_high = 0, error_mean = 0.001,
+    error_high = 0, stringsAsFactors = FALSE
+  )
+  for (n in names(list(...))) d[[n]] <- list(...)[[n]]
+  d
+}
+nrow_chk <- function(set, order, ...) u(set, order, ref_length = NA, ref_complete = NA, length_diff = NA, repeat_max = NA, repeat_spike = NA, depth_cv = NA, error_mean = NA, ...)
+
+test_that("circular beats linear by default", {
+  r <- auto_rank(rbind(u("a", 1, "linear"), u("b", 2, "circular")))
+  expect_equal(r$set[1], "b")
+  expect_match(r$notes[r$set == "a"], "not circular")
+})
+
+test_that("linear expected: circular earns nothing and is flagged", {
+  r <- auto_rank(rbind(u("a", 1, "circular"), u("b", 2, "linear")), shape = "linear")
+  expect_equal(r$set[1], "a")
+  expect_match(r$notes[r$set == "a"], "circular, expected linear")
+})
+
+test_that("length band beats exact difference", {
+  r <- auto_rank(rbind(
+    u("a", 1, length = 16583, repeat_max = 500, repeat_spike = 1),
+    u("b", 2, length = 16665)
+  ))
+  expect_equal(r$set[1], "b")
+})
+
+test_that("shape is compared before length", {
+  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, "linear")))
+  expect_equal(r$set[1], "a")
+  expect_match(r$notes[1], "25% longer than closest relative")
+  expect_equal(r$len_band[1], "bad")
+})
+
+test_that("caution band beats bad, ok beats caution", {
+  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2, length = 18150)))
+  expect_equal(r$set[1], "b")
+  expect_equal(r$len_band[1], "caution")
+  expect_match(r$notes[1], "10% longer than closest relative")
+  r <- auto_rank(rbind(u("a", 1, length = 18150), u("b", 2, length = 16830)))
+  expect_equal(r$set[1], "b")
+  expect_equal(r$len_band[1], "ok")
+  r <- auto_rank(u("a", 1, length = 14850))
+  expect_match(r$notes, "10% shorter than closest relative")
+})
+
+test_that("repeat with spike is worse than plain repeat is worse than none", {
+  r <- auto_rank(rbind(
+    u("a", 1, repeat_max = 500, repeat_spike = 1),
+    u("b", 2, repeat_max = 1500),
+    u("c", 3)
+  ))
+  expect_equal(r$set, c("c", "b", "a"))
+  expect_match(r$notes[r$set == "b"], "1.5 kb repeat block")
+  expect_match(r$notes[r$set == "a"], "500 bp repeat block; repeat block with depth spike")
+  expect_false(grepl("repeat", r$notes[r$set == "c"]))
+  r <- auto_rank(rbind(u("a", 1, repeat_max = 99), u("b", 2)))
+  expect_equal(r$set[1], "a")
+})
+
+test_that("coverage then error break remaining ties", {
+  r <- auto_rank(rbind(
+    u("a", 1, error_mean = 0.05),
+    u("b", 2, depth_cv = 0.9),
+    u("c", 3)
+  ))
+  expect_equal(r$set, c("c", "a", "b"))
+  expect_match(r$notes[r$set == "b"], "uneven coverage")
+  expect_match(r$notes[r$set == "a"], "high error rate")
+})
+
+test_that("partial relative skips length and says so", {
+  r <- auto_rank(rbind(u("a", 1, ref_complete = 0), u("b", 2, length = 30000)))
+  expect_true(all(is.na(r$len_band)))
+  expect_match(r$notes[1], "closest relative may be partial")
+  expect_equal(r$set[1], "a")
+})
+
+test_that("no relative skips length", {
+  r <- auto_rank(rbind(u("a", 1, ref_length = NA, ref_complete = NA), u("b", 2)))
+  expect_true(all(is.na(r$len_band)))
+  expect_match(r$notes[1], "no relative to compare")
+})
+
+test_that("several paths: best path represents the set", {
+  r <- auto_rank(rbind(
+    u("a", 1, path = 101L, repeat_max = 500),
+    u("a", 2, path = 102L),
+    u("b", 3, repeat_max = 500)
+  ))
+  expect_equal(r$path[r$set == "a"], 102)
+  expect_equal(r$set[1], "a")
+  expect_false(grepl("repeat", r$notes[r$set == "a"]))
+})
+
+test_that("several scaffolds: summed, not circular, noted", {
+  r <- auto_rank(rbind(
+    u("a", 1, scaffold = "s1", length = 8000),
+    u("a", 1, scaffold = "s2", length = 8500),
+    u("b", 2, "linear", length = 16500)
+  ))
+  expect_match(r$notes[r$set == "a"], "in 2 pieces")
+  expect_match(r$notes[r$set == "a"], "not circular")
+  expect_equal(r$len_band[r$set == "a"], "ok")
+  expect_false(r$shape_ok[r$set == "a"])
+})
+
+test_that("exact tie goes to earlier order with a similar note", {
+  r <- auto_rank(rbind(u("b", 2), u("a", 1)))
+  expect_equal(r$set, c("a", "b"))
+  expect_match(r$notes[1], "similar to b")
+  expect_false(grepl("similar", r$notes[2]))
+})
+
+test_that("missing checks never count against a candidate", {
+  r <- auto_rank(nrow_chk("a", 1))
+  expect_match(r$notes, "checks not available")
+  r <- auto_rank(rbind(nrow_chk("a", 1), u("b", 2, repeat_max = 500)))
+  expect_equal(r$set[1], "a")
+})
+
+test_that("one usable candidate is always suggested", {
+  r <- auto_rank(u("a", 1, "linear"))
+  expect_true(r$suggested[1])
+  r <- auto_rank(rbind(u("a", 1), u("b", 2)))
+  expect_equal(r$suggested, c(TRUE, FALSE))
+  expect_equal(r$rank, 1:2)
+})
+
+test_that("empty units give an empty table", {
+  e <- auto_rank(u("a", 1)[0, ])
+  expect_equal(nrow(e), 0)
+  expect_named(e, c("set", "rank", "suggested", "path", "shape_ok", "len_band", "notes"))
+})
