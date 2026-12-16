@@ -184,3 +184,45 @@ test_that("each unit is aligned to all of its fetched GenBank references in one 
   expect_match(w, "['accession', 'aligned_sample', 'aligned_ref', 'rotation'", fixed = TRUE)
   expect_match(w, ".findAll { !it.contains(null) }", fixed = TRUE)
 })
+
+test_that("multi-method results are compared per sample and written in one transaction", {
+  nf <- paste(nf_text("auto_cross.nf"), collapse = "\n")
+  expect_match(nf, "process auto_cross {", fixed = TRUE)
+  expect_match(nf, "process write_auto_cross {", fixed = TRUE)
+  x <- sub("process write_auto_cross[\\s\\S]*$", "", nf, perl = TRUE)
+  expect_match(x, "container params.blast_ref_align.container", fixed = TRUE)
+  expect_match(x, "errorStrategy 'ignore'", fixed = TRUE)
+  expect_match(x, "tuple val(id), path(fastas)", fixed = TRUE)
+  expect_match(x, "tuple val(id), path(\"cross.csv\")", fixed = TRUE)
+  expect_match(x, "MitoPilot::compute_auto_cross(strsplit('!{fastas}', ' ')[[1]], 'cross.csv')", fixed = TRUE)
+  w <- sub("^[\\s\\S]*process write_auto_cross", "", nf, perl = TRUE)
+  for (s in c("executor 'local'", "maxForks 1", "cache false", "tuple val(id), val(cross)",
+              "PRAGMA busy_timeout=30000", "setAutoCommit(false)", "rollback()",
+              "params.sqlDeleteAutoCross", "params.sqlWriteAutoCross")) {
+    expect_match(w, s, fixed = TRUE)
+  }
+  expect_match(nf, "DELETE FROM auto_cross WHERE ID = ?", fixed = TRUE)
+  expect_match(nf, "INSERT INTO auto_cross", fixed = TRUE)
+  expect_length(gregexpr("conn.commit()", w, fixed = TRUE)[[1]], 1L)
+})
+
+test_that("main.nf compares the multi-method results without waiting on GenBank or the checks", {
+  main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
+  expect_match(main, "include {auto_cross; write_auto_cross} from './modules/auto_cross.nf'",
+               fixed = TRUE)
+  wf1 <- sub("workflow WF1_userAsmb[\\s\\S]*$", "", main, perl = TRUE)
+  expect_match(wf1, "auto_cross(auto_cross_in)", fixed = TRUE)
+  expect_match(wf1, "write_auto_cross(auto_cross.out)", fixed = TRUE)
+  blk <- sub("^[\\s\\S]*\\.set \\{ auto_fasta \\}", "", sub("\\.set \\{ auto_cross_in \\}[\\s\\S]*$", "", wf1, perl = TRUE), perl = TRUE)
+  expect_match(blk, "it[7] == 'AutoFull'", fixed = TRUE)
+  expect_match(blk, "_assembly_[1-9]\\d*\\.fasta$/", fixed = TRUE)
+  expect_match(blk, ".groupTuple()", fixed = TRUE)
+  for (s in c("BLAST_", "auto_checks", "join(")) expect_false(grepl(s, blk, fixed = TRUE))
+  rest <- sub("^[\\s\\S]*workflow WF1_userAsmb", "", main, perl = TRUE)
+  expect_false(grepl("auto_cross(", rest, fixed = TRUE))
+})
+
+test_that("the comparison steps sort after the checks on the progress board", {
+  o <- MITOPILOT_PROCESS_ORDER
+  expect_identical(o[match("write_auto_checks", o) + 1:2], c("auto_cross", "write_auto_cross"))
+})

@@ -1,22 +1,3 @@
-auto_test_db <- function(dir) {
-  mapping <- file.path(dir, "mapping.csv")
-  utils::write.csv(
-    data.frame(ID = "S1", Taxon = "Danio rerio",
-               R1 = "S1_R1.fastq.gz", R2 = "S1_R2.fastq.gz"),
-    mapping, row.names = FALSE
-  )
-  db <- file.path(dir, ".sqlite")
-  suppressWarnings(new_db(db_path = db, mapping_fn = mapping))
-  db
-}
-
-auto_add_set <- function(con, name, assembler = "GetOrganelle", max_paths = 10L,
-                         mitoz_clade = NA_character_) {
-  DBI::dbExecute(con, "INSERT INTO assemble_opts (assemble_opts, assembler, max_paths, mitoz_clade)
-                       VALUES (?, ?, ?, ?)",
-                 params = list(name, assembler, max_paths, mitoz_clade))
-}
-
 test_that("auto_members_parse and format round-trip", {
   m <- auto_members_parse("1=a;3=b")
   expect_equal(m$block, c(1L, 3L))
@@ -256,75 +237,14 @@ test_that("auto_picked_count counts picked samples among ids", {
   expect_match(auto_picked_msg(1L), "1 sample already picked from a multi-method run will run as multi-method again")
 })
 
-# S1 ordinary (path 1); S2 unpicked Auto on auto1: default block 1 (paths 101, 102),
-# mf block 2 (path 201, two pieces), mz block 3 failed, go2 block 4 never ran.
-auto_pick_db <- function(dir) {
-  mapping <- file.path(dir, "mapping.csv")
-  utils::write.csv(
-    data.frame(ID = c("S1", "S2"), Taxon = "Danio rerio",
-               R1 = c("S1_R1.fastq.gz", "S2_R1.fastq.gz"), R2 = c("S1_R2.fastq.gz", "S2_R2.fastq.gz")),
-    mapping, row.names = FALSE
-  )
-  db <- file.path(dir, ".sqlite")
-  suppressWarnings(new_db(db_path = db, mapping_fn = mapping))
-  con <- DBI::dbConnect(RSQLite::SQLite(), db)
-  auto_add_set(con, "mf", "MitoFinder")
-  auto_add_set(con, "mz", "MitoZ", mitoz_clade = "Chordata")
-  auto_add_set(con, "go2", "GetOrganelle")
-  auto_add_set(con, "auto1", "Auto")
-  DBI::dbExecute(con, "UPDATE assemble_opts SET auto_members = '1=default;2=mf;3=mz;4=go2', auto_next_block = 5
-                       WHERE assemble_opts = 'auto1'")
-  DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 2, assemble_lock = 0, paths = 1,
-                       topology = 'circular', blast_accession = 'ACCS'")
-  DBI::dbExecute(con, "UPDATE assemble SET assemble_opts = 'auto1', auto_set = 'auto1', paths = 3,
-                       topology = 'circular;linear', assemble_notes = '' WHERE ID = 'S2'")
-  asm <- data.frame(
-    ID = c("S1", "S2", "S2", "S2", "S2"), path = c(1L, 101L, 102L, 201L, 201L),
-    scaffold = c(1L, 1L, 1L, 1L, 2L), topology = c("circular", "circular", "circular", "linear", "linear"),
-    length = c(16500L, 16500L, 16400L, 12000L, 4000L), ignore = 0L,
-    depth = c("10 10", "100 200", "50 50", "#40 #60", "20 20"), sequence = "ACGT"
-  )
-  DBI::dbAppendTable(con, "assemblies", asm)
-  DBI::dbAppendTable(con, "assembly_blast", data.frame(
-    ID = c("S1", "S2", "S2", "S2"), path = c(1L, 101L, 102L, 201L),
-    blast_accession = c("ACCS", "ACCS", "ACCS", "ACC2"),
-    blast_species = c("Danio rerio", "Danio rerio", "Danio rerio", "Danio kyathit"),
-    blast_pident = c(100, 99.5, 98, 97.2)
-  ))
-  DBI::dbExecute(con, "DELETE FROM annotate")
-  DBI::dbAppendTable(con, "annotate", data.frame(
-    ID = c("S1", "S2", "S2", "S2", "S2", "S2"), path = c(1L, 1L, 101L, 102L, 201L, 201L),
-    scaffold = c(1L, 1L, 1L, 1L, 1L, 2L), annotate_switch = 1L, annotate_lock = 0L,
-    annotate_opts = "default"
-  ))
-  DBI::dbAppendTable(con, "blast_ref_candidates", data.frame(
-    ID = "S2", path = c(101L, 201L, 201L), scaffold = 1L, rank = c(1L, 1L, 2L),
-    accession = c("ACCS", "ACC2", "ACC3")
-  ))
-  DBI::dbAppendTable(con, "export", data.frame(ID = "S2", path = 101L, scaffold = 1L))
-  DBI::dbExecute(con, "INSERT INTO auto_candidates (ID, assemble_opts, block, status, notes)
-                       VALUES ('S2', 'default', 1, 'ok', NULL), ('S2', 'mf', 2, 'ok', NULL),
-                              ('S2', 'mz', 3, 'failed', 'failed assembly')")
-  out <- file.path(dir, "out")
-  auto_dir <- file.path(out, "S2", "assemble", "auto1")
-  for (a in c("ACCS", "ACC2", "ACC3", "ACC9")) {
-    dir.create(file.path(auto_dir, paste0("blast_ref_", a)), recursive = TRUE)
-    writeLines("{}", file.path(auto_dir, paste0("blast_ref_", a), "remote_blast_ref.json"))
-  }
-  for (f in c("blast_db_VERSION.txt", "blast_genbank_101.txt", "blast_genbank_201.txt")) {
-    writeLines("x", file.path(auto_dir, f))
-  }
-  for (p in c("default", "mf", "mz")) dir.create(file.path(out, "S2", "assemble", p), recursive = TRUE)
-  for (f in c("S2_assembly_101.fasta", "S2_assembly_102.fasta")) {
-    writeLines(">S2.101.1", file.path(out, "S2", "assemble", "default", f))
-  }
-  writeLines(">S2.201.1", file.path(out, "S2", "assemble", "mf", "S2_assembly_201.fasta"))
-  # left by an earlier plain run of mf
-  writeLines(">S2.1.1", file.path(out, "S2", "assemble", "mf", "S2_assembly_1.fasta"))
-  dir.create(file.path(out, "S1", "assemble", "default"), recursive = TRUE)
-  writeLines(">S1.1.1", file.path(out, "S1", "assemble", "default", "S1_assembly_1.fasta"))
-  list(con = con, out = out)
-}
+test_that("auto_candidates_summary survives a failing cross note", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  testthat::local_mocked_bindings(auto_cross_notes = function(...) stop("boom"))
+  s <- auto_candidates_summary(f$con, "S2")
+  expect_equal(nrow(s), 4L)
+  expect_true(all(is.na(s$cross)))
+})
 
 test_that("auto_candidates_summary lists every member with its result", {
   f <- auto_pick_db(withr::local_tempdir())
@@ -340,7 +260,7 @@ test_that("auto_candidates_summary lists every member with its result", {
   expect_equal(s$relative[1:2], c("Danio rerio", "Danio kyathit"))
   expect_equal(s$pident[1:2], c(99.5, 97.2))
   expect_match(s$notes[1], "^Suggested; checks not available; Unable to resolve single assembly from reads$")
-  expect_match(s$notes[2], "^in 2 pieces; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
+  expect_match(s$notes[2], "^in 2 contigs; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
   expect_equal(s$notes[3], "failed assembly")
   expect_match(s$notes[4], "no result", ignore.case = TRUE)
   expect_equal(nrow(auto_candidates_summary(f$con, "S1")), 0L)
@@ -413,7 +333,7 @@ test_that("summary ranks usable sets, marks the suggestion, keeps failed rows la
   expect_equal(s$rank, c(1L, 2L, NA, NA))
   expect_equal(s$suggested, c(TRUE, FALSE, FALSE, FALSE))
   expect_match(s$notes[1], "^Suggested; 1.5 kb repeat block")
-  expect_match(s$notes[2], "in 2 pieces")
+  expect_match(s$notes[2], "in 2 contigs")
   expect_no_match(s$notes[2], "not circular")
   expect_equal(s$notes[3], "failed assembly")
   expect_equal(s$length_note[1:2], c("16,500 (+0.6%)", "16,000 (-2.4%)"))
@@ -451,12 +371,9 @@ test_that("Use this picks the right set after the shape switch reorders the rows
     session$flushReact()
     session$setInputs(compare_pick = which(filtered_data()$ID == "S2"))
     expect_equal(rv$auto_cmp$set, c("default", "mf", "mz", "go2"))
-    session$setInputs(auto_cmp_row = "mf")
-    expect_equal(auto_row()$set, "mf")
     session$setInputs(auto_shape = "linear")
     expect_equal(rv$auto_cmp$set, c("mf", "default", "mz", "go2"))
     expect_equal(rv$assemble_opts$auto_shape[rv$assemble_opts$assemble_opts == "auto1"], "linear")
-    expect_null(auto_sel_set())
     session$setInputs(auto_use = "default")
     expect_equal(rv$auto_use_set, "default")
     session$setInputs(auto_shape = "circular")
@@ -465,13 +382,13 @@ test_that("Use this picks the right set after the shape switch reorders the rows
   }))
 })
 
-test_that("the compare window shows the picked GenBank reference and resets on a new row", {
+test_that("the GenBank panel has its own picker and follows the chosen reference", {
   f <- auto_pick_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(f$con))
   auto_checks_fill(f$con)
   DBI::dbExecute(f$con, "INSERT INTO blast_ref_alignment (ID, path, scaffold, accession, aligned_sample, aligned_ref,
                          ref_length) VALUES ('S2', 101, 1, 'ACCX', 'ACGT', 'ACGA', 4), ('S2', 101, 1, 'ACCS', 'ACGT', 'ACGT', 4),
-                         ('S2', 201, 1, 'ACC2', 'ACGT', 'ACGT', 4)")
+                         ('S2', 201, 1, 'ACCS', 'ACGT', 'ACGT', 4)")
   testthat::local_mocked_bindings(showModal = function(ui, ...) invisible())
   ms <- shiny::MockShinySession$new()
   ms$userData$con <- f$con
@@ -479,17 +396,18 @@ test_that("the compare window shows the picked GenBank reference and resets on a
   suppressWarnings(shiny::testServer(assemble_server, args = list(id = "a"), session = ms, {
     session$flushReact()
     session$setInputs(compare_pick = which(filtered_data()$ID == "S2"))
-    session$setInputs(auto_cmp_row = "default")
-    expect_equal(auto_alns()$accession, c("ACCS", "ACCX"))
-    expect_equal(auto_aln()$refAcc, "ACCS")
-    expect_match(as.character(output$auto_aln_ui$html), "a-auto_ref")
+    html <- as.character(output$auto_cmp_detail$html)
+    expect_match(html, "a-auto_r_show_1")
+    expect_match(html, "a-auto_ref_canvas")
+    expect_equal(unname(auto_r_refs()), c("ACCS", "ACCX"))
+    expect_match(names(auto_r_refs())[1], "2 of 3 contigs aligned")
+    expect_equal(auto_r_acc(), "ACCS")
     session$setInputs(auto_ref = "ACCX")
-    expect_equal(auto_aln()$refAcc, "ACCX")
-    session$setInputs(auto_cmp_row = "mf")
-    expect_equal(auto_aln()$refAcc, "ACC2")
-    expect_no_match(as.character(output$auto_aln_ui$html), "a-auto_ref")
-    session$setInputs(auto_cmp_row = "default")
-    expect_equal(auto_aln()$refAcc, "ACCS")
+    expect_equal(auto_r_acc(), "ACCX")
+    session$setInputs(auto_r_show_1 = FALSE)
+    expect_equal(unique(auto_r_shown()$set), "mf")
+    expect_equal(auto_r_acc(), "ACCS")
+    expect_equal(sort(unique(auto_x_shown()$set)), c("default", "mf"))
   }))
 })
 
@@ -557,29 +475,12 @@ test_that("compare window builds from a summary", {
   expect_match(tbl, "polyline")
   expect_match(tbl, "Length (vs GenBank reference)", fixed = TRUE)
   expect_match(tbl, "data-set='default'")
-  expect_match(tbl, "x-auto_cmp_row")
   expect_match(tbl, "150x")
   expect_equal(auto_spark_svg(numeric(0)), "")
-  expect_equal(auto_repeat_rects("100-200;16000-16600", 16500), data.frame(start = c(100, 16000, 1), end = c(200, 16500, 100)))
 })
 
-test_that("the GenBank reference picker lists aligned references, closest first", {
-  aln <- data.frame(accession = c("B.1", "C.1", "A.1"), aligned_sample = "A", aligned_ref = "A")
-  cand <- data.frame(accession = c("A.1", "B.1", "C.1", "D.1"), rank = c(1L, 2L, 3L, 4L),
-                     species = c("Danio rerio", "Danio kyathit", NA, "Other"), pident = c(99.5, 97.2, 90, 80),
-                     qcovs = c(100, 98, 95, 90))
-  a <- auto_ref_rows(aln, cand, "A.1")
-  expect_equal(a$accession, c("A.1", "B.1", "C.1"))
-  expect_equal(auto_ref_rows(aln, cand, "C.1")$accession, c("C.1", "A.1", "B.1"))
-  expect_equal(auto_ref_rows(aln, cand[0, ], NA)$accession, c("A.1", "B.1", "C.1"))
-  html <- as.character(auto_ref_picker(a, shiny::NS("x")))
-  expect_match(html, "x-auto_ref")
-  expect_match(html, "GenBank reference")
-  expect_match(html, '<option value="A.1" selected>1. Danio rerio (A.1) | pid 99.5% cov 100%</option>', fixed = TRUE)
-  expect_match(html, '<option value="C.1">3. C.1 (C.1) | pid 90.0% cov 95%</option>', fixed = TRUE)
-  expect_no_match(html, "D.1")
-  expect_null(auto_ref_picker(a[1, ], shiny::NS("x")))
-  expect_null(auto_ref_picker(NULL, shiny::NS("x")))
+test_that("the GenBank record link points at the accession", {
+  expect_match(as.character(auto_ref_link("NC_1")), "nuccore/NC_1")
 })
 
 test_that("auto_unpicked and auto_unpicked_counts find unpicked Auto samples", {
@@ -1033,4 +934,72 @@ test_that("opts_save_write writes nothing when the assignment fails after the se
   opts_save_write(con, plan, "S4", "S1", detach = TRUE)
   expect_true("MitoFinder-new" %in% DBI::dbGetQuery(con, "SELECT assemble_opts FROM assemble_opts")$assemble_opts)
   expect_equal(auto_row(con, "S4")$assemble_opts, "MitoFinder-new")
+})
+
+test_that("a pick can be undone, restoring every row and dropping later work", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  snap <- function() lapply(c("assemble", "assemblies", "annotate", "auto_candidates"), function(t) {
+    d <- DBI::dbGetQuery(f$con, paste("SELECT * FROM", t, "WHERE ID = 'S2'"))
+    d[do.call(order, unname(as.list(d[intersect(c("path", "scaffold", "assemble_opts"), names(d))]))), , drop = FALSE]
+  })
+  before <- snap()
+  expect_equal(auto_undo_ids(f$con), character(0))
+  suppressWarnings(auto_pick_candidate(f$con, f$out, "S2", "mf"))
+  expect_equal(auto_undo_ids(f$con), "S2")
+  expect_false(auto_pick_touched(f$con, "S2"))
+  DBI::dbExecute(f$con, "UPDATE assemblies SET edited = 1, sequence = 'ACGT' WHERE ID = 'S2' AND path = 201")
+  expect_true(auto_pick_touched(f$con, "S2"))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1 WHERE ID = 'S2'")
+  expect_error(auto_unpick(f$con, "S2"), "locked")
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 0 WHERE ID = 'S2'")
+  auto_unpick(f$con, "S2")
+  after <- snap()
+  for (i in seq_along(before)) expect_equal(after[[i]], before[[i]], ignore_attr = TRUE)
+  expect_equal(auto_unpicked(f$con, "S2"), "S2")
+  expect_equal(auto_undo_ids(f$con), character(0))
+  expect_error(auto_unpick(f$con, "S2"), "no pick")
+})
+
+test_that("depth for the compare viewer is binned to a fixed number of windows", {
+  x <- auto_cross_depth(paste(rep(c(10, 30), 3000), collapse = " "), bins = 1000L)
+  expect_equal(x$bin, 6L)
+  expect_equal(length(x$depth), 1000L)
+  expect_true(all(x$depth == 20L))
+  expect_null(auto_cross_depth(NA_character_)$depth)
+})
+
+test_that("contigs line up on a GenBank reference with per-row states", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  ref <- "ACGTACGTAC"
+  if (!DBI::dbExistsTable(f$con, "blast_ref_sequences")) {
+    DBI::dbExecute(f$con, "CREATE TABLE blast_ref_sequences (accession TEXT, sequence TEXT)")
+  }
+  DBI::dbExecute(f$con, "INSERT INTO blast_ref_sequences (accession, sequence) VALUES ('R1', ?)", params = list(ref))
+  # 101.1: reference rotated by 2, one base change, a 2-base insertion, plus strand
+  # 201.1: minus strand, covers reference 1-6 only
+  DBI::dbExecute(f$con, "UPDATE assemblies SET sequence = 'GTACTTTGTAC', topology = 'circular' WHERE ID = 'S2' AND path = 101")
+  DBI::dbExecute(f$con, "UPDATE assemblies SET sequence = 'GTACGT' WHERE ID = 'S2' AND path = 201 AND scaffold = 1")
+  DBI::dbExecute(f$con, "INSERT INTO blast_ref_alignment (ID, path, scaffold, accession, aligned_sample, aligned_ref,
+                         rotation, ref_length, strand, sample_rotation) VALUES
+                         ('S2', 101, 1, 'R1', 'GTACTTTGTA-C', 'GTAC--GTACAC', 2, 10, '+', 0),
+                         ('S2', 201, 1, 'R1', 'ACGTAC----', 'ACGTACGTAC', 0, 10, '-', 0)")
+  sh <- data.frame(set = c("default", "mf", "mf"), path = c(101L, 201L, 201L), scaffold = c(1L, 1L, 2L))
+  p <- auto_ref_payload(f$con, "S2", sh, "R1")
+  expect_equal(p$ncol, 12L)
+  expect_equal(vapply(p$rows, function(r) r$key, ""), c("ref", "101.1", "201.1", "201.2"))
+  expect_equal(p$rows[[1]]$aligned, "ACGTAC--GTAC")
+  expect_equal(p$rows[[1]]$states, "000000550000")
+  r <- p$rows[[2]]
+  expect_equal(r$aligned, "-CGTACTTTGTA")
+  expect_equal(c(r$start, r$dir), c(11L, 1L))
+  expect_equal(substr(r$states, 7, 8), "44")
+  expect_match(r$states, "3")
+  r <- p$rows[[3]]
+  expect_equal(r$aligned, "ACGTAC------")
+  expect_equal(r$states, "000000555555")
+  expect_equal(c(r$start, r$dir), c(6L, -1L))
+  expect_false(p$rows[[4]]$placed)
+  expect_equal(unname(auto_ref_refs(f$con, "S2", sh)), "R1")
 })

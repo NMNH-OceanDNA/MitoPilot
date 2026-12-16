@@ -472,10 +472,13 @@ assemble_server <- function(id) {
               width = if (any(!is.na(tbl_data$auto_set))) 150 else 70,
               align = "center",
               cell = JS(sprintf(
-                "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (%s)(ci); }",
+                "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (ci.value === 'undo' ? (%s)(ci) : '') + (%s)(ci); }",
                 rt_icon_bttn_text(ns("compare_pick"), "fas fa-scale-balanced fa-xs",
                                   label = "Compare and pick",
                                   title = "Compare the multi-method results and pick one"),
+                rt_icon_bttn_text(ns("undo_pick"), "fas fa-rotate-left fa-xs", label = "Undo pick",
+                                  title = "Undo the pick and compare the multi-method results again",
+                                  icon_only = TRUE),
                 rt_icon_bttn_text(
                   ns("details"), "fas fa-square-arrow-up-right fa-xs",
                   label = "Details",
@@ -1388,11 +1391,13 @@ assemble_server <- function(id) {
     })
 
     # Compare and pick (multi-method) ----
-    auto_sel_set <- reactiveVal(NULL)
+    auto_x_guide <- reactiveVal(NULL)
+    auto_x_open <- reactiveVal(0L)
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
       shape <- auto_shape_get(session$userData$con, rv$auto_id)
-      auto_sel_set(NULL)
+      auto_x_guide(NULL)
+      auto_x_open(auto_x_open() + 1L)
       rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
       auto_compare_modal(rv$auto_cmp, rv$auto_id, shape)
     })
@@ -1402,70 +1407,132 @@ assemble_server <- function(id) {
       req(rv$auto_id, input$auto_shape != auto_shape_get(con, rv$auto_id))
       auto_shape_set(con, auto_sample_set(con, rv$auto_id), input$auto_shape)
       rv$assemble_opts <- dplyr::tbl(con, "assemble_opts") |> dplyr::collect()
-      auto_sel_set(NULL)
       rv$auto_cmp <- auto_candidates_summary(con, rv$auto_id, input$auto_shape)
     })
-    observeEvent(input$auto_cmp_row, auto_sel_set(input$auto_cmp_row))
-    auto_row <- reactive({
-      i <- match(req(auto_sel_set()), rv$auto_cmp$set)
-      req(!is.na(i))
-      rv$auto_cmp[i, ]
+    output$auto_cmp_detail <- renderUI({
+      auto_x_open()
+      s <- req(rv$auto_cmp)
+      auto_ref_ui(ns, attr(s, "units"), s)
     })
-    output$auto_cmp_detail <- renderUI(auto_compare_detail(auto_row(), attr(rv$auto_cmp, "units"), ns))
-    auto_unit <- reactive({
-      r <- auto_row()
-      req(r$status == "ok")
-      u <- attr(rv$auto_cmp, "units")
-      u <- u[u$set == r$set, , drop = FALSE]
-      j <- match(input$auto_unit, paste(u$path, u$scaffold))
-      u[if (length(j) == 1 && !is.na(j)) j else match(r$path, u$path), ]
+    output$auto_cross <- renderUI({
+      auto_x_open()
+      s <- req(rv$auto_cmp)
+      auto_cross_ui(ns, attr(s, "units"), s)
     })
-    output$auto_depth_plot <- renderPlot({
-      u <- auto_unit()
-      d <- auto_depth_num(u$depth)
-      req(length(d) > 1)
-      auto_depth_plot(d, u$repeat_blocks)
+    # Contigs switched on in one of the two result pickers (prefix auto_x or auto_r)
+    auto_shown_for <- function(prefix) {
+      prev <- new.env()
+      observe({
+        s <- req(rv$auto_cmp)
+        u <- attr(s, "units")
+        for (i in auto_cross_use(s)) {
+          id <- paste0(prefix, "_path_", i)
+          pth <- input[[id]]
+          old <- prev[[id]]
+          prev[[id]] <- pth
+          if (is.null(pth) || is.null(old) || old == pth || !auto_cross_multi_piece(u[u$set == s$set[i], , drop = FALSE])) next
+          pc <- u[u$set == s$set[i] & u$path == as.integer(pth), , drop = FALSE]
+          updateCheckboxGroupInput(session, paste0(prefix, "_pieces_", i), inline = TRUE,
+                                   choices = stats::setNames(pc$scaffold, paste("contig", pc$scaffold)),
+                                   selected = pc$scaffold[pc$ignore %in% 0])
+        }
+      })
+      reactive({
+        auto_x_open()
+        s <- req(rv$auto_cmp)
+        u <- attr(s, "units")
+        out <- lapply(auto_cross_use(s), function(i) {
+          if (isFALSE(input[[paste0(prefix, "_show_", i)]])) return(NULL)
+          uu <- u[u$set == s$set[i], , drop = FALSE]
+          pth <- as.integer(input[[paste0(prefix, "_path_", i)]] %||% s$path[i])
+          if (!pth %in% uu$path) pth <- s$path[i]
+          pc <- uu[uu$path == pth, , drop = FALSE]
+          keep <- pc$ignore %in% 0
+          pid <- paste0(prefix, "_pieces_", i)
+          if (auto_cross_multi_piece(uu) && pid %in% names(input)) keep <- pc$scaffold %in% as.integer(input[[pid]])
+          data.frame(set = rep(s$set[i], sum(keep)), path = pc$path[keep], scaffold = pc$scaffold[keep])
+        })
+        do.call(rbind, c(list(data.frame(set = character(0), path = integer(0), scaffold = integer(0))), out))
+      })
+    }
+    auto_x_shown <- auto_shown_for("auto_x")
+    auto_r_shown <- auto_shown_for("auto_r")
+    auto_r_refs <- reactive({
+      s <- req(rv$auto_cmp)
+      u <- attr(s, "units")
+      auto_ref_refs(session$userData$con, rv$auto_id, auto_r_shown(), first = u$accession[match(s$path[1], u$path)])
     })
-    auto_syn_version <- 0L
-    auto_alns <- reactive({
-      u <- auto_unit()
-      con <- session$userData$con
-      if (!DBI::dbExistsTable(con, "blast_ref_alignment")) return(NULL)
-      q <- function(t, cols) DBI::dbGetQuery(con, paste("SELECT", cols, "FROM", t, "WHERE ID = ? AND path = ? AND scaffold = ?"),
-                                             params = list(rv$auto_id, u$path, u$scaffold))
-      a <- q("blast_ref_alignment", "*")
-      if (!nrow(a)) return(NULL)
-      cand <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) q("blast_ref_candidates", "accession, rank, species, pident, qcovs")
-      auto_ref_rows(a, cand, u$accession)
+    auto_r_acc <- reactive({
+      r <- auto_r_refs()
+      if (!length(r)) return(NULL)
+      if (isTRUE(input$auto_ref %in% r)) input$auto_ref else r[[1]]
     })
-    auto_ref_pick <- reactiveVal(NULL)
-    observeEvent(auto_alns(), auto_ref_pick(NULL), ignoreNULL = FALSE, priority = 10)
-    observeEvent(input$auto_ref, auto_ref_pick(input$auto_ref))
-    auto_aln <- reactive({
-      a <- auto_alns()
-      if (is.null(a)) return(NULL)
-      j <- match(auto_ref_pick(), a$accession)
-      a <- normalize_blast_ref_alignment(a[if (length(j) == 1 && !is.na(j)) j else 1, ])
-      ref <- DBI::dbGetQuery(session$userData$con, "SELECT * FROM blast_ref_annotations WHERE accession = ?",
-                             params = list(a$accession))
-      none <- data.frame(gene = character(0), type = character(0), pos1 = integer(0), pos2 = integer(0),
-                         direction = character(0), partial_start = integer(0), partial_stop = integer(0))
-      auto_syn_version <<- auto_syn_version + 1L
-      synteny_payload(none, ref, a, rv$auto_id, a$accession, a$accession, version = auto_syn_version)
-    })
-    output$auto_aln_ui <- renderUI({
-      a <- auto_alns()
-      if (is.null(a)) return(p(class = "text-muted", "No alignment available for this result."))
-      tagList(
-        auto_ref_picker(a, ns),
-        tags$details(open = NA, tags$summary("Alignment to GenBank reference (reference genes only)"),
-                     synteny_viewer_ui(ns, prefix = "auto_synteny"))
+    output$auto_ref_pick_ui <- renderUI({
+      r <- auto_r_refs()
+      if (!length(r)) return(NULL)
+      keep <- isolate(input$auto_ref)
+      div(
+        style = "display: flex; align-items: flex-end; gap: 8px;",
+        div(style = "flex: 1;", selectInput(ns("auto_ref"), "GenBank reference", r, width = "100%",
+                                            selected = if (isTRUE(keep %in% r)) keep else r[[1]])),
+        uiOutput(ns("auto_ref_link"), style = "margin-bottom: 18px;")
       )
     })
+    output$auto_ref_link <- renderUI(auto_ref_link(req(auto_r_acc())))
+    auto_r_version <- 0L
     observe({
-      p <- req(auto_aln())
-      p$id <- ns("auto_synteny_canvas")
-      session$sendCustomMessage("mpsyn", p)
+      sh <- auto_r_shown()
+      acc <- req(auto_r_acc())
+      auto_r_version <<- auto_r_version + 1L
+      p <- tryCatch(auto_ref_payload(session$userData$con, rv$auto_id, sh, acc, auto_r_version), error = function(e) NULL)
+      req(p)
+      p$id <- ns("auto_ref_canvas")
+      session$sendCustomMessage("mpcross", p)
+    })
+    output$auto_r_note <- renderUI({
+      if (!nrow(auto_r_shown())) p(class = "text-muted", "Switch on at least one result.")
+      else if (!length(auto_r_refs())) p(class = "text-muted", "No saved alignment for the results shown.")
+    })
+    observeEvent(input$auto_x_guide, auto_x_guide(input$auto_x_guide))
+    observeEvent(auto_x_shown(), {
+      g <- auto_x_guide()
+      sh <- auto_x_shown()
+      if (!is.null(g) && !g %in% paste(sh$path, sh$scaffold, sep = ".")) auto_x_guide(NULL)
+    })
+    auto_x_version <- 0L
+    auto_x_keys <- NULL
+    auto_x_pay <- reactive({
+      sh <- auto_x_shown()
+      k <- paste(sh$path, sh$scaffold)
+      if (!identical(k, auto_x_keys)) {
+        auto_x_version <<- auto_x_version + 1L
+        auto_x_keys <<- k
+      }
+      tryCatch(auto_cross_payload(session$userData$con, rv$auto_id, sh, auto_x_guide(), auto_x_version),
+               error = function(e) NULL)
+    })
+    observe({
+      p <- req(auto_x_pay())
+      p$diffs <- NULL
+      p$id <- ns("auto_cross_canvas")
+      p$guideInput <- ns("auto_x_guide")
+      session$sendCustomMessage("mpcross", p)
+    })
+    output$auto_x_note <- renderUI({
+      if (!nrow(auto_x_shown())) p(class = "text-muted", "Switch on at least one result.")
+    })
+    output$auto_x_diffs <- reactable::renderReactable({
+      p <- req(auto_x_pay())
+      req(length(p$rows))
+      auto_cross_diff_table(p, ns)
+    })
+    observeEvent(input$auto_x_diff, {
+      p <- req(auto_x_pay())
+      d <- p$diffs[input$auto_x_diff, , drop = FALSE]
+      req(nrow(d) == 1)
+      pad <- ceiling(0.1 * (d$col2 - d$col1 + 1))
+      session$sendCustomMessage("mpcross_goto", list(id = ns("auto_cross_canvas"), col1 = max(1L, d$col1 - pad),
+                                                     col2 = min(p$ncol, d$col2 + pad)))
     })
     observeEvent(input$auto_use, ignoreInit = T, {
       i <- match(input$auto_use, rv$auto_cmp$set)
@@ -1475,7 +1542,7 @@ assemble_server <- function(id) {
       mp_confirm("auto_use_confirm", title = "Use this result",
                  text = paste0("Keep the result of '", rv$auto_use_shown, "' for ", rv$auto_id,
                                "? The other results are removed from its records. ",
-                               "To pick again later, the sample has to run as multi-method again."),
+                               "The pick can be undone later from the sample's row."),
                  action_label = "Use this")
     })
     observeEvent(input$auto_use_confirm, {
@@ -1501,9 +1568,29 @@ assemble_server <- function(id) {
       }
     })
 
+    observeEvent(input$undo_pick, ignoreInit = T, {
+      rv$auto_undo_id <- rv$data$ID[row_of(input$undo_pick)]
+      touched <- auto_pick_touched(session$userData$con, rv$auto_undo_id)
+      mp_confirm("undo_pick_confirm", title = "Undo pick", danger = touched,
+                 text = paste0("Bring back all multi-method results of ", rv$auto_undo_id, " to compare and pick again?",
+                               if (touched) paste(" This sample was changed after the pick. Everything done to it since",
+                                                  "(assembly edits, annotation, curation, and export records) will be lost.")),
+                 action_label = "Undo pick")
+    })
+    observeEvent(input$undo_pick_confirm, {
+      req(isTRUE(input$undo_pick_confirm))
+      ok <- tryCatch(auto_unpick(session$userData$con, rv$auto_undo_id), error = function(e) {
+        mp_alert("Pick not undone", conditionMessage(e), type = "error")
+        FALSE
+      })
+      req(isTRUE(ok))
+      trigger("refresh_assemble")
+      mp_toast(paste0(rv$auto_undo_id, " is back to its multi-method results."), type = "success")
+    })
+
     # CSV Export ----
     .export_cols_drop <- c("ignore_flags", "min_assembly_length", "output", "view", "blast_hits", "poor_blast_ref",
-                           "auto_n", "assemble_opts_shown")
+                           "auto_n", "auto_undo", "assemble_opts_shown")
 
     observe({
       shinyjs::toggleState("export_selected", condition = length(selected()) > 0)

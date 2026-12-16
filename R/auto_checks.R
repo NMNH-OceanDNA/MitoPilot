@@ -248,7 +248,7 @@ auto_rank <- function(units, shape = "circular") {
     err <- any(d$error_mean > A$err_mean, na.rm = TRUE)
     none <- all(is.na(unlist(d[chk])))
     notes <- character()
-    if (n > 1) notes <- c(notes, sprintf("in %d pieces", n))
+    if (n > 1) notes <- c(notes, sprintf("in %d contigs", n))
     if (shape == "linear" && circ) notes <- c(notes, "circular, expected linear")
     if (none) {
       notes <- c(notes, "checks not available")

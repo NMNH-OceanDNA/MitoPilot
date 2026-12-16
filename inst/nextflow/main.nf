@@ -27,6 +27,7 @@ include {BLAST_REF_FETCH} from './modules/blast_ref_fetch_workflow.nf'
 include {BLAST_REF_ALIGN} from './modules/blast_ref_align_workflow.nf'
 include {SCAFFOLD_JOIN} from './modules/scaffold_join_workflow.nf'
 include {auto_checks; write_auto_checks} from './modules/auto_checks.nf'
+include {auto_cross; write_auto_cross} from './modules/auto_cross.nf'
 
 // ASSEMBLY WORKFLOW
 workflow WF1 {
@@ -100,6 +101,21 @@ workflow WF1 {
                  .collect { f -> tuple(it[0], (f.name =~ /_assembly_(\d+)\.fasta$/)[0][1] as Integer, f) }
         }
         .set { auto_fasta }
+
+    // All member paths of a sample, compared against each other
+    ASSEMBLE.out.cov
+        .filter { it[7] == 'AutoFull' }
+        .map { it ->
+            def files = (it[1] instanceof List) ? it[1] : [it[1]]
+            tuple(it[0], files.findAll { f -> f.name ==~ /.*_assembly_[1-9]\d*\.fasta$/ })
+        }
+        .filter { it[1] }
+        .groupTuple()
+        .map { id, fl -> tuple(id, fl.flatten()) }
+        .set { auto_cross_in }
+
+    auto_cross(auto_cross_in)
+    write_auto_cross(auto_cross.out)
 
     COVERAGE.out.cov_files
         .flatMap { id, csvs ->

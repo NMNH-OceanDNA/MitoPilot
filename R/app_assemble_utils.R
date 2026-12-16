@@ -70,6 +70,7 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::left_join(length_ignore, by = "ID") |>
     dplyr::left_join(auto_unpicked_counts(db), by = "ID") |>
     dplyr::mutate(
+      auto_undo = ID %in% auto_undo_ids(db),
       length = dplyr::coalesce(length_per_scaffold, length),
       paths_n = dplyr::coalesce(paths_n, abs(paths)),
       scaffolds_n = dplyr::coalesce(scaffolds_n, as.integer(scaffolds))
@@ -943,10 +944,11 @@ auto_compare_modal <- function(s, id, shape = "circular", session = getDefaultRe
     size = "xl",
     p("Each row is what one option set made for this sample. Keep one with Use this. ",
       "The others are then removed from this sample's records; their files stay in their own folders. ",
-      "Click a row for details.", mp_help_tip(h$columns, label = "the comparison columns")),
+      mp_help_tip(h$columns, label = "the comparison columns")),
     radioButtons(ns("auto_shape"), mp_help_label("Expected topology:", h$shape),
                  c(Circular = "circular", Linear = "linear"), selected = shape, inline = TRUE),
     reactable::reactableOutput(ns("auto_cmp_tbl")),
+    uiOutput(ns("auto_cross")),
     uiOutput(ns("auto_cmp_detail")),
     footer = mp_footer(dismiss = "Close")
   ))
@@ -974,6 +976,7 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       paste(auto_spark_svg(s$spark[[i]]), if (!is.na(s$rep_depth[i])) paste0(round(s$rep_depth[i]), "x"))
     }, ""),
     error = ifelse(is.na(s$error), NA, sprintf("%.1f%%", s$error)),
+    cross = s$cross,
     notes = s$notes,
     use = ifelse(ok, sprintf(paste0(
       "<button type='button' class='icon-bttn-text grow' title='Keep this result for the sample' data-set='%s' ",
@@ -983,15 +986,9 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     key = s$set
   )
   reactable::reactable(
-    d, compact = TRUE, sortable = FALSE, selection = "single",
-    onClick = htmlwidgets::JS(sprintf(paste(
-      "function(rowInfo) { rowInfo.toggleRowSelected(true);",
-      "Shiny.setInputValue('%s', rowInfo.values.key, {priority: 'event'}); }"
-    ), session$ns("auto_cmp_row"))),
-    rowStyle = rt_highlight_row(),
+    d, compact = TRUE, sortable = FALSE,
     rowClass = function(i) if (isTRUE(s$suggested[i])) "mp-auto-suggested",
     columns = list(
-      .selection = colDef(show = FALSE),
       mark = colDef(name = "", html = TRUE, width = 30, align = "center"),
       set = colDef(name = "Option set", minWidth = 120),
       assembler = colDef(name = "Assembler"),
@@ -1000,6 +997,7 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       repeats = colDef(name = "Repeats", width = 80),
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
       error = colDef(name = "Error", width = 70, align = "center"),
+      cross = colDef(name = "Compared with other results", minWidth = 220),
       notes = colDef(name = "Notes", minWidth = 220),
       use = colDef(name = "", html = TRUE, width = 100, align = "center"),
       key = colDef(show = FALSE)
@@ -1007,70 +1005,157 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
   )
 }
 
-# Repeat blocks "s-e;s-e" as plot rectangles; a block past the end wraps to the start
-auto_repeat_rects <- function(blocks, n) {
-  b <- strsplit(strsplit(blocks %|NA|% "", ";", fixed = TRUE)[[1]], "-", fixed = TRUE)
-  r <- do.call(rbind, lapply(b, function(x) {
-    x <- as.numeric(x)
-    if (x[2] > n) rbind(c(x[1], n), c(1, x[2] - n)) else rbind(x)
-  }))
-  if (is.null(r)) return(data.frame(start = numeric(0), end = numeric(0)))
-  data.frame(start = r[, 1], end = r[, 2], row.names = NULL)
-}
+auto_cross_multi_piece <- function(u) any(table(u$path) > 1)
 
-auto_depth_plot <- function(d, blocks) {
-  rr <- auto_repeat_rects(blocks, length(d))
-  ggplot2::ggplot(data.frame(pos = seq_along(d), depth = d), ggplot2::aes(x = pos, y = depth)) +
-    ggplot2::geom_rect(data = rr, ggplot2::aes(xmin = start, xmax = end, ymin = -Inf, ymax = Inf),
-                       inherit.aes = FALSE, fill = "orange", alpha = 0.3) +
-    ggplot2::geom_line(linewidth = 0.3) +
-    ggplot2::labs(x = "Position (bp)", y = "Depth") +
-    ggplot2::theme_minimal(base_size = 11, base_family = "sans")
-}
-
-# Detail area for one compare-table row; units are that sample's candidate units
-auto_compare_detail <- function(r, units, ns) {
-  if (r$status != "ok") return(p(class = "text-muted", r$notes))
-  u <- units[units$set == r$set, , drop = FALSE]
-  key <- paste(u$path, u$scaffold)
-  tagList(
-    div(
-      style = "border-left: 4px solid #2c7fb8; background: #f1f6fa; padding: 6px 10px; margin-bottom: 10px;",
-      if (is.na(r$relative)) "No closest GenBank reference found." else {
-        acc <- u$accession[match(r$path, u$path)]
-        tagList(
-          tags$strong("Closest GenBank reference: "), tags$em(r$relative),
-          if (!is.na(acc) && nzchar(acc)) tagList(
-            " (", tags$a(acc, href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank"), ")"
-          ),
-          sprintf(", %s%% identity", r$pident)
-        )
-      }
-    ),
-    if (length(key) > 1) {
-      selectInput(ns("auto_unit"), "Assembly path and piece",
-                  setNames(key, sprintf("Path %s, piece %s", u$path, u$scaffold)),
-                  selected = key[match(r$path, u$path)])
+# One result's entry in the compare picker: result, then its paths, then the path's contigs
+auto_cross_controls <- function(ns, i, u, r, prefix = "auto_x") {
+  id <- function(x) ns(paste0(prefix, "_", x, "_", i))
+  pc <- u[u$path == r$path, , drop = FALSE]
+  paths <- unique(u$path)
+  div(
+    class = "mp-cross-result",
+    mp_checkbox(id("show"), opts_shown(r$set, r$assembler), value = TRUE),
+    if (length(paths) > 1) {
+      div(class = "mp-cross-nest",
+          radioButtons(id("path"), "Path", paths, selected = r$path, inline = TRUE))
     },
-    plotOutput(ns("auto_depth_plot"), height = "180px"),
-    div(class = "mp-coverage-caption", "Read depth along this piece. Shaded: repeat blocks."),
-    uiOutput(ns("auto_aln_ui"))
+    if (auto_cross_multi_piece(u)) {
+      div(class = "mp-cross-nest mp-cross-nest2",
+          checkboxGroupInput(id("pieces"), "Contigs",
+                             stats::setNames(pc$scaffold, paste("contig", pc$scaffold)),
+                             selected = pc$scaffold[pc$ignore %in% 0], inline = TRUE))
+    }
   )
 }
 
-# One unit's alignment rows with GenBank labels, closest reference first, then by rank
-auto_ref_rows <- function(aln, cand, closest) {
-  i <- match(aln$accession, cand$accession)
-  for (k in c("rank", "species", "pident", "qcovs")) {
-    aln[[k]] <- if (length(cand[[k]])) cand[[k]][i] else rep(NA, nrow(aln))
+# "Alignment to GenBank reference" section: the chosen contigs lined up on one reference
+auto_ref_ui <- function(ns, units, s) {
+  use <- auto_cross_use(s)
+  if (!length(use)) return(NULL)
+  btn <- function(action, label, icon = NULL, title = NULL) {
+    tags$button(type = "button", class = "btn btn-default", `data-mpcross` = action,
+                title = title, `aria-label` = title %||% label, icon, label)
   }
-  aln[order(aln$accession != (closest %|NA|% ""), aln$rank, aln$accession), , drop = FALSE]
+  tags$details(
+    `data-mp-panel` = "auto-aln", class = "mp-cross",
+    tags$summary("Alignment to GenBank reference"),
+    div(class = "mp-seqview-controls",
+        tags$details(
+          class = "mp-cross-pick",
+          tags$summary(class = "btn btn-default", icon("list-check"), "Results shown"),
+          div(class = "mp-cross-pick-body", lapply(use, function(i) {
+            auto_cross_controls(ns, i, units[units$set == s$set[i], , drop = FALSE], s[i, ], prefix = "auto_r")
+          }))
+        ),
+        btn("whole", "Whole view"),
+        btn("zoom_in", NULL, icon("magnifying-glass-plus"), "Zoom in"),
+        btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
+                    title = "Show or hide read depth under each row", icon("chart-area"), "Coverage")),
+    uiOutput(ns("auto_ref_pick_ui")),
+    div(class = "mp-seqview",
+        tags$canvas(id = ns("auto_ref_canvas"), class = "mp-seqview-canvas"),
+        tags$div(id = ns("auto_ref_tip"), class = "mp-maptoref-tip", hidden = NA)),
+    div(class = "mp-coverage-caption",
+        "Top row: the reference and its genes. Each result is colored against the reference: grey same, ",
+        "orange base changes (stronger where there are more), red missing in the result, blue extra in the result, ",
+        "empty not covered."),
+    uiOutput(ns("auto_r_note"))
+  )
 }
 
-# View-only GenBank reference dropdown; none with fewer than two aligned references
-auto_ref_picker <- function(a, ns) {
-  if (NROW(a) < 2) return(NULL)
-  selectInput(ns("auto_ref"), "GenBank reference", blast_ref_choices(a), selected = a$accession[1], width = "100%")
+# "Compare results with each other" section of the compare window
+auto_cross_ui <- function(ns, units, s) {
+  use <- auto_cross_use(s)
+  if (!length(use)) return(NULL)
+  title <- tags$summary(.noWS = "after-begin", "Compare results with each other",
+                        mp_help_tip(auto_cross_help(), label = "comparing results"))
+  msg <- function(x) tags$details(`data-mp-panel` = "auto-cross", class = "mp-cross", title, p(class = "text-muted", x))
+  if (length(use) < 2) return(msg("Only one usable result, nothing to compare."))
+  if (all(is.na(s$cross[use]))) {
+    return(msg("No saved comparison for this sample. Run the sample again to compare its results with each other."))
+  }
+  btn <- function(action, label, icon = NULL, title = NULL) {
+    tags$button(type = "button", class = "btn btn-default", `data-mpcross` = action,
+                title = title, `aria-label` = title %||% label, icon, label)
+  }
+  tags$details(
+    `data-mp-panel` = "auto-cross", class = "mp-cross", title,
+    div(class = "mp-seqview-controls",
+        tags$details(
+          class = "mp-cross-pick",
+          tags$summary(class = "btn btn-default", icon("list-check"), "Results shown"),
+          div(class = "mp-cross-pick-body",
+              lapply(use, function(i) auto_cross_controls(ns, i, units[units$set == s$set[i], , drop = FALSE], s[i, ])))
+        ),
+        btn("whole", "Whole view"),
+        btn("zoom_in", NULL, icon("magnifying-glass-plus"), "Zoom in"),
+        btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
+                    title = "Show or hide read depth under each row", icon("chart-area"), "Coverage")),
+    div(class = "mp-seqview",
+        tags$canvas(id = ns("auto_cross_canvas"), class = "mp-seqview-canvas"),
+        tags$div(id = ns("auto_cross_tip"), class = "mp-maptoref-tip", hidden = NA)),
+    uiOutput(ns("auto_x_note")),
+    reactable::reactableOutput(ns("auto_x_diffs"))
+  )
+}
+
+# Differences of a compare payload as table rows; positions are the guide row's,
+# else the first row's that has the span
+auto_cross_diff_rows <- function(p) {
+  d <- p$diffs
+  if (!nrow(d)) {
+    return(data.frame(kind = character(0), size = character(0), has = character(0), lacks = character(0),
+                      pos = character(0)))
+  }
+  keys <- vapply(p$rows, `[[`, "", "key")
+  g <- match(p$guide, keys)
+  ord <- c(g, setdiff(seq_along(keys), g))
+  cnt <- lapply(p$rows, function(r) cumsum(strsplit(r$aligned, "", fixed = TRUE)[[1]] != "-"))
+  pos <- vapply(seq_len(nrow(d)), function(k) {
+    for (j in ord) {
+      r <- p$rows[[j]]
+      cols <- d$col1[k]:d$col2[k]
+      cols <- cols[substring(r$aligned, cols, cols) != "-"]
+      if (!length(cols)) next
+      x <- (r$start - 1L + r$dir * (cnt[[j]][range(cols)] - 1L)) %% r$length + 1L
+      if (r$dir < 0) x <- rev(x)
+      txt <- paste(unique(format(x, big.mark = ",", trim = TRUE)), collapse = "-")
+      return(if (j == g) txt else paste0(r$label, ": ", txt))
+    }
+    ""
+  }, "")
+  data.frame(kind = c(base = "Base change", gap = "Small gap", stretch = "Stretch")[d$kind],
+             size = vapply(d$size, auto_fmt_bp, ""), has = d$has, lacks = d$lacks, pos = pos,
+             row.names = NULL)
+}
+
+auto_cross_diff_table <- function(p, ns) {
+  reactable::reactable(
+    auto_cross_diff_rows(p), compact = TRUE, sortable = FALSE, selection = "single",
+    defaultPageSize = 10,
+    onClick = htmlwidgets::JS(sprintf(paste(
+      "function(rowInfo) { rowInfo.toggleRowSelected(true);",
+      "Shiny.setInputValue('%s', rowInfo.index + 1, {priority: 'event'}); }"
+    ), ns("auto_x_diff"))),
+    rowStyle = rt_highlight_row(),
+    language = reactable::reactableLang(noData = "No differences between the results shown."),
+    columns = list(
+      .selection = colDef(show = FALSE),
+      kind = colDef(name = "Difference"),
+      size = colDef(name = "Size", width = 90),
+      has = colDef(name = "In", minWidth = 160),
+      lacks = colDef(name = "Not in", minWidth = 160),
+      pos = colDef(name = "Position", minWidth = 160)
+    )
+  )
+}
+
+auto_ref_link <- function(acc) {
+  tags$a(href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank",
+         title = paste("Open", acc, "in GenBank"),
+         tags$img(src = "www/specimen/ncbi_helix.png", height = "24px", alt = "GenBank"))
 }
 
 #' Set-state modal, shared by both Assemble variants

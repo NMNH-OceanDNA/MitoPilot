@@ -397,6 +397,21 @@ new_db <- function(
       PRIMARY KEY (ID, path, scaffold)
     );"
   )
+  DBI::dbExecute(
+    con,
+    "CREATE TABLE auto_cross (
+      ID TEXT NOT NULL,
+      path_a INTEGER NOT NULL, scaffold_a INTEGER NOT NULL,
+      path_b INTEGER NOT NULL, scaffold_b INTEGER NOT NULL,
+      block INTEGER NOT NULL,
+      len_a INTEGER NOT NULL, len_b INTEGER NOT NULL,
+      a_start INTEGER NOT NULL, a_end INTEGER NOT NULL,
+      b_start INTEGER NOT NULL, b_end INTEGER NOT NULL,
+      strand TEXT NOT NULL, matches INTEGER NOT NULL, cs TEXT NOT NULL,
+      time_stamp INTEGER,
+      PRIMARY KEY (ID, path_a, scaffold_a, path_b, scaffold_b, block)
+    );"
+  )
   dplyr::tbl(con, "assemble") |>
     dplyr::rows_upsert(
       mapping |>

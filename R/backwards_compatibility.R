@@ -218,6 +218,7 @@ backwards_compatibility <- function(
       "auto_pick" %in% names(assemble_table) &&
       "auto_candidates" %in% DBI::dbListTables(con) &&
       "auto_checks" %in% DBI::dbListTables(con) &&
+      "auto_cross" %in% DBI::dbListTables(con) &&
       "problematic" %in% names(annotate_table) &&
       "partial" %in% names(annotate_table) &&
       "genetic_code" %in% names(samples_table) &&
@@ -1567,6 +1568,25 @@ backwards_compatibility <- function(
     )
   }
 
+  if (!DBI::dbExistsTable(con, "auto_cross")) {
+    message("created 'auto_cross' table")
+    DBI::dbExecute(
+      con,
+      "CREATE TABLE auto_cross (
+        ID TEXT NOT NULL,
+        path_a INTEGER NOT NULL, scaffold_a INTEGER NOT NULL,
+        path_b INTEGER NOT NULL, scaffold_b INTEGER NOT NULL,
+        block INTEGER NOT NULL,
+        len_a INTEGER NOT NULL, len_b INTEGER NOT NULL,
+        a_start INTEGER NOT NULL, a_end INTEGER NOT NULL,
+        b_start INTEGER NOT NULL, b_end INTEGER NOT NULL,
+        strand TEXT NOT NULL, matches INTEGER NOT NULL, cs TEXT NOT NULL,
+        time_stamp INTEGER,
+        PRIMARY KEY (ID, path_a, scaffold_a, path_b, scaffold_b, block)
+      );"
+    )
+  }
+
   # if max_paths column doesn't exist, add it
   if(!("max_paths" %in% names(assemble_opts_table))){
     message("added 'max_paths' column to assemble_opts table")
@@ -2482,8 +2502,9 @@ schema_gaps <- function(con) {
       !has(all(c("auto_members", "auto_next_block", "auto_shape") %in% DBI::dbListFields(con, "assemble_opts")) &&
              all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")) &&
              DBI::dbExistsTable(con, "auto_candidates") &&
-             DBI::dbExistsTable(con, "auto_checks"))) {
-    gaps <- c(gaps, "the project lacks the multi-method assembly columns and 'auto_candidates' and 'auto_checks' tables")
+             DBI::dbExistsTable(con, "auto_checks") &&
+             DBI::dbExistsTable(con, "auto_cross"))) {
+    gaps <- c(gaps, "the project lacks the multi-method assembly columns and 'auto_candidates', 'auto_checks', and 'auto_cross' tables")
   }
   if (!has(all(c("maptoref_ref", "maptoref_topology") %in% DBI::dbListFields(con, "assemble")))) {
     gaps <- c(gaps, "the assemble table lacks the per-sample MapToRef reference columns")

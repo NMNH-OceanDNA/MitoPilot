@@ -189,7 +189,7 @@ auto_candidate_units <- function(con, id) {
   ok <- DBI::dbGetQuery(con, "SELECT assemble_opts AS \"set\", block FROM auto_candidates WHERE ID = ? AND status = 'ok'",
                         params = list(id))
   m <- merge(m, ok, by = c("block", "set"))
-  asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, topology, length, depth, blast_species FROM assemblies
+  asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, topology, length, depth, blast_species, ignore FROM assemblies
                                WHERE ID = ? AND path > 0", params = list(id))
   asm$block <- asm$path %/% 100
   u <- merge(m, asm, by = "block")
@@ -201,7 +201,7 @@ auto_candidate_units <- function(con, id) {
   for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
   u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE) &
                    !grepl("(in|nearly[ -]|near[ -]|almost |partial )complete genome", u$blast_species, ignore.case = TRUE)] <- 1
-  u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth",
+  u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth", "ignore",
                                                AUTO_CHECK_COLS), drop = FALSE]
   rownames(u) <- NULL
   u
@@ -292,10 +292,71 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
     s$notes[i] <- paste(c(if (s$suggested[i]) "Suggested", if (nzchar(nt)) nt,
                           stats::na.omit(s$notes[i])), collapse = "; ")
   }
+  s$cross <- tryCatch(auto_cross_notes(con, id, s), error = function(e) rep(NA_character_, nrow(s)))
   s <- s[order(is.na(s$rank), s$rank, match(s$status, c("ok", "failed", "no result"))), , drop = FALSE]
   rownames(s) <- NULL
   attr(s, "units") <- units
   s
+}
+
+# Whole-sample tables a pick or later work can change, beside every table keyed by ID and path
+AUTO_PICK_ID_TABS <- c("blast_ref_alignment", "auto_cross", "scaffold_junctions", "scaffold_mappings")
+
+auto_pick_tabs <- function(con) {
+  all_t <- DBI::dbListTables(con)
+  whole <- intersect(AUTO_PICK_ID_TABS, all_t)
+  by_path <- Filter(function(t) all(c("ID", "path") %in% DBI::dbListFields(con, t)), setdiff(all_t, whole))
+  c(stats::setNames(rep("ID = ?", length(whole)), whole),
+    stats::setNames(rep("ID = ? AND path > 0", length(by_path)), by_path))
+}
+
+# Save the sample's rows as they are before a pick, so the pick can be undone
+auto_pick_backup <- function(con, id, assemble_row) {
+  DBI::dbExecute(con, "CREATE TABLE IF NOT EXISTS auto_pick_backup (ID TEXT PRIMARY KEY, data BLOB, time_stamp INTEGER)")
+  w <- auto_pick_tabs(con)
+  rows <- lapply(stats::setNames(names(w), names(w)), function(t) {
+    DBI::dbGetQuery(con, paste("SELECT * FROM", t, "WHERE", w[[t]]), params = list(id))
+  })
+  blob <- memCompress(serialize(list(assemble = assemble_row, rows = rows), NULL), "gzip")
+  DBI::dbExecute(con, "INSERT OR REPLACE INTO auto_pick_backup VALUES (?, ?, ?)",
+                 params = list(id, list(blob), as.integer(Sys.time())))
+}
+
+# Picked samples whose pick can be undone
+auto_undo_ids <- function(con) {
+  if (!DBI::dbExistsTable(con, "auto_pick_backup") || !auto_has_cols(con)) return(character(0))
+  DBI::dbGetQuery(con, "SELECT b.ID FROM auto_pick_backup b JOIN assemble a ON a.ID = b.ID
+                        WHERE a.auto_pick IS NOT NULL AND a.assemble_opts = a.auto_pick")$ID
+}
+
+# Whether anything was done to the sample after its pick
+auto_pick_touched <- function(con, id) {
+  n <- function(q) DBI::dbGetQuery(con, q, params = list(id))[[1]]
+  n("SELECT COUNT(*) FROM annotations WHERE ID = ?") > 0 ||
+    n("SELECT COUNT(*) FROM assemblies WHERE ID = ? AND edited = 1") > 0 ||
+    n("SELECT COUNT(*) FROM annotate WHERE ID = ? AND annotate_switch > 1") > 0
+}
+
+# Put a picked sample back to its state before the pick
+auto_unpick <- function(con, id) {
+  if (!id %in% auto_undo_ids(con)) stop("Sample ", id, " has no pick that can be undone.")
+  a <- DBI::dbGetQuery(con, "SELECT assemble_lock FROM assemble WHERE ID = ?", params = list(id))
+  if (isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before undoing the pick.")
+  b <- unserialize(memDecompress(
+    DBI::dbGetQuery(con, "SELECT data FROM auto_pick_backup WHERE ID = ?", params = list(id))$data[[1]], "gzip"
+  ))
+  w <- auto_pick_tabs(con)
+  DBI::dbWithTransaction(con, {
+    for (t in names(w)) {
+      DBI::dbExecute(con, paste("DELETE FROM", t, "WHERE", w[[t]]), params = list(id))
+      old <- b$rows[[t]]
+      if (NROW(old)) DBI::dbAppendTable(con, t, old[intersect(names(old), DBI::dbListFields(con, t))])
+    }
+    DBI::dbExecute(con, "DELETE FROM assemble WHERE ID = ?", params = list(id))
+    DBI::dbAppendTable(con, "assemble", b$assemble[intersect(names(b$assemble), DBI::dbListFields(con, "assemble"))])
+    DBI::dbExecute(con, "DELETE FROM auto_pick_backup WHERE ID = ?", params = list(id))
+  })
+  invisible(TRUE)
 }
 
 auto_pick_candidate <- function(con, dir_out, id, set) {
@@ -314,12 +375,16 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
   block <- block$block[block$set == set]
   tabs <- Filter(function(t) all(c("ID", "path") %in% DBI::dbListFields(con, t)), DBI::dbListTables(con))
   DBI::dbWithTransaction(con, {
+    auto_pick_backup(con, id, a)
     for (t in tabs) {
       DBI::dbExecute(con, paste0("DELETE FROM ", t, " WHERE ID = ? AND path > 0 AND CAST(path AS INTEGER) / 100 != ?"),
                      params = list(id, block))
     }
     if (DBI::dbExistsTable(con, "blast_ref_alignment")) {
       DBI::dbExecute(con, "DELETE FROM blast_ref_alignment WHERE ID = ?", params = list(id))
+    }
+    if (DBI::dbExistsTable(con, "auto_cross")) {
+      DBI::dbExecute(con, "DELETE FROM auto_cross WHERE ID = ?", params = list(id))
     }
     refresh_assemble_summary(con, id)
     r <- DBI::dbGetQuery(con, "SELECT path, topology, ignore FROM assemblies WHERE ID = ? AND path > 0",
@@ -360,6 +425,7 @@ auto_table_actions <- function(df) {
   df$view[pick] <- "pick"
   df$output[pick & df$assemble_switch %in% 2] <- NA
   df$blast_hits[pick] <- "none"
+  df$view[df$auto_undo %in% TRUE] <- "undo"
   df
 }
 

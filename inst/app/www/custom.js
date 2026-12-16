@@ -534,3 +534,27 @@ $(document).on('shiny:disconnected', function() {
     '<h4 style="color:white;">Connection to MitoPilot was lost.</h4>' +
     '<p style="color:white;">Work in progress was not saved. Refresh the page to continue.</p>');
 });
+
+// Panels marked data-mp-panel start closed and keep their state across re-renders until the modal closes
+(function() {
+  var state = {};
+  document.addEventListener('toggle', function(e) {
+    var k = e.target.dataset && e.target.dataset.mpPanel;
+    if (!k) return;
+    state[k] = e.target.open;
+    window.dispatchEvent(new Event('resize'));
+  }, true);
+  $(document).on('shiny:value', function() {
+    setTimeout(function() {
+      $('details[data-mp-panel]').each(function() {
+        if (state[this.dataset.mpPanel]) this.open = true;
+      });
+    }, 0);
+  });
+  $(document).on('hidden.bs.modal', function() { state = {}; });
+})();
+
+// The compare picker closes on a click outside it
+document.addEventListener('click', function(e) {
+  $('details.mp-cross-pick[open]').each(function() { if (!this.contains(e.target)) this.open = false; });
+});

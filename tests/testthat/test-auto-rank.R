@@ -146,7 +146,7 @@ test_that("several scaffolds: summed, not circular, noted", {
     u("a", 1, scaffold = "s2", length = 8500),
     u("b", 2, "linear", length = 16500)
   ))
-  expect_match(r$notes[r$set == "a"], "in 2 pieces")
+  expect_match(r$notes[r$set == "a"], "in 2 contigs")
   expect_no_match(r$notes[r$set == "a"], "not circular")
   expect_equal(r$len_band[r$set == "a"], "ok")
   expect_false(r$shape_ok[r$set == "a"])
