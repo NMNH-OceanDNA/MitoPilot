@@ -70,7 +70,6 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::left_join(length_ignore, by = "ID") |>
     dplyr::left_join(auto_unpicked_counts(db), by = "ID") |>
     dplyr::mutate(
-      auto_undo = ID %in% auto_undo_ids(db),
       length = dplyr::coalesce(length_per_scaffold, length),
       paths_n = dplyr::coalesce(paths_n, abs(paths)),
       scaffolds_n = dplyr::coalesce(scaffolds_n, as.integer(scaffolds))
@@ -942,9 +941,7 @@ auto_compare_modal <- function(s, id, shape = "circular", session = getDefaultRe
   showModal(modalDialog(
     title = mp_modal_title(paste("Compare and pick:", id)),
     size = "xl",
-    p("Each row is what one option set made for this sample. Keep one with Use this. ",
-      "The others are then removed from this sample's records; their files stay in their own folders. ",
-      mp_help_tip(h$columns, label = "the comparison columns")),
+    p("Review results of different assembly methods, select one to use for annotation and export."),
     radioButtons(ns("auto_shape"), mp_help_label("Expected topology:", h$shape),
                  c(Circular = "circular", Linear = "linear"), selected = shape, inline = TRUE),
     reactable::reactableOutput(ns("auto_cmp_tbl")),
@@ -965,7 +962,6 @@ auto_spark_svg <- function(v, w = 80, h = 18) {
 auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
   ok <- s$status == "ok"
   d <- data.frame(
-    mark = ifelse(s$suggested, "<i class='fas fa-star' title='Suggested' aria-label='Suggested'></i>", ""),
     set = opts_shown(s$set, s$assembler),
     assembler = s$assembler,
     shape = ifelse(ok, s$topology, NA),
@@ -979,27 +975,35 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     cross = s$cross,
     notes = s$notes,
     use = ifelse(ok, sprintf(paste0(
-      "<button type='button' class='icon-bttn-text grow' title='Keep this result for the sample' data-set='%s' ",
+      "<button type='button' class='btn btn-xs %s' title='Keep this result for the sample' data-set='%s' ",
       "onclick='event.stopPropagation(); Shiny.setInputValue(\"%s\", this.dataset.set, {priority: \"event\"})'>",
-      "<i class='fas fa-check' aria-hidden='true' style='margin-right: 4px;'></i><small>Use this</small></button>"
-    ), mp_js_attr(s$set), session$ns("auto_use")), NA_character_),
+      "<i class='fas fa-check' aria-hidden='true' style='margin-right: 4px;'></i>Select this method</button>%s"
+    ), ifelse(s$suggested, "btn-primary", "btn-default"), mp_js_attr(s$set), session$ns("auto_use"),
+    ifelse(s$suggested, "<div class='mp-auto-rec' title='The result the checks rate best'>Recommended</div>", "")), NA_character_),
     key = s$set
   )
+  d <- d[c("use", setdiff(names(d), "use"))]
+  # one shared length reference: name it in the header, linked to its GenBank record
+  acc <- unique(stats::na.omit(s$len_acc))
+  len_head <- if (length(acc) == 1) {
+    tagList("Length (vs ", tags$a(href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank",
+                                  title = "Open the GenBank record (new tab)", acc), ")")
+  } else {
+    "Length (vs GenBank ref)"
+  }
   reactable::reactable(
     d, compact = TRUE, sortable = FALSE,
-    rowClass = function(i) if (isTRUE(s$suggested[i])) "mp-auto-suggested",
     columns = list(
-      mark = colDef(name = "", html = TRUE, width = 30, align = "center"),
+      use = colDef(name = "", html = TRUE, width = 150, align = "center"),
       set = colDef(name = "Option set", minWidth = 120),
       assembler = colDef(name = "Assembler"),
       shape = colDef(name = "Topology"),
-      length_note = colDef(name = "Length (vs GenBank reference)", minWidth = 170),
+      length_note = colDef(name = "Length (vs GenBank ref)", header = len_head, minWidth = 190),
       repeats = colDef(name = "Repeats", width = 80),
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
       error = colDef(name = "Error", width = 70, align = "center"),
       cross = colDef(name = "Compared with other results", minWidth = 220),
       notes = colDef(name = "Notes", minWidth = 220),
-      use = colDef(name = "", html = TRUE, width = 100, align = "center"),
       key = colDef(show = FALSE)
     )
   )
@@ -1051,25 +1055,38 @@ auto_ref_ui <- function(ns, units, s) {
         btn("zoom_in", NULL, icon("magnifying-glass-plus"), "Zoom in"),
         btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
-                    title = "Show or hide read depth under each row", icon("chart-area"), "Coverage")),
+                    title = "Show or hide read depth above each row", icon("chart-area"), "Coverage"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "rep",
+                    title = "Show or hide repeat brackets under each row", icon("repeat"), "Repeats"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "tip",
+                    title = "Show or hide the details box that follows the pointer", icon("comment-dots"), "Hover details")),
     uiOutput(ns("auto_ref_pick_ui")),
+    auto_cross_legend(ref = TRUE),
     div(class = "mp-seqview",
         tags$canvas(id = ns("auto_ref_canvas"), class = "mp-seqview-canvas"),
         tags$div(id = ns("auto_ref_tip"), class = "mp-maptoref-tip", hidden = NA)),
-    div(class = "mp-coverage-caption",
-        "Top row: the reference and its genes. Each result is colored against the reference: grey same, ",
-        "orange base changes (stronger where there are more), red missing in the result, blue extra in the result, ",
-        "empty not covered."),
     uiOutput(ns("auto_r_note"))
   )
 }
 
 # "Compare results with each other" section of the compare window
+# Colour key shared by the compare and GenBank viewers (colours: --mp-diff-* in custom.css)
+auto_cross_legend <- function(ref = FALSE) {
+  item <- function(cls, label) tags$span(tags$i(class = paste0("mp-lg-", cls)), label)
+  div(class = "mp-cross-legend",
+      item("same", if (ref) "Same as reference" else "All results agree"),
+      item("base", "Base pair difference"),
+      item("extra", "Gap: extra in this row"),
+      item("miss", "Gap: missing in this row"),
+      item("rep", "Repeat (same letter: copies)"),
+      if (!ref) item("band", "Also matches elsewhere"),
+      item("depth", "Read depth"),
+      tags$span("Blank: no sequence here"))
+}
 auto_cross_ui <- function(ns, units, s) {
   use <- auto_cross_use(s)
   if (!length(use)) return(NULL)
-  title <- tags$summary(.noWS = "after-begin", "Compare results with each other",
-                        mp_help_tip(auto_cross_help(), label = "comparing results"))
+  title <- tags$summary("Compare results with each other")
   msg <- function(x) tags$details(`data-mp-panel` = "auto-cross", class = "mp-cross", title, p(class = "text-muted", x))
   if (length(use) < 2) return(msg("Only one usable result, nothing to compare."))
   if (all(is.na(s$cross[use]))) {
@@ -1092,7 +1109,12 @@ auto_cross_ui <- function(ns, units, s) {
         btn("zoom_in", NULL, icon("magnifying-glass-plus"), "Zoom in"),
         btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
-                    title = "Show or hide read depth under each row", icon("chart-area"), "Coverage")),
+                    title = "Show or hide read depth above each row", icon("chart-area"), "Coverage"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "rep",
+                    title = "Show or hide repeat brackets under each row", icon("repeat"), "Repeats"),
+        tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "tip",
+                    title = "Show or hide the details box that follows the pointer", icon("comment-dots"), "Hover details")),
+    auto_cross_legend(),
     div(class = "mp-seqview",
         tags$canvas(id = ns("auto_cross_canvas"), class = "mp-seqview-canvas"),
         tags$div(id = ns("auto_cross_tip"), class = "mp-maptoref-tip", hidden = NA)),
@@ -1107,7 +1129,7 @@ auto_cross_diff_rows <- function(p) {
   d <- p$diffs
   if (!nrow(d)) {
     return(data.frame(kind = character(0), size = character(0), has = character(0), lacks = character(0),
-                      pos = character(0)))
+                      pos = character(0), note = character(0)))
   }
   keys <- vapply(p$rows, `[[`, "", "key")
   g <- match(p$guide, keys)
@@ -1126,8 +1148,28 @@ auto_cross_diff_rows <- function(p) {
     }
     ""
   }, "")
-  data.frame(kind = c(base = "Base change", gap = "Small gap", stretch = "Stretch")[d$kind],
-             size = vapply(d$size, auto_fmt_bp, ""), has = d$has, lacks = d$lacks, pos = pos,
+  # a difference on or next to a repeat block of a shown row is likely a copy-number difference
+  own <- lapply(seq_along(p$rows), function(j) {
+    r <- p$rows[[j]]
+    x <- (r$start - 1L + r$dir * (cnt[[j]] - 1L)) %% r$length + 1L
+    x[strsplit(r$aligned, "", fixed = TRUE)[[1]] == "-"] <- NA
+    x
+  })
+  note <- vapply(seq_len(nrow(d)), function(k) {
+    cols <- max(1L, d$col1[k] - 1L):min(length(own[[1]]), d$col2[k] + 1L)
+    for (j in ord) {
+      x <- own[[j]][cols]
+      x <- x[!is.na(x)]
+      for (b in p$rows[[j]]$repeats) {
+        if (!any((x >= b[1] & x <= b[2]) | (x + p$rows[[j]]$length >= b[1] & x + p$rows[[j]]$length <= b[2]))) next
+        return(paste0("In ", if (isTRUE(b[4] > 0)) "tandem repeat " else "repeat ", LETTERS[(b[3] - 1L) %% 26L + 1L],
+                      " of ", p$rows[[j]]$label, if (isTRUE(b[4] > 0)) paste0(" (", b[4], " bp unit)")))
+      }
+    }
+    ""
+  }, "")
+  data.frame(kind = c(base = "Base pair", gap = "Small gap", stretch = "Large gap")[d$kind],
+             size = vapply(d$size, auto_fmt_bp, ""), has = d$has, lacks = d$lacks, pos = pos, note = note,
              row.names = NULL)
 }
 
@@ -1147,15 +1189,16 @@ auto_cross_diff_table <- function(p, ns) {
       size = colDef(name = "Size", width = 90),
       has = colDef(name = "In", minWidth = 160),
       lacks = colDef(name = "Not in", minWidth = 160),
-      pos = colDef(name = "Position", minWidth = 160)
+      pos = colDef(name = "Position", minWidth = 160),
+      note = colDef(name = "Note", minWidth = 200)
     )
   )
 }
 
 auto_ref_link <- function(acc) {
-  tags$a(href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank",
-         title = paste("Open", acc, "in GenBank"),
-         tags$img(src = "www/specimen/ncbi_helix.png", height = "24px", alt = "GenBank"))
+  tags$a(class = "btn btn-default", href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank",
+         title = paste("Open", acc, "in GenBank (new tab)"),
+         "View GenBank record", icon("arrow-up-right-from-square", style = "margin-left: 6px; font-size: 0.8em;"))
 }
 
 #' Set-state modal, shared by both Assemble variants

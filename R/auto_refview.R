@@ -53,18 +53,33 @@ auto_ref_payload <- function(con, id, shown, acc, version = 0L) {
   npc <- vapply(a$path, function(x) sum(asm$path == x), 1L)
   lab <- paste0(nm[shown$set], ifelse(npath > 1L, paste(" path", a$path), ""),
                 ifelse(npc > 1L, paste(" contig", a$scaffold), ""), ifelse(a$ignore %in% 1, " (ignored)", ""))
+  reps <- auto_cross_repeats(con, id, a$path, a$scaffold, a$sequence, a$topology == "circular")
+  hit <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) {
+    DBI::dbGetQuery(con, "SELECT path, scaffold, pident, qcovs FROM blast_ref_candidates WHERE ID = ? AND accession = ?",
+                    params = list(id, acc))
+  } else {
+    data.frame(path = integer(0), scaffold = integer(0), pident = numeric(0), qcovs = numeric(0))
+  }
+  hit <- hit[match(paste(a$path, a$scaffold), paste(hit$path, hit$scaffold)), , drop = FALSE]
+  org <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) {
+    DBI::dbGetQuery(con, "SELECT species FROM blast_ref_candidates WHERE accession = ? LIMIT 1", params = list(acc))$species
+  }
+  org <- sub(" (voucher|isolate|strain|mitochondri).*|,.*", "", org)
+  stat <- ifelse(is.na(hit$pident), NA, paste0(hit$pident, "% ident, ", hit$qcovs, "% cov"))
   ref_row <- rep("-", ncol); ref_row[colref] <- ref
   ref_st <- rep("5", ncol); ref_st[colref] <- "0"
   base <- c("A", "C", "G", "T")
   rows <- c(list(list(
-    key = "ref", label = acc, method = 0L, length = L, circular = FALSE, wrap = TRUE,
-    aligned = paste(ref_row, collapse = ""), states = paste(ref_st, collapse = ""), start = 1L, dir = 1L, placed = TRUE
+    key = "ref", label = acc, url = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), method = 0L, length = L, circular = FALSE, wrap = TRUE,
+    aligned = paste(ref_row, collapse = ""), states = paste(ref_st, collapse = ""), start = 1L, dir = 1L, placed = TRUE,
+    sub = if (length(org) && !is.na(org[1]) && nzchar(org[1])) org[1]
   )), lapply(seq_len(nrow(a)), function(i) {
     u <- units[[i]]
     dp <- auto_cross_depth(a$depth[i])
     out <- list(key = paste(a$path[i], a$scaffold[i], sep = "."), label = lab[i], method = match(shown$set[i], meth),
                 length = nchar(a$sequence[i]), circular = a$topology[i] == "circular", wrap = TRUE,
-                depth = dp$depth, depthBin = dp$bin)
+                depth = dp$depth, depthBin = dp$bin, repeats = reps[[i]])
+    if (!is.na(stat[i])) out$sub <- stat[i]
     if (is.null(u)) {
       return(c(out, list(aligned = strrep("-", ncol), states = strrep("5", ncol), start = 1L, dir = 1L, placed = FALSE,
                          note = "no alignment to this reference")))

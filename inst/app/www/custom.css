@@ -21,6 +21,10 @@
   --mp-danger-soft:    #f8d7da;
   --mp-neutral:        #495057;
   --mp-neutral-soft:   #e9ecef;
+  --mp-diff-base:      #D55E00;  /* compare viewers: base pair difference */
+  --mp-diff-gap:       #0072B2;  /* gap: solid extra, outline missing     */
+  --mp-diff-band:      #CC79A7;  /* also matches elsewhere                */
+  --mp-depth:          #8a9bb0;  /* read depth track                      */
 
   /* neutrals */
   --mp-text:           #333333;
@@ -1252,8 +1256,6 @@ details.mp-nmnh-cols label { font-size: var(--mp-fs-meta); }
   border-radius: 3px; padding: 0 5px; white-space: nowrap; }
 [data-mp-kb-cursor] { outline: 2px solid var(--mp-primary); outline-offset: -2px; }
 
-/* Multi-method compare window: suggested result */
-.mp-auto-suggested .fa-star { color: var(--mp-primary); }
 .mp-cross-pick { position: relative; display: inline-block; margin: 0; }
 .mp-cross-pick > summary { display: inline-block; margin: 0; }
 .mp-cross-pick > summary::-webkit-details-marker { display: none; }
@@ -1272,3 +1274,37 @@ details.mp-nmnh-cols label { font-size: var(--mp-fs-meta); }
 .mp-auto-unit .form-group { margin-bottom: 0; }
 .mp-cross-pick-body label.mp-unit-radio { font-weight: normal; margin: 0 0 0 14px; }
 .mp-unit-radio input { margin-right: 4px; }
+
+/* Legend strip above the compare viewers */
+.mp-cross-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 6px 0;
+  font-size: var(--mp-fs-meta);
+  color: var(--mp-text-muted);
+}
+.mp-cross-legend span { white-space: nowrap; }
+.mp-cross-legend i {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 18px;
+  height: 10px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+.mp-lg-same { background: var(--mp-border); }
+.mp-lg-base { background: var(--mp-diff-base); }
+.mp-lg-extra { background: var(--mp-diff-gap); }
+.mp-lg-miss { border-top: 2px solid var(--mp-diff-gap); border-bottom: 2px solid var(--mp-diff-gap); }
+.mp-lg-rep { background: linear-gradient(var(--mp-border) 0 6px, transparent 6px 8px, var(--mp-neutral) 8px); }
+.mp-lg-band { background: var(--mp-diff-band); opacity: 0.3; }
+.mp-lg-depth { background: var(--mp-depth); }
+
+/* Multi-method compare window: marker under the recommended row's select button */
+.mp-auto-rec {
+  margin-top: 3px;
+  font-size: var(--mp-fs-meta);
+  font-weight: 600;
+  color: var(--mp-primary);
+}

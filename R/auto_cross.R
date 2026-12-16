@@ -412,6 +412,48 @@ auto_cross_asm <- function(con, id) {
                         WHERE ID = ? AND path > 0 ORDER BY path, scaffold", params = list(id))
 }
 
+# Which repeat blocks of one contig are copies of each other: blocks sharing a k-mer
+# (either strand) get the same family number
+auto_repeat_families <- function(seq, circular, start, end, k = AUTO_CHECK$k) {
+  d <- toupper(if (circular) paste0(seq, seq) else seq)
+  km <- lapply(seq_along(start), function(i) {
+    e <- min(end[i], nchar(d))
+    if (e - start[i] + 1L < k) return(character(0))
+    p <- start[i]:(e - k + 1L)
+    w <- substring(d, p, p + k - 1L)
+    w <- w[grepl("^[ACGT]+$", w)]
+    if (!length(w)) return(character(0))
+    unique(pmin(w, as.character(Biostrings::reverseComplement(Biostrings::DNAStringSet(w)))))
+  })
+  fam <- seq_along(start)
+  for (g in split(rep(seq_along(km), lengths(km)), unlist(km))) {
+    if (length(g) > 1) fam[fam %in% fam[g]] <- min(fam[g])
+  }
+  match(fam, unique(fam))
+}
+
+# Unit length of a tandem repeat block: the smallest shift at which the
+# block matches itself; 0 when there is none
+auto_repeat_period <- function(x, k = AUTO_CHECK$k) {
+  n <- nchar(x)
+  for (p in seq_len(max(0L, n - k))) if (substr(x, 1L, n - p) == substr(x, p + 1L, n)) return(p)
+  0L
+}
+
+# Repeat blocks of each contig as list(c(start, end, family, unit), ...), from the saved checks
+auto_cross_repeats <- function(con, id, path, scaffold, seq, circular) {
+  if (!DBI::dbExistsTable(con, "auto_checks")) return(rep(list(list()), length(path)))
+  chk <- DBI::dbGetQuery(con, "SELECT path, scaffold, repeat_blocks FROM auto_checks WHERE ID = ?", params = list(id))
+  s <- chk$repeat_blocks[match(paste(path, scaffold), paste(chk$path, chk$scaffold))]
+  lapply(seq_along(s), function(i) {
+    if (is.na(s[i]) || !nzchar(s[i])) return(list())
+    b <- lapply(strsplit(strsplit(s[i], ";", fixed = TRUE)[[1]], "-", fixed = TRUE), as.integer)
+    fam <- auto_repeat_families(seq[i], isTRUE(circular[i]), vapply(b, `[`, 1L, 1L), vapply(b, `[`, 1L, 2L))
+    d <- if (isTRUE(circular[i])) paste0(seq[i], seq[i]) else seq[i]
+    Map(c, b, fam, vapply(b, function(z) auto_repeat_period(toupper(substr(d, z[1], z[2]))), 1L))
+  })
+}
+
 # Mean read depth in at most `bins` equal windows along a contig
 auto_cross_depth <- function(x, bins = 2000L) {
   d <- if (is.na(x)) numeric(0) else auto_depth_num(x)
@@ -453,7 +495,7 @@ auto_cross_notes <- function(con, id, s) {
       st <- d[d$kind == "stretch", , drop = FALSE]
       ex <- vapply(seq_len(nrow(st)), function(k) mine(st$has[k]) && !theirs(st$has[k]), TRUE)
       ms <- vapply(seq_len(nrow(st)), function(k) theirs(st$has[k]) && !mine(st$has[k]), TRUE)
-      parts <- c(auto_cross_note_part(sum(d$kind == "base"), "base change", "base changes"),
+      parts <- c(auto_cross_note_part(sum(d$kind == "base"), "base pair", "base pairs"),
                  auto_cross_note_part(sum(d$kind == "gap"), "small gap", "small gaps"),
                  if (any(ex)) paste(auto_fmt_bp(sum(st$size[ex])), "extra"),
                  if (any(ms)) paste(auto_fmt_bp(sum(st$size[ms])), "missing"))
@@ -500,12 +542,7 @@ auto_cross_payload <- function(con, id, shown, guide = NULL, version = 0L) {
       paste(paste0(vapply(g, paste, "", collapse = ", "), ": ", names(g)), collapse = "; ")
     }, "")
   }
-  chk <- if (DBI::dbExistsTable(con, "auto_checks")) {
-    DBI::dbGetQuery(con, "SELECT path, scaffold, repeat_blocks FROM auto_checks WHERE ID = ?", params = list(id))
-  } else {
-    data.frame(path = integer(0), scaffold = integer(0), repeat_blocks = character(0))
-  }
-  rep_s <- chk$repeat_blocks[match(paste(p$path, p$scaffold), paste(chk$path, chk$scaffold))]
+  reps <- auto_cross_repeats(con, id, p$path, p$scaffold, p$sequence, p$circular)
   npath <- vapply(p$path, function(x) length(unique(asm$path[asm$path %/% 100 == x %/% 100])), 1L)
   npc <- vapply(p$path, function(x) sum(asm$path == x), 1L)
   lab <- paste0(nm[p$method], ifelse(npath > 1L, paste(" path", p$path), ""),
@@ -513,11 +550,9 @@ auto_cross_payload <- function(con, id, shown, guide = NULL, version = 0L) {
   r <- lay$rows
   rows <- lapply(seq_len(nrow(p)), function(j) {
     dp <- auto_cross_depth(a$depth[j])
-    rb <- if (is.na(rep_s[j]) || !nzchar(rep_s[j])) list() else
-      lapply(strsplit(strsplit(rep_s[j], ";", fixed = TRUE)[[1]], "-", fixed = TRUE), as.integer)
     list(key = keys[j], label = lab[j], method = match(p$method[j], meth) - 1L, length = nchar(p$sequence[j]),
          circular = p$circular[j], aligned = r$aligned[j], start = r$start[j], dir = r$dir[j],
-         placed = r$placed[j], repeats = rb, depth = dp$depth, depthBin = dp$bin)
+         placed = r$placed[j], repeats = reps[[j]], depth = dp$depth, depthBin = dp$bin)
   })
   rb <- lay$ribbons
   ribbons <- lapply(seq_len(nrow(rb)), function(k) {

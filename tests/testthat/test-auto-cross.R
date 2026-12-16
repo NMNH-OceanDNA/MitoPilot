@@ -557,7 +557,7 @@ test_that("notes say same, base changes and small gaps", {
                  params = list(paste0(":10*", tolower(substr(S, 11, 11)), tolower(substr(G, 11, 11)),
                                       ":29+", tolower(substr(G, 41, 43)), ":17")))
   expect_equal(auto_cross_notes(con, "S1", note_s()),
-               c("MitoFinder-B: 1 base change, 1 small gap", "GetOrganelle-A: 1 base change, 1 small gap"))
+               c("MitoFinder-B: 1 base pair, 1 small gap", "GetOrganelle-A: 1 base pair, 1 small gap"))
 })
 
 test_that("a stretch is extra on one row and missing on the other", {
@@ -615,7 +615,7 @@ test_that("the viewer payload has one labelled row per shown piece", {
   expect_equal(vapply(p$rows, `[[`, "", "key"), c("101.1", "201.1", "201.2"))
   expect_equal(vapply(p$rows, `[[`, 1L, "method"), c(0L, 1L, 1L))
   expect_equal(vapply(p$rows, `[[`, 1L, "length"), c(60L, 60L, 8L))
-  expect_equal(p$rows[[1]]$repeats, list(c(5L, 10L), c(55L, 65L)))
+  expect_equal(p$rows[[1]]$repeats, list(c(5L, 10L, 1L, 0L), c(55L, 65L, 2L, 0L)))
   expect_equal(p$rows[[2]]$repeats, list())
   expect_false(p$rows[[3]]$placed)
   expect_equal(nchar(p$cls), p$ncol)
@@ -636,7 +636,7 @@ test_that("differences use shown names and positions follow the guide row", {
                               "GetOrganelle-A"))
   expect_equal(p$diffs$lacks, c("", "MitoFinder-B"))
   d <- auto_cross_diff_rows(p)
-  expect_equal(d$kind, c("Base change", "Small gap"))
+  expect_equal(d$kind, c("Base pair", "Small gap"))
   expect_equal(d$size, c("1 bp", "3 bp"))
   expect_equal(d$pos, c("11", "41-43"))
   p2 <- auto_cross_payload(con, "S1", shown_df(c("A", "B"), c(101, 201), c(1, 1)), guide = "201.1")
@@ -689,12 +689,8 @@ test_that("the compare section follows its switches, path, pieces and guide", {
     p <- auto_x_pay()
     expect_equal(p$guide, "101.1")
     v <- p$version
-    session$setInputs(auto_x_guide = "201.1")
-    expect_equal(auto_x_pay()$guide, "201.1")
-    expect_equal(auto_x_pay()$version, v)
     session$setInputs(auto_x_pieces_2 = "2")
     expect_equal(k(), c("101.1", "201.2"))
-    expect_null(auto_x_guide())
     expect_equal(auto_x_pay()$guide, "101.1")
     expect_gt(auto_x_pay()$version, v)
     session$setInputs(auto_x_pieces_2 = NULL)
@@ -712,7 +708,7 @@ test_that("the compare section follows its switches, path, pieces and guide", {
   expect_gt(length(m), 0L)
   last <- m[[length(m)]]$msg
   expect_equal(last$id, "a-auto_cross_canvas")
-  expect_equal(last$guideInput, "a-auto_x_guide")
+  expect_null(last$guideInput)
   expect_null(last$diffs)
 })
 
@@ -768,4 +764,18 @@ test_that("piece switches exist when another path of the result has several piec
   expect_match(as.character(m$options), 'value="1"')
   expect_match(as.character(m$options), 'value="2"')
   expect_equal(as.character(m$value), "1")
+})
+
+test_that("repeat blocks that are copies of each other share a family, either strand", {
+  x <- "ACGTTGCAAGGCTTAACCGGTTAAGGCCTT"
+  y <- "GATTACAGATTACCAGGATCCGATCGGATA"
+  rc <- as.character(Biostrings::reverseComplement(Biostrings::DNAString(x)))
+  s <- paste0(x, strrep("A", 10), y, strrep("C", 10), rc)
+  expect_equal(auto_repeat_families(s, FALSE, c(1L, 41L, 81L), c(30L, 70L, 110L)), c(1L, 2L, 1L))
+})
+
+test_that("a tandem repeat block reports its unit length", {
+  u <- "TACCAGACATAACATTACAAAACTTAGATTATAAC"
+  expect_equal(auto_repeat_period(paste0(u, u, substr(u, 1, 15))), nchar(u))
+  expect_equal(auto_repeat_period("ACGTTGCAAGGCTTAACCGGTTAAGGCCTTGATTACA"), 0L)
 })

@@ -469,16 +469,13 @@ assemble_server <- function(id) {
               sortable = FALSE,
               name = mp_col_name("view"),
               html = TRUE,
-              width = if (any(!is.na(tbl_data$auto_set))) 150 else 70,
+              width = 70,
               align = "center",
               cell = JS(sprintf(
-                "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (ci.value === 'undo' ? (%s)(ci) : '') + (%s)(ci); }",
+                "function(ci) { return ci.value === 'pick' ? (%s)(ci) : (%s)(ci); }",
                 rt_icon_bttn_text(ns("compare_pick"), "fas fa-scale-balanced fa-xs",
                                   label = "Compare and pick",
-                                  title = "Compare the multi-method results and pick one"),
-                rt_icon_bttn_text(ns("undo_pick"), "fas fa-rotate-left fa-xs", label = "Undo pick",
-                                  title = "Undo the pick and compare the multi-method results again",
-                                  icon_only = TRUE),
+                                  title = "Compare the multi-method results and pick one", icon_only = TRUE),
                 rt_icon_bttn_text(
                   ns("details"), "fas fa-square-arrow-up-right fa-xs",
                   label = "Details",
@@ -1391,12 +1388,10 @@ assemble_server <- function(id) {
     })
 
     # Compare and pick (multi-method) ----
-    auto_x_guide <- reactiveVal(NULL)
     auto_x_open <- reactiveVal(0L)
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
       shape <- auto_shape_get(session$userData$con, rv$auto_id)
-      auto_x_guide(NULL)
       auto_x_open(auto_x_open() + 1L)
       rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
       auto_compare_modal(rv$auto_cmp, rv$auto_id, shape)
@@ -1475,7 +1470,7 @@ assemble_server <- function(id) {
         style = "display: flex; align-items: flex-end; gap: 8px;",
         div(style = "flex: 1;", selectInput(ns("auto_ref"), "GenBank reference", r, width = "100%",
                                             selected = if (isTRUE(keep %in% r)) keep else r[[1]])),
-        uiOutput(ns("auto_ref_link"), style = "margin-bottom: 18px;")
+        uiOutput(ns("auto_ref_link"), style = "margin-bottom: 15px;")
       )
     })
     output$auto_ref_link <- renderUI(auto_ref_link(req(auto_r_acc())))
@@ -1493,12 +1488,6 @@ assemble_server <- function(id) {
       if (!nrow(auto_r_shown())) p(class = "text-muted", "Switch on at least one result.")
       else if (!length(auto_r_refs())) p(class = "text-muted", "No saved alignment for the results shown.")
     })
-    observeEvent(input$auto_x_guide, auto_x_guide(input$auto_x_guide))
-    observeEvent(auto_x_shown(), {
-      g <- auto_x_guide()
-      sh <- auto_x_shown()
-      if (!is.null(g) && !g %in% paste(sh$path, sh$scaffold, sep = ".")) auto_x_guide(NULL)
-    })
     auto_x_version <- 0L
     auto_x_keys <- NULL
     auto_x_pay <- reactive({
@@ -1508,14 +1497,13 @@ assemble_server <- function(id) {
         auto_x_version <<- auto_x_version + 1L
         auto_x_keys <<- k
       }
-      tryCatch(auto_cross_payload(session$userData$con, rv$auto_id, sh, auto_x_guide(), auto_x_version),
+      tryCatch(auto_cross_payload(session$userData$con, rv$auto_id, sh, version = auto_x_version),
                error = function(e) NULL)
     })
     observe({
       p <- req(auto_x_pay())
       p$diffs <- NULL
       p$id <- ns("auto_cross_canvas")
-      p$guideInput <- ns("auto_x_guide")
       session$sendCustomMessage("mpcross", p)
     })
     output$auto_x_note <- renderUI({
@@ -1539,11 +1527,10 @@ assemble_server <- function(id) {
       req(!is.na(i), rv$auto_cmp$status[i] == "ok")
       rv$auto_use_set <- rv$auto_cmp$set[i]
       rv$auto_use_shown <- opts_shown(rv$auto_use_set, rv$auto_cmp$assembler[i])
-      mp_confirm("auto_use_confirm", title = "Use this result",
+      mp_confirm("auto_use_confirm", title = "Select this method",
                  text = paste0("Keep the result of '", rv$auto_use_shown, "' for ", rv$auto_id,
-                               "? The other results are removed from its records. ",
-                               "The pick can be undone later from the sample's row."),
-                 action_label = "Use this")
+                               "? Other results are archived, can be restored in the sample's assembly details window."),
+                 action_label = "Select this method")
     })
     observeEvent(input$auto_use_confirm, {
       req(isTRUE(input$auto_use_confirm))
@@ -1568,29 +1555,9 @@ assemble_server <- function(id) {
       }
     })
 
-    observeEvent(input$undo_pick, ignoreInit = T, {
-      rv$auto_undo_id <- rv$data$ID[row_of(input$undo_pick)]
-      touched <- auto_pick_touched(session$userData$con, rv$auto_undo_id)
-      mp_confirm("undo_pick_confirm", title = "Undo pick", danger = touched,
-                 text = paste0("Bring back all multi-method results of ", rv$auto_undo_id, " to compare and pick again?",
-                               if (touched) paste(" This sample was changed after the pick. Everything done to it since",
-                                                  "(assembly edits, annotation, curation, and export records) will be lost.")),
-                 action_label = "Undo pick")
-    })
-    observeEvent(input$undo_pick_confirm, {
-      req(isTRUE(input$undo_pick_confirm))
-      ok <- tryCatch(auto_unpick(session$userData$con, rv$auto_undo_id), error = function(e) {
-        mp_alert("Pick not undone", conditionMessage(e), type = "error")
-        FALSE
-      })
-      req(isTRUE(ok))
-      trigger("refresh_assemble")
-      mp_toast(paste0(rv$auto_undo_id, " is back to its multi-method results."), type = "success")
-    })
-
     # CSV Export ----
     .export_cols_drop <- c("ignore_flags", "min_assembly_length", "output", "view", "blast_hits", "poor_blast_ref",
-                           "auto_n", "auto_undo", "assemble_opts_shown")
+                           "auto_n", "assemble_opts_shown")
 
     observe({
       shinyjs::toggleState("export_selected", condition = length(selected()) > 0)

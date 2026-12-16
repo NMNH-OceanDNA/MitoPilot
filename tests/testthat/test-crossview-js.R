@@ -50,18 +50,18 @@ test_that("row state picks the strongest class in a span", {
       have:[s(rows,1,5,5), s(rows,1,1,7), s(rows,1,6,7), s(rows,1,3,4)],
       piece:[s([a,h,p],0,5,5), s([a,h,p],2,5,5), s([a,h,p],2,1,2)]});})()")
   x <- L(r)
-  expect_equal(x$lack, list(0, 1, 2, 3, 3, 2, 5, 0))
-  expect_equal(x$have, list(4, 4, 0, 2))
+  expect_equal(x$lack, list(0, 1, 4, 3, 4, 4, 5, 0))
+  expect_equal(x$have, list(4, 4, 0, 4))
   expect_equal(x$piece, list(5, 4, 5))
 })
 
-test_that("a row lacking a base change or small gap gets the same tick as the rows that have it", {
+test_that("a small gap is extra in the rows that have it and missing in the rows that lack it", {
   b <- cx_page()
   r <- js(b, "(function(){var g=window.mpcross.geom, cls='0012300';
     var gap={aligned:'AC--GA-', method:0}, h={aligned:'ACCTGAA', method:1}, rows=[gap,h];
     return JSON.stringify([g.rowState(rows,cls,0,3,3), g.rowState(rows,cls,1,3,3),
                            g.rowState(rows,cls,0,4,4), g.rowState(rows,cls,1,4,4), g.rowState(rows,cls,0,5,5)]);})()")
-  expect_equal(L(r), list(1, 1, 2, 2, 4))
+  expect_equal(L(r), list(1, 1, 3, 4, 4))
 })
 
 # 400 columns: guide G has every column; B (linear, 300) misses the first and
@@ -135,11 +135,11 @@ test_that("the tip names each row's own position and the difference kind", {
                            window.mpcross.tipAt('cx-canvas', 10, y), window.mpcross.tipAt('cx-canvas', x(300), y)]);})()",
     cx_payload()))
   x <- unlist(L(r))
-  expect_match(x[4], "MitoFinder pc1: 250 C"); expect_match(x[4], "MitoZ: not here")
+  expect_match(x[4], "MitoFinder pc1: 250 C"); expect_match(x[4], "MitoZ: NA")
   expect_false(grepl("gap", x[4]))
-  expect_match(x[1], "base change"); expect_match(x[1], "GetOrganelle p1: 151 G")
+  expect_match(x[1], "base pair"); expect_match(x[1], "GetOrganelle p1: 151 G")
   expect_match(x[1], "MitoFinder pc1: 101 A"); expect_match(x[1], "MitoZ: gap")
-  expect_match(x[2], "only in some results"); expect_match(x[2], "MitoFinder pc1: gap")
+  expect_match(x[2], "large gap"); expect_match(x[2], "MitoFinder pc1: gap")
   expect_match(x[3], "GetOrganelle p1"); expect_match(x[3], "guide"); expect_match(x[3], "400 bp, circular")
   expect_false(any(grepl("NaN|undefined", x)))
 })
@@ -161,7 +161,7 @@ test_that("bars are coloured by row state", {
   expect_gt(x$unplaced[[4]], 0)
 })
 
-test_that("at letter zoom a gap in a small-gap column is highlighted like the bases", {
+test_that("at letter zoom a small gap is marked in the row that has it and the row that lacks it", {
   b <- cx_page()
   p <- sub("'0'.repeat(100) + '1'", "'0'.repeat(100) + '2'", cx_payload(), fixed = TRUE)
   p <- sub("length:300", "length:299", p, fixed = TRUE)
@@ -175,9 +175,9 @@ test_that("at letter zoom a gap in a small-gap column is highlighted like the ba
     return JSON.stringify({letters:s.letters, gap:px(151, 1), has:px(151, 0), plain:px(152, 1),
       st:[window.mpcross.geom.rowState(%s.rows, %s.cls, 1, 151, 151)]});})()", p, p, p))
   x <- L(r)
-  orange <- function(q) q[[4]] == 255 && q[[1]] > 200 && q[[2]] > 130 && q[[2]] < 190 && q[[3]] < 60
-  expect_true(x$letters); expect_equal(x$st, list(2))
-  expect_true(orange(x$gap)); expect_true(orange(x$has)); expect_false(orange(x$plain))
+  gap <- function(q) q[[4]] == 255 && q[[1]] < 60 && q[[2]] > 90 && q[[2]] < 140 && q[[3]] > 150
+  expect_true(x$letters); expect_equal(x$st, list(3))
+  expect_true(gap(x$gap)); expect_true(gap(x$has)); expect_false(gap(x$plain))
 })
 
 test_that("a canvas replaced after the payload arrived is redrawn from the cached payload", {

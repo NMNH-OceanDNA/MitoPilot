@@ -98,25 +98,15 @@ auto_compare_help <- function() {
       "Saved on the multi-method option set, so it covers every sample on that set."
     ),
     columns = mp_help_bullets(
-      "Suggested (star): the result that did best on the checks. Its notes still list any problems, and any usable result can be picked.",
-      "Length (vs GenBank reference): total length, and how much longer or shorter it is than the closest GenBank reference.",
+      "Recommended: the result that did best on the checks. Its notes still list any problems, and any usable result can be picked.",
+      "Length (vs GenBank ref): total length, and how much longer or shorter it is than the closest GenBank reference.",
       "Repeats: the longest repeated stretch. A long one can mean part of the genome was assembled twice.",
       "Depth: read depth along the assembly and its mean. Spikes or dips can point to a problem.",
       "Error: average read error rate against the assembly.",
-      "Compared with other results: how this result differs from each other result, as base changes, small gaps, and stretches it has extra or is missing. Blank when no comparison was saved.",
+      "Compared with other results: how this result differs from each other result, as base pair differences, small gaps, and large gaps (stretches it has extra or is missing). Blank when no comparison was saved.",
       "Checks not available: no checks were saved for this result, so only its topology counts toward the suggestion.",
       "GenBank reference: a row's details show its alignment to the closest GenBank reference. When the search found more references, pick one from this list to see that alignment instead. This only changes the view."
     )
-  )
-}
-
-auto_cross_help <- function() {
-  mp_help_bullets(
-    "Each row is one contig of a result. Rows are lined up on the guide row (bold), so the same position sits in the same column. Click a row's name to make it the guide.",
-    "Results that start at a different position or run on the other strand are lined up automatically; that alone is not a difference.",
-    "Plain grey: all shown results agree. Red ticks: base changes. Orange ticks: small gaps. Blue block: a stretch only some results have. Open box: a stretch this row is missing. Dark underline: repeat blocks.",
-    "Blue bands between rows: a stretch that also matches somewhere else (moved, reversed, or a repeat copy).",
-    "Zoom in to see the bases. Drag or scroll sideways to pan. Click a row in the differences list to zoom to it."
   )
 }
 

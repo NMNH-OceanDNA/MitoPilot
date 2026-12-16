@@ -216,8 +216,8 @@ assembly_coverage_details_server <- function(id, rv) {
                            title = "Unlock this sample and keep the window open")
             },
             if (!locked() && isTRUE(!is.na(rv$updating$auto_pick))) {
-              actionButton(ns("auto_repick"), "Change the pick", icon = icon("rotate"), class = "btn-default",
-                           title = "Run this sample as multi-method again, then pick another result")
+              actionButton(ns("auto_repick"), "Change assembly method", icon = icon("rotate"), class = "btn-default",
+                           title = "Bring back the multi-method results and pick another one")
             },
             actionButton(ns("close_modal"), "Close", class = "btn-default"),
             if (!locked()) {
@@ -269,18 +269,42 @@ assembly_coverage_details_server <- function(id, rv) {
       }
     })
 
-    # Change the pick of a multi-method sample: rerun it as multi-method ----
+    # Change the assembly method of a picked multi-method sample: restore the saved
+    # results when the pick kept them, else rerun the sample as multi-method ----
     observeEvent(input$auto_repick, {
-      mp_confirm("auto_repick_confirm", title = "Change the pick",
-                 text = paste(auto_picked_msg(1L), "It is set to Ready to run; pick again after the next update."),
-                 action_label = "Run as multi-method again", danger = TRUE)
+      con <- session$userData$con
+      id <- rv$updating$ID
+      if (id %in% auto_undo_ids(con)) {
+        touched <- auto_pick_touched(con, id)
+        mp_confirm("auto_repick_confirm", title = "Change assembly method", danger = touched,
+                   text = paste0("Bring back all multi-method results of ", id, " to compare and pick again?",
+                                 if (touched) paste(" This sample was changed after the pick. Everything done to it since",
+                                                    "(assembly edits, annotation, curation, and export records) will be lost.")),
+                   action_label = "Change assembly method")
+      } else {
+        mp_confirm("auto_repick_confirm", title = "Change assembly method",
+                   text = paste(auto_picked_msg(1L), "It is set to Ready to run; pick again after the next update."),
+                   action_label = "Run as multi-method again", danger = TRUE)
+      }
     })
     observeEvent(input$auto_repick_confirm, {
       req(isTRUE(input$auto_repick_confirm), !locked())
-      auto_assign(session$userData$con, character(0), NA, rerun = rv$updating$ID)
+      con <- session$userData$con
+      id <- rv$updating$ID
+      if (id %in% auto_undo_ids(con)) {
+        ok <- tryCatch(auto_unpick(con, id), error = function(e) {
+          mp_alert("Not changed", conditionMessage(e), type = "error")
+          FALSE
+        })
+        req(isTRUE(ok))
+        msg <- paste0(id, " is back to its multi-method results.")
+      } else {
+        auto_assign(con, character(0), NA, rerun = id)
+        msg <- paste(id, "will run as multi-method on the next update.")
+      }
       removeModal()
       trigger("refresh_assemble")
-      mp_toast(paste(rv$updating$ID, "will run as multi-method on the next update."))
+      mp_toast(msg, type = "success")
     })
 
     # MapToRef coverage viewer (renders only for MapToRef samples) ----

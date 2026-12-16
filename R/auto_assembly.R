@@ -273,12 +273,14 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
   s$rank <- rk$rank[k]
   s$path <- rk$path[k]
   s$suggested <- rk$suggested[k] %in% TRUE
-  s$length_note <- s$repeats <- rep(NA_character_, nrow(s))
+  s$length_note <- s$repeats <- s$len_acc <- rep(NA_character_, nrow(s))
   s$error <- s$rep_depth <- rep(NA_real_, nrow(s))
   s$spark <- rep(list(numeric(0)), nrow(s))
   for (i in which(!is.na(k))) {
-    ck <- auto_set_checks(units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE])
+    ui <- units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE]
+    ck <- auto_set_checks(ui)
     s$length_note[i] <- ck$length_note
+    s$len_acc[i] <- stats::na.omit(ui$accession)[1]
     s$repeats[i] <- ck$repeats
     s$error[i] <- ck$error
     s$spark[[i]] <- ck$spark
@@ -289,7 +291,7 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
       sim <- substring(nt, j + 11L)
       nt <- paste0(substr(nt, 1L, j + 10L), opts_shown(sim, o$assembler[match(sim, o$assemble_opts)]))
     }
-    s$notes[i] <- paste(c(if (s$suggested[i]) "Suggested", if (nzchar(nt)) nt,
+    s$notes[i] <- paste(c(if (nzchar(nt)) nt,
                           stats::na.omit(s$notes[i])), collapse = "; ")
   }
   s$cross <- tryCatch(auto_cross_notes(con, id, s), error = function(e) rep(NA_character_, nrow(s)))
@@ -425,7 +427,6 @@ auto_table_actions <- function(df) {
   df$view[pick] <- "pick"
   df$output[pick & df$assemble_switch %in% 2] <- NA
   df$blast_hits[pick] <- "none"
-  df$view[df$auto_undo %in% TRUE] <- "undo"
   df
 }
 
