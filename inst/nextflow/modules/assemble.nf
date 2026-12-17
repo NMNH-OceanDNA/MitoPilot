@@ -113,9 +113,26 @@ process assemble {
         echo "Nextflow assemble working directory:" > !{outDir}/NF_work_dir_assemble.txt
         echo "$PWD" >> !{outDir}/NF_work_dir_assemble.txt
         
+        ### SENSITIVE SEARCH when the first pass found no mitogenome ###
+        mfDir=!{workingDir}/!{id}
+        resDir=$mfDir
+        firstPass=$(find $mfDir -maxdepth 2 -type f -path "*_Final_Results/*mtDNA_contig*.fasta" ! -name "*genes*" 2>/dev/null | head -n 1 || true)
+        if [ -z "$firstPass" ]; then
+            OMP_NUM_THREADS=1 Rscript -e 'a <- commandArgs(TRUE); getExportedValue("MitoPilot", "mitofinder_rescue")(a[1], a[2], a[3], as.integer(a[4]), cpus = as.integer(a[5]), memory = as.numeric(a[6]))' \
+                $mfDir !{id} !{mf_db} !{genetic_code.intValue()} !{opts.cpus} !{opts.memory} || true
+            if [ -f $mfDir/rescue/rescue.log ]; then
+                echo "### MitoPilot sensitive search ###" >> !{outDir}/assembler.log.txt
+                cat $mfDir/rescue/rescue.log >> !{outDir}/assembler.log.txt
+            fi
+            resDir=$mfDir/rescue/!{id}
+        fi
+
         ### FORMAT ASSEMBLIES ###
         shopt -s nullglob
-        files=($(find !{workingDir}/!{id}/*_Final_Results -type f -name "*mtDNA_contig*.fasta" ! -name "*genes*"))
+        files=($(find $resDir -maxdepth 2 -type f -path "*_Final_Results/*mtDNA_contig*.fasta" ! -name "*genes*" 2>/dev/null || true))
+        if [ ${#files[@]} -gt 0 ] && [ "$resDir" != "$mfDir" ]; then
+            echo "note=[mitofinder] Found by sensitive search (MitoFinder's default search found no mitochondrial contig)" >> !{outDir}/!{id}_summary.txt
+        fi
         if [ ${#files[@]} -eq 0 ]; then
             echo ">No assembly found" > !{outDir}/!{id}_assembly_0.fasta
         elif [ ${#files[@]} -gt 1 ]; then 
@@ -126,7 +143,7 @@ process assemble {
             awk -v topo="$topology" '/^>/ {print ">!{id}.!{pathOne}." ++count[">"] " " topo} !/^>/ {print}' !{outDir}/temp.fasta > !{outDir}/!{id}_assembly_!{pathOne}.fasta
             rm !{outDir}/temp.fasta
         else
-            export topology=$(awk '/Circularization:/ {print ($2 == "Yes" ? "circular" : "linear")}' !{workingDir}/!{id}/*_Final_Results/!{id}.infos)   
+            export topology=$(awk '/Circularization:/ {print ($2 == "Yes" ? "circular" : "linear")}' $resDir/*_Final_Results/!{id}.infos)   
             parallel -j !{opts.cpus} 'awk -v topo=$topology "/^>/ {print \\">!{id}.!{pathNum}.\\" ++count[\\">\\"] \\" \\" topo} !/^>/ {print}" {} > !{outDir}/!{id}_assembly_!{pathNum}.fasta' ::: "${files[@]}"
         fi
     elif [ "!{opts.assembler}" = "MitoZ" ]; then

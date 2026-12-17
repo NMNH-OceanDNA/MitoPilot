@@ -232,6 +232,8 @@ reference:
   - rotate_asmb
   - run_scaffold_join
   - find_mito
+  - mitofinder_rescue
+  - mitofinder_rescue_pick
   - select_mito_contigs
   - circularize_asmb
   - get_assembly
