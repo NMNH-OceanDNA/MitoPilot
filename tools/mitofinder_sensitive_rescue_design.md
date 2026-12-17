@@ -126,3 +126,7 @@ On the copepod sample, in the 1.6.1 container:
 
 Container rebuild for the change to reach a cluster. NEWS entry under the
 development version.
+
+## Contig size limits (added 2026-12-17)
+
+The rescue honours `--min-contig-size` and `--max-contig-size` from the user's MitoFinder options, in both its own filter and the finishing run. Other user options are not carried over.

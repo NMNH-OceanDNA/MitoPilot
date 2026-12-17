@@ -67,3 +67,11 @@ test_that("the log names the program that could not be run", {
   mitofinder_rescue(d, "S1", ref_gb = "x.gb", genetic_code = 5, mitofinder = "/nonexistent/mitofinder")
   expect_match(paste(readLines(file.path(d, "rescue", "rescue.log")), collapse = "\n"), "makeblastdb")
 })
+
+test_that("contig size limits are read from the user's MitoFinder options", {
+  expect_equal(rescue_size_limits(""), c(1000, 25000))
+  expect_equal(rescue_size_limits("null"), c(1000, 25000))
+  expect_equal(rescue_size_limits("--megahit --max-contig-size 30000"), c(1000, 30000))
+  expect_equal(rescue_size_limits("--min-contig-size=500 --max-contig-size  40000 -t arwen"), c(500, 40000))
+  expect_equal(rescue_size_limits("--max-contig 2"), c(1000, 25000))
+})

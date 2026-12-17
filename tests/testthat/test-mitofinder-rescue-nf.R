@@ -35,3 +35,9 @@ test_that("summary notes keep their own tag, untagged ones stay maptoref", {
   nf <- paste(nf_text("assemble.nf"), collapse = "\n")
   expect_match(nf, "note=[mitofinder] Found by sensitive search", fixed = TRUE)
 })
+
+test_that("the rescue is handed the user's MitoFinder options", {
+  nf <- paste(nf_text("assemble.nf"), collapse = "\n")
+  expect_match(nf, 'mitofinder_opts = a[7]', fixed = TRUE)
+  expect_match(nf, '!{opts.memory} "!{opts.mitofinder}" || true', fixed = TRUE)
+})

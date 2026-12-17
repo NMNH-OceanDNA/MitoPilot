@@ -12,6 +12,7 @@ mitofinder_rescue(
   cpus = 1,
   memory = 8,
   min_genes = 3,
+  mitofinder_opts = "",
   mitofinder = Sys.which("mitofinder")
 )
 }
@@ -29,6 +30,9 @@ mitofinder_rescue(
 \item{memory}{memory in GB passed to MitoFinder (default = 8)}
 
 \item{min_genes}{see [mitofinder_rescue_pick()] (default = 3)}
+
+\item{mitofinder_opts}{the user's extra MitoFinder options; only
+`--min-contig-size` and `--max-contig-size` are used (default = "")}
 
 \item{mitofinder}{path to the `mitofinder` program}
 }

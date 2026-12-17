@@ -89,6 +89,21 @@ rescue_assembly_file <- function(mf_dir, id) {
   if (length(lnk) == 0) NA_character_ else lnk[1]
 }
 
+#' Contig size limits from a MitoFinder options string
+#'
+#' @param opts the user's extra MitoFinder options, as one string
+#'
+#' @return c(min, max) in bp, MitoFinder's defaults when not given
+#'
+#' @noRd
+rescue_size_limits <- function(opts) {
+  get <- function(flag, default) {
+    m <- regmatches(opts, regexec(paste0("--", flag, "-contig-size[ =]+([0-9]+)"), opts))[[1]]
+    if (length(m) > 1) as.numeric(m[2]) else default
+  }
+  c(get("min", 1000), get("max", 25000))
+}
+
 #' Folder holding MitoFinder's own files
 #'
 #' The program on the PATH can be a wrapper script (no-container installs), in
@@ -152,6 +167,8 @@ rescue_blast_stub <- function(dir, real_bin) {
 #' @param cpus threads (default = 1)
 #' @param memory memory in GB passed to MitoFinder (default = 8)
 #' @param min_genes see [mitofinder_rescue_pick()] (default = 3)
+#' @param mitofinder_opts the user's extra MitoFinder options; only
+#'   `--min-contig-size` and `--max-contig-size` are used (default = "")
 #' @param mitofinder path to the `mitofinder` program
 #'
 #' @return invisibly, a list with `status` ("skipped", "none_kept",
@@ -160,7 +177,9 @@ rescue_blast_stub <- function(dir, real_bin) {
 #'
 #' @export
 mitofinder_rescue <- function(mf_dir, id, ref_gb, genetic_code, cpus = 1, memory = 8,
-                              min_genes = 3, mitofinder = Sys.which("mitofinder")) {
+                              min_genes = 3, mitofinder_opts = "",
+                              mitofinder = Sys.which("mitofinder")) {
+  size <- rescue_size_limits(paste(mitofinder_opts, collapse = " "))
   out <- list(status = "skipped", n_hit_contigs = 0L, n_kept = 0L, final_dir = NA_character_)
   assembly <- rescue_assembly_file(mf_dir, id)
   genes <- file.path(mf_dir, "contig_id_database.fasta")
@@ -189,7 +208,7 @@ mitofinder_rescue <- function(mf_dir, id, ref_gb, genetic_code, cpus = 1, memory
       real_bin <- file.path(home, "blast", "bin")
       contigs <- Biostrings::readDNAStringSet(assembly)
       names(contigs) <- sub("\\s.*", "", names(contigs))
-      contigs <- contigs[Biostrings::width(contigs) >= 1000]
+      contigs <- contigs[Biostrings::width(contigs) >= size[1]]
       hits <- NULL
       if (length(contigs) > 0) {
         db <- file.path(rescue, "contigs_1kb.fasta")
@@ -207,7 +226,7 @@ mitofinder_rescue <- function(mf_dir, id, ref_gb, genetic_code, cpus = 1, memory
       }
       picked <- mitofinder_rescue_pick(
         hits, stats::setNames(Biostrings::width(contigs), names(contigs)),
-        min_genes = min_genes
+        min_genes = min_genes, min_length = size[1], max_length = size[2]
       )
       utils::write.csv(picked, file.path(rescue, "candidates.csv"), row.names = FALSE)
       out$n_hit_contigs <- nrow(picked)
@@ -230,7 +249,8 @@ mitofinder_rescue <- function(mf_dir, id, ref_gb, genetic_code, cpus = 1, memory
       on.exit(setwd(owd), add = TRUE)
       mf_log <- suppressWarnings(system2(mitofinder, c(
         "--ignore", "-j", id, "-a", "picked.fasta", "-r", ref_gb, "-o", genetic_code,
-        "-p", cpus, "-m", memory, "-c", "Mitofinder.config"
+        "-p", cpus, "-m", memory, "-c", "Mitofinder.config",
+        "--min-contig-size", size[1], "--max-contig-size", size[2]
       ), stdout = TRUE, stderr = TRUE))
       setwd(owd)
       say(paste(mf_log, collapse = "\n"))

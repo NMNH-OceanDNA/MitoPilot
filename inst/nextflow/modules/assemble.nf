@@ -118,8 +118,8 @@ process assemble {
         resDir=$mfDir
         firstPass=$(find $mfDir -maxdepth 2 -type f -path "*_Final_Results/*mtDNA_contig*.fasta" ! -name "*genes*" 2>/dev/null | head -n 1 || true)
         if [ -z "$firstPass" ]; then
-            OMP_NUM_THREADS=1 Rscript -e 'a <- commandArgs(TRUE); getExportedValue("MitoPilot", "mitofinder_rescue")(a[1], a[2], a[3], as.integer(a[4]), cpus = as.integer(a[5]), memory = as.numeric(a[6]))' \
-                $mfDir !{id} !{mf_db} !{genetic_code.intValue()} !{opts.cpus} !{opts.memory} || true
+            OMP_NUM_THREADS=1 Rscript -e 'a <- commandArgs(TRUE); getExportedValue("MitoPilot", "mitofinder_rescue")(a[1], a[2], a[3], as.integer(a[4]), cpus = as.integer(a[5]), memory = as.numeric(a[6]), mitofinder_opts = a[7])' \
+                $mfDir !{id} !{mf_db} !{genetic_code.intValue()} !{opts.cpus} !{opts.memory} "!{opts.mitofinder}" || true
             if [ -f $mfDir/rescue/rescue.log ]; then
                 echo "### MitoPilot sensitive search ###" >> !{outDir}/assembler.log.txt
                 cat $mfDir/rescue/rescue.log >> !{outDir}/assembler.log.txt
