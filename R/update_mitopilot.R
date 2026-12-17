@@ -247,7 +247,8 @@ ensure_hydra_setup <- function() {
 #' @return Character vector of script lines.
 #' @noRd
 hydra_submission_script <- function(full_nf_cmd, job_name, log_file,
-                                    nxf_ver = nf_pin_version(), env_setup = NULL) {
+                                    nxf_ver = nf_pin_version(), env_setup = NULL,
+                                    prebuild = NULL) {
   c(
     "#!/bin/sh",
     paste0("#$ -N ", job_name),
@@ -270,6 +271,7 @@ hydra_submission_script <- function(full_nf_cmd, job_name, log_file,
     "export NXF_OPTS=\"-Xms512m -Xmx20g -XX:MaxMetaspaceSize=512m -Xss256k\" # Java memory limits for 16G RSS constraint",
     # Pin the Nextflow engine to a MitoPilot-compatible version.
     if (!is.na(nxf_ver)) paste0("export NXF_VER=", nxf_ver),
+    prebuild,
     full_nf_cmd,
     nf_exit_trailer()[1:2],
     "",
@@ -277,6 +279,45 @@ hydra_submission_script <- function(full_nf_cmd, job_name, log_file,
     'echo "= `date` job $JOB_NAME done"',
     'echo "---"',
     nf_exit_trailer()[3]
+  )
+}
+
+#' Shell lines that build the project's Singularity image with capped memory
+#'
+#' Singularity's own squash step sizes its memory from the node's RAM and
+#' outgrows the 24G limit of Hydra's workflow queue on a large image. Builds
+#' the image where Nextflow looks for it, so Nextflow skips its own pull. If
+#' the build fails nothing is left behind and Nextflow pulls as usual.
+#' @param work_dir Project directory holding `.config`.
+#' @return Character vector of shell lines, or `NULL` when there is no
+#'   registry image to build.
+#' @noRd
+sif_prebuild_lines <- function(work_dir, mem = "8G") {
+  conf <- file.path(work_dir, ".config")
+  if (!file.exists(conf)) return(NULL)
+  lines <- readLines(conf, warn = FALSE)
+  if (!any(grepl("^\\s*singularity\\s*\\{", lines))) return(NULL)
+  image <- sub("^docker://", "", config_get_param(lines, "container") %||% "")
+  if (!nzchar(image) || grepl("^/|://|\\.(sif|img)$|[^A-Za-z0-9._/:@-]", image)) return(NULL)
+  cache <- config_get_param(lines, "cacheDir") %||% file.path(work_dir, "work", "singularity")
+  name <- paste0(gsub("[:/]", "-", image), ".img")
+  c(
+    "# Build the container image with capped memory, so Nextflow need not pull it",
+    paste0("img_dir=${NXF_SINGULARITY_CACHEDIR:-", shQuote(cache, type = "sh"), "}"),
+    paste0("img=\"$img_dir/", name, "\""),
+    "if [ ! -e \"$img\" ] && command -v mksquashfs > /dev/null 2>&1; then",
+    "  mkdir -p \"$img_dir\"",
+    "  box=\"$img_dir/.box.$$\"",
+    paste0("  singularity build --sandbox \"$box\" docker://", image,
+           " 2>&1 | grep -v 'warn rootless'"),
+    "  if [ -d \"$box/.singularity.d\" ]; then",
+    "    chmod -R u+rwX \"$box\" 2> /dev/null",
+    paste0("    mksquashfs \"$box\" \"$img.tmp.$$\" -mem ", mem,
+           " -noappend -all-root -no-progress > /dev/null && mv \"$img.tmp.$$\" \"$img\""),
+    "  fi",
+    "  rm -rf \"$box\" \"$img.tmp.$$\"",
+    "fi",
+    ""
   )
 }
 
@@ -356,7 +397,8 @@ build_submit_script <- function(work_dir, executor, queue, full_nf_cmd, job_name
   nxf_ver <- if (is.null(env_setup)) nf_pin_version() else native_nf_pin(native_env(env_setup))
   if (is_hydra_cluster()) {
     return(hydra_submission_script(full_nf_cmd, job_name, log_file,
-                                   nxf_ver = nxf_ver, env_setup = env_setup))
+                                   nxf_ver = nxf_ver, env_setup = env_setup,
+                                   prebuild = if (is.null(env_setup)) sif_prebuild_lines(work_dir)))
   }
   submission_script(executor, queue, full_nf_cmd, job_name, log_file,
                     nxf_ver = nxf_ver, env_setup = env_setup)

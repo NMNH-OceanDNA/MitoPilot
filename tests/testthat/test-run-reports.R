@@ -307,6 +307,23 @@ test_that("nextflow_cmd logs to .runs/nextflow and resumes only with a Nextflow 
   expect_true("WF2" %in% cmd)
 })
 
+test_that("sif_prebuild_lines builds a registry image where Nextflow looks for it", {
+  d <- withr::local_tempdir()
+  expect_null(sif_prebuild_lines(d))
+  writeLines(c("singularity {", "  enabled = true", "}", "  container = 'me/tool:1.0'"), file.path(d, ".config"))
+  s <- sif_prebuild_lines(d)
+  expect_true(any(grepl("work/singularity", s, fixed = TRUE)))
+  expect_true(any(grepl('img="$img_dir/me-tool-1.0.img"', s, fixed = TRUE)))
+  expect_true(any(grepl("docker://me/tool:1.0", s, fixed = TRUE)))
+  expect_true(any(grepl("-mem 8G", s, fixed = TRUE)))
+  writeLines(c("singularity {", "}", "  container = '/path/x.sif'"), file.path(d, ".config"))
+  expect_null(sif_prebuild_lines(d))
+  writeLines(c("docker {", "}", "  container = 'me/tool:1.0'"), file.path(d, ".config"))
+  expect_null(sif_prebuild_lines(d))
+  h <- hydra_submission_script("nextflow run x", "j", "/tmp/j.log", nxf_ver = NA, prebuild = s)
+  expect_lt(which(h == s[1]), which(h == "nextflow run x"))
+})
+
 test_that("submit scripts end by echoing and returning Nextflow's exit status", {
   for (s in list(submission_script("slurm", NULL, "nextflow run x", "j", "/tmp/j.log", nxf_ver = NA),
                  hydra_submission_script("nextflow run x", "j", "/tmp/j.log", nxf_ver = NA))) {
