@@ -192,7 +192,15 @@ auto_cross_layout <- function(blocks, pieces, guide = 1L) {
   }
   repeat {
     cand <- b[placed[b$ka] != placed[b$kb], , drop = FALSE]
-    if (!nrow(cand)) break
+    if (!nrow(cand)) {
+      # contigs unrelated to the guide but matching each other: start a new group after the last column
+      j <- suppressWarnings(min(b$ka, b$kb))
+      if (!is.finite(j)) break
+      col[[j]] <- ncol + seq_len(lens[j])
+      ncol <- ncol + lens[j]
+      placed[j] <- TRUE
+      next
+    }
     xs <- ifelse(placed[cand$ka], cand$kb, cand$ka)
     vs <- ifelse(placed[cand$ka], cand$ka, cand$kb)
     tot <- rowsum(cand$matches, xs * (np + 1) + vs)

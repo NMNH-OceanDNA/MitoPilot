@@ -252,6 +252,7 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
       set = m$set[i],
       assembler = o$assembler[match(m$set[i], o$assemble_opts)],
       status = status,
+      paths = if (ok) length(unique(r$path)) else NA_integer_,
       pieces = if (ok) max(table(r$path)) else NA_integer_,
       lengths = if (ok) paste(vapply(split(r$length, r$path), paste, "", collapse = "; "), collapse = " / ")
                 else NA_character_,
@@ -264,7 +265,7 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
     )
   })
   s <- do.call(rbind, c(list(data.frame(set = character(0), assembler = character(0), status = character(0),
-                                        pieces = integer(0), lengths = character(0), topology = character(0),
+                                        paths = integer(0), pieces = integer(0), lengths = character(0), topology = character(0),
                                         mean_depth = numeric(0), relative = character(0), pident = numeric(0),
                                         notes = character(0))), rows))
   units <- auto_candidate_units(con, id)

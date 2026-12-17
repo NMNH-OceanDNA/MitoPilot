@@ -254,6 +254,7 @@ test_that("auto_candidates_summary lists every member with its result", {
   expect_equal(s$assembler, c("GetOrganelle", "MitoFinder", "MitoZ", "GetOrganelle"))
   expect_equal(s$status, c("ok", "ok", "failed", "no result"))
   expect_equal(s$pieces, c(1L, 2L, NA, NA))
+  expect_equal(s$paths, c(2L, 1L, NA, NA))
   expect_equal(s$lengths[1:2], c("16500 / 16400", "12000; 4000"))
   expect_equal(s$topology[1:2], c("circular", "linear"))
   expect_equal(s$mean_depth[1:2], c(100, 35))

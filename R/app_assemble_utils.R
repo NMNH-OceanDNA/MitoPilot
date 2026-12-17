@@ -965,6 +965,8 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     set = opts_shown(s$set, s$assembler),
     assembler = s$assembler,
     shape = ifelse(ok, s$topology, NA),
+    paths = s$paths,
+    scaffolds = s$pieces,
     length_note = s$length_note,
     repeats = s$repeats,
     depth = vapply(seq_len(nrow(s)), function(i) {
@@ -998,6 +1000,8 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       set = colDef(name = "Option set", minWidth = 120),
       assembler = colDef(name = "Assembler"),
       shape = colDef(name = "Topology"),
+      paths = colDef(name = mp_col_name("paths"), header = mp_col_header("paths"), width = 80, align = "center"),
+      scaffolds = colDef(name = mp_col_name("scaffolds"), header = mp_col_header("scaffolds"), width = 100, align = "center"),
       length_note = colDef(name = "Length (vs GenBank ref)", header = len_head, minWidth = 190),
       repeats = colDef(name = "Repeats", width = 80),
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),

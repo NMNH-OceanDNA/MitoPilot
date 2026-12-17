@@ -455,6 +455,19 @@ test_that("a piece is placed through another row when it does not match the guid
   expect_equal(d$lacks, c("C", "B", "C"))
 })
 
+test_that("contigs unrelated to the guide still line up with each other", {
+  x <- "ACGTTGCAACGTAGCTTAGGCATCGA"
+  y <- "GGATCCTTAACCGGTTAAGGCCTTAAGG"
+  p <- pieces(list("101.1", "A", x, FALSE), list("101.2", "A", y, FALSE),
+              list("201.1", "B", x, FALSE), list("201.2", "B", y, FALSE))
+  b <- rbind(xb("101.1", "201.1", 1, nchar(x), 1, nchar(x), "+", paste0(":", nchar(x)), nchar(x), nchar(x)),
+             xb("101.2", "201.2", 1, nchar(y), 1, nchar(y), "+", paste0(":", nchar(y)), nchar(y), nchar(y)))
+  l <- auto_cross_layout(b, p)
+  expect_equal(l$ncol, nchar(x) + nchar(y))
+  expect_equal(l$rows$aligned[2], l$rows$aligned[4])
+  expect_equal(nrow(auto_cross_diffs(l, p)), 0L)
+})
+
 test_that("a piece matching nothing is appended as not lined up", {
   l <- lay(cases$nomatch)
   expect_equal(l$rows$placed, c(TRUE, TRUE, FALSE))
