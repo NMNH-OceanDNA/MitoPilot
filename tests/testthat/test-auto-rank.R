@@ -140,7 +140,7 @@ test_that("several paths: best path represents the set", {
   expect_false(grepl("similar", r$notes[1]))
 })
 
-test_that("several scaffolds: summed, not circular, noted", {
+test_that("several scaffolds: summed, circular when every contig is, noted", {
   r <- auto_rank(rbind(
     u("a", 1, scaffold = "s1", length = 8000),
     u("a", 1, scaffold = "s2", length = 8500),
@@ -149,7 +149,11 @@ test_that("several scaffolds: summed, not circular, noted", {
   expect_match(r$notes[r$set == "a"], "in 2 contigs")
   expect_no_match(r$notes[r$set == "a"], "not circular")
   expect_equal(r$len_band[r$set == "a"], "ok")
-  expect_false(r$shape_ok[r$set == "a"])
+  expect_true(r$shape_ok[r$set == "a"])
+  expect_equal(r$set[1], "a")
+  m <- auto_rank(rbind(u("a", 1, scaffold = "s1", length = 8000),
+                       u("a", 1, "linear", scaffold = "s2", length = 8500)))
+  expect_false(m$shape_ok)
 })
 
 test_that("exact tie goes to earlier order with a similar note", {

@@ -231,7 +231,7 @@ auto_rank <- function(units, shape = "circular") {
   P <- lapply(unique(key), function(k) {
     d <- units[key == k, , drop = FALSE]
     n <- nrow(d)
-    circ <- n == 1 && isTRUE(d$topology[1] == "circular")
+    circ <- all(d$topology %in% "circular")
     lr <- auto_len_ref(d)
     pct <- lr$pct
     has_ref <- !is.na(lr$rl)
