@@ -399,3 +399,23 @@ test_that("a job the scheduler no longer has gets a killed report", {
   expect_true(any(grepl("Result:    Killed", txt, fixed = TRUE)))
   expect_match(run_result_html("killed"), "mp-pill-danger")
 })
+
+test_that("a task that ends cleanly without its results is labelled as a likely scheduler stop", {
+  d <- withr::local_tempdir()
+  log <- file.path(d, "x.nextflow.log")
+  writeLines(c(
+    "Dec-16 18:12:38.100 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[jobId: 1; id: 2; name: WF1:ASSEMBLE:assemble (S1); status: COMPLETED; exit: 0; error: -; workDir: /proj/work/a9/76c612]",
+    "Dec-16 18:12:38.153 [TaskFinalizer-9] INFO  nextflow.processor.TaskProcessor - [a9/76c612] NOTE: Missing output file(s) `S1/assemble/default/S1_assembly_*.fasta` expected by process `WF1:ASSEMBLE:assemble (S1)` -- Error is ignored"
+  ), log)
+  t <- nf_log_facts(log)$tasks
+  expect_equal(t$exit, "0")
+  expect_match(t$cause, "time limit")
+})
+
+test_that("the Hydra template asks for the medium queues", {
+  txt <- readLines(system.file("config.NMNH_Hydra", package = "MitoPilot"))
+  opts <- grep("-l mres=${opts.memory", txt, fixed = TRUE, value = TRUE)
+  expect_length(opts, 2)
+  expect_match(opts[grepl("himem", opts)], "-q mThM.q ", fixed = TRUE)
+  expect_match(opts[!grepl("himem", opts)], "-q mThC.q ", fixed = TRUE)
+})

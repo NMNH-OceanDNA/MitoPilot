@@ -1,5 +1,8 @@
 # MitoPilot (development version)
 
+- **Hydra: assembly and preprocessing jobs now ask for the medium queues.** They request `mThC.q`, or `mThM.q` for high memory, instead of landing in the short queues, where large assemblies were stopped at the 7 hour CPU limit. Existing projects keep their own `.config`; add `-q mThM.q` / `-q mThC.q` to the two `clusterOptions` lines there.
+- **Run reports: a task that ends cleanly but leaves no results is now labelled as a likely scheduler time-limit stop.**
+
 - **MitoFinder: second, more sensitive search when no mitogenome is found.** For groups far from every reference (copepods, many annelids), MitoFinder could assemble the mitogenome and still report "no mitochondrial contig". MitoPilot now looks again with a sensitive search, keeps only contigs matching at least 3 different mitochondrial genes, and lets MitoFinder finish them. Rescued samples carry the assembly note "[mitofinder] Found by sensitive search (MitoFinder's default search found no mitochondrial contig)". Samples that already worked are unchanged. Needs a container image built from this version.
 
 - **Hydra: large container images no longer run out of memory while being built.** A job submitted from the app on Hydra now builds the Singularity image itself, with its memory capped at 8 GB, before Nextflow starts. Before, a large image could fail with "Failed to pull singularity image" ("Out of memory (cache_alloc)" in the Nextflow log). Projects with a saved submission script keep that script; delete it to get the new step.

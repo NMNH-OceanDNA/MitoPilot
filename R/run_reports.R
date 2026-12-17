@@ -180,6 +180,8 @@ nf_log_facts <- function(log, ids = NULL) {
     workdir = ifelse(is.na(lst$workdir), "-", lst$workdir),
     cause = ifelse(is.na(lst$exit) | lst$exit %in% c("0", "-"), msg, nf_exit_cause(lst$exit)),
     stringsAsFactors = FALSE)
+  lost <- tasks$exit == "0" & grepl("^Missing output file", tasks$cause)
+  tasks$cause[lost] <- "ended without its results: likely stopped by the scheduler for running over its time limit"
   tasks$stderr <- vapply(tasks$workdir, task_err_tail, "", USE.NAMES = FALSE)
   generic <- tasks$cause == nf_exit_cause(1L)
   found <- vapply(tasks$workdir[generic], task_log_cause, "", USE.NAMES = FALSE)
