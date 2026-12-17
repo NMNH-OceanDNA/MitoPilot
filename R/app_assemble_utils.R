@@ -525,6 +525,11 @@ auto_tab_panel <- function(ns, opts, m, set, on) {
   short <- if (new) "default" else opts_short(set, m)
   row <- if (new) auto_tab_new_row(opts, m, opts_stored(short, m, opts)) else opts[opts$assemble_opts %in% set, ]
   fields <- assemble_method_fields(ns, row, methods = m, prefix = paste0("opts_", m, "_"))
+  # A new set opens editable: shinyjs disables flagged fields after insert, undoing any enable
+  if (new) {
+    fields <- htmltools::tagQuery(div(fields))$find(".shinyjs-disabled")$
+      removeClass("shinyjs-disabled")$allTags()
+  }
   tabPanel(
     title = tags$span(id = id("opts_tab_"), m),
     value = m,

@@ -762,7 +762,11 @@ a.mp-link:focus-visible {
   border-color: var(--mp-border);
   background: var(--mp-surface-alt);
 }
-.mp-opts-checkbox { align-self: flex-end; margin-bottom: 15px; }
+.mp-opts-checkbox {
+  align-self: flex-end; margin-bottom: 15px;
+  display: flex; align-items: center; min-height: 34px;
+}
+.mp-opts-checkbox > .form-group { margin-bottom: 0; }
 
 
 /* ------------------------------------------------------------------ */

@@ -772,6 +772,15 @@ test_that("auto_assign detach leaves the Auto set for good", {
   expect_equal(auto_row(con2, "S3")$assemble_opts, "auto1")
 })
 
+test_that("auto_tab_panel opens a new set editable and a saved set locked", {
+  opts <- auto_tab_opts()
+  html <- function(set) shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    as.character(auto_tab_panel(shiny::NS("x"), opts, "MitoFinder", set, TRUE))
+  })
+  expect_false(grepl("shinyjs-disabled", html(NA)))
+  expect_true(grepl("shinyjs-disabled", html("default")))
+})
+
 test_that("auto_tab_new_row copies default with new name and method", {
   opts <- auto_tab_opts()
   r <- auto_tab_new_row(opts, "MitoFinder", "mf_new")
