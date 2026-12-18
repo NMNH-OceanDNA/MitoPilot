@@ -474,7 +474,7 @@ test_that("compare window builds from a summary", {
   tbl <- as.character(htmltools::as.tags(auto_compare_table(s, ses)))
   expect_match(tbl, "Recommended")
   expect_match(tbl, "polyline")
-  expect_match(tbl, "Length (vs GenBank ref)", fixed = TRUE)
+  expect_match(tbl, "Length (vs BLAST hit)", fixed = TRUE)
   expect_match(tbl, "data-set='default'")
   expect_match(tbl, "150x")
   expect_equal(auto_spark_svg(numeric(0)), "")

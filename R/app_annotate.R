@@ -988,10 +988,13 @@ annotate_server <- function(id) {
       if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_annotate_opts <- FALSE
       annotate_opts_modal(rv)
     })
     observeEvent(input$annotate_opts, ignoreInit = T, {
       exists <- input$annotate_opts %in% rv$annotate_opts$annotate_opts
+      rv$edited_annotate_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_annotate_opts",
         value = !exists
@@ -1146,6 +1149,9 @@ annotate_server <- function(id) {
       shinyjs::toggleState("ref_based_rc", condition = input$edit_annotate_opts)
       shinyjs::toggleState("retain_low_conf_trna", condition = input$edit_annotate_opts)
       shinyjs::toggleState("start_gene", condition = input$edit_annotate_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_annotate_opts)) return()
+      rv$edited_annotate_opts <- isTRUE(input$edit_annotate_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_annotate_opts && input$annotate_opts %in% filtered_data()$annotate_opts) {
         rv$updating_indirect <- filtered_data() |>
@@ -1163,6 +1169,7 @@ annotate_server <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_annotate_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(
             inputId = "edit_annotate_opts",
             value = FALSE
@@ -1191,6 +1198,7 @@ annotate_server <- function(id) {
     observeEvent(input$editing_annotate_opts_indirect, ignoreInit = T, {
       if (!input$editing_annotate_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_annotate_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(
           inputId = "edit_annotate_opts",
           value = FALSE
@@ -1223,7 +1231,7 @@ annotate_server <- function(id) {
     ## Save Changes ----
     observeEvent(input$update_annotate_opts, {
       ## Add to params table if new or editing ----
-      if (input$edit_annotate_opts) {
+      if (isTRUE(rv$edited_annotate_opts)) {
         user_annot <- isTRUE(session$userData$user_annot)
         if (user_annot && isTRUE(input$run_tools) &&
             !any(vapply(ANNOTATE_TOOL_COLS,
@@ -1306,10 +1314,13 @@ annotate_server <- function(id) {
       if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_curate_opts <- FALSE
       curate_opts_modal(rv)
     })
     observeEvent(input$curate_opts, ignoreInit = T, {
       exists <- input$curate_opts %in% rv$curate_opts$curate_opts
+      rv$edited_curate_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_curate_opts",
         value = !exists
@@ -1377,6 +1388,9 @@ annotate_server <- function(id) {
       shinyjs::toggleState("genetic_code", condition = input$edit_curate_opts)
       shinyjs::toggleState("start_gene", condition = input$edit_curate_opts)
       shinyjs::toggleState("linear_complete", condition = input$edit_curate_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_curate_opts)) return()
+      rv$edited_curate_opts <- isTRUE(input$edit_curate_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_curate_opts && input$curate_opts %in% filtered_data()$curate_opts) {
         rv$updating_indirect <- filtered_data() |>
@@ -1394,6 +1408,7 @@ annotate_server <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_curate_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(
             inputId = "edit_curate_opts",
             value = FALSE
@@ -1453,6 +1468,7 @@ annotate_server <- function(id) {
     observeEvent(input$editing_curate_opts_indirect, ignoreInit = T, {
       if (!input$editing_curate_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_curate_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(
           inputId = "edit_curate_opts",
           value = FALSE
@@ -1462,7 +1478,7 @@ annotate_server <- function(id) {
     ## Save Changes ----
     observeEvent(input$update_curate_opts, {
       ## Add to params table if new or editing ----
-      if (input$edit_curate_opts) {
+      if (isTRUE(rv$edited_curate_opts)) {
         # Target must be a known ruleset (dispatches to params_<target>); block
         # save on a cleared/invalid selection rather than erroring.
         if (!isTRUE(input$target %in% names(RULESET_MAP))) {
@@ -1561,10 +1577,13 @@ annotate_server <- function(id) {
       if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_orf_opts <- FALSE
       orf_opts_modal(rv)
     })
     observeEvent(input$orf_opts, ignoreInit = T, {
       exists <- input$orf_opts %in% rv$orf_opts$orf_opts
+      rv$edited_orf_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_orf_opts",
         value = !exists
@@ -1594,6 +1613,9 @@ annotate_server <- function(id) {
       shinyjs::toggleState("orf_max_overlap", condition = input$edit_orf_opts)
       shinyjs::toggleState("orf_nested", condition = input$edit_orf_opts)
       shinyjs::toggleState("orffinder_opts", condition = input$edit_orf_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_orf_opts)) return()
+      rv$edited_orf_opts <- isTRUE(input$edit_orf_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_orf_opts && input$orf_opts %in% filtered_data()$orf_opts) {
         rv$updating_indirect <- filtered_data() |>
@@ -1610,6 +1632,7 @@ annotate_server <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_orf_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(inputId = "edit_orf_opts", value = FALSE)
           req(F)
         }
@@ -1633,12 +1656,13 @@ annotate_server <- function(id) {
     observeEvent(input$editing_orf_opts_indirect, ignoreInit = T, {
       if (!input$editing_orf_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_orf_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(inputId = "edit_orf_opts", value = FALSE)
       }
     })
     ## Save Changes ----
     observeEvent(input$update_orf_opts, {
-      if (input$edit_orf_opts) {
+      if (isTRUE(rv$edited_orf_opts)) {
         dplyr::tbl(session$userData$con, "orf_opts") |>
           dplyr::rows_upsert(
             data.frame(

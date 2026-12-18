@@ -99,7 +99,7 @@ auto_compare_help <- function() {
     ),
     columns = mp_help_bullets(
       "Recommended: the result that did best on the checks. Its notes still list any problems, and any usable result can be picked.",
-      "Length (vs GenBank ref): total length, and how much longer or shorter it is than the closest GenBank reference.",
+      "Length (vs BLAST hit): total length, and how much longer or shorter it is than the result's own top BLAST hit, linked in the cell. Results can have different top hits.",
       "Repeats: the longest repeated stretch. A long one can mean part of the genome was assembled twice.",
       "Depth: read depth along the assembly and its mean. Spikes or dips can point to a problem.",
       "Error: average read error rate against the assembly.",

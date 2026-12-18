@@ -7,6 +7,17 @@ import java.time.Instant
 // Time stamp
 params.ts = workflow.start.toInstant().getEpochSecond().toString()
 
+// Multi-method samples whose methods all gave the same single contig are picked
+// here, after every task and database write of the run has finished.
+workflow.onComplete {
+    try {
+        def picked = AutoPick.run("${workflow.launchDir}/.sqlite", "${workflow.launchDir}/${params.publishDir}", params.ts as Long)
+        if (picked) log.info "Identical multi-method results, one method selected automatically: ${picked.join(', ')}"
+    } catch (Throwable e) {
+        log.warn "Automatic selection of identical multi-method results was skipped: ${e.message}"
+    }
+}
+
 // User-supplied-assembly projects with no raw reads: skip PREPROCESS + read
 // mapping and derive coverage stats from the assembly itself. Signalled by the
 // project .config setting rawDir = 'NA' (see new_project_userAsmb(no_raw_data)).

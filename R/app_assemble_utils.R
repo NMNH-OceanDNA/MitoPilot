@@ -459,6 +459,8 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
   a <- unique(rv$updating[["auto_set"]])
   st <- opts_window_state(opts, set, if (length(a) == 1L) a else NA)
   many <- nrow(rv$updating) > 1L
+  # drawn in their true state: the later enable message can be lost while the window loads
+  multi_off <- if (sum(unlist(st$on)) >= 2) identity else shinyjs::disabled
   note <- tags$p(id = ns("picked_note"), class = "mp-help-text", if (st$picked) paste0(
     if (many) "These samples use the " else "This sample uses the ",
     opts_shown(set, opts$assembler[opts$assemble_opts %in% set][1]), " result picked from ",
@@ -483,7 +485,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
               selected = opts_short(st$multi, "Auto") %|NA|% "",
               width = "100%",
               options = list(create = TRUE, maxItems = 1, placeholder = "type a new name to create")
-            ) |> shinyjs::disabled()
+            ) |> multi_off()
           ),
           div(
             style = "flex: 1",
@@ -491,7 +493,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
               ns("multi_min_len"), "Min assembly length (bp):",
               value = opts_multi_min_len(opts, st$multi),
               min = 1, step = 1, width = "100%"
-            ) |> shinyjs::disabled()
+            ) |> multi_off()
           )
         ),
         tags$p(id = ns("multi_hint"), class = "text-muted mp-help-text",
@@ -940,11 +942,11 @@ refresh_assemble_summary <- function(con, id) {
 #' @param session current shiny session
 #'
 #' @noRd
-auto_compare_modal <- function(s, id, shape = "circular", session = getDefaultReactiveDomain()) {
+auto_compare_modal <- function(s, id, shape = "circular", taxon = "NA", session = getDefaultReactiveDomain()) {
   ns <- session$ns
   h <- auto_compare_help()
   showModal(modalDialog(
-    title = mp_modal_title(paste("Compare and pick:", id)),
+    title = mp_modal_title(paste("Compare and pick:", id), subtitle = paste("Taxon:", taxon)),
     size = "xl",
     p("Review results of different assembly methods, select one to use for annotation and export."),
     radioButtons(ns("auto_shape"), mp_help_label("Expected topology:", h$shape),
@@ -972,7 +974,14 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     shape = ifelse(ok, s$topology, NA),
     paths = s$paths,
     scaffolds = s$pieces,
-    length_note = s$length_note,
+    # each result is measured against its own BLAST hit, named and linked in the cell
+    length_note = ifelse(is.na(s$len_acc) | !grepl("\\)$", s$length_note), s$length_note, sprintf(
+      "%s vs <a href='https://www.ncbi.nlm.nih.gov/nuccore/%s' target='_blank' title='Open the GenBank record (new tab)'>%s</a>)",
+      sub("\\)$", "", s$length_note), s$len_acc, s$len_acc)),
+    blast_hit = s$relative,
+    pident = s$pident,
+    qcovs = s$qcovs,
+    lineage = s$lineage,
     repeats = s$repeats,
     depth = vapply(seq_len(nrow(s)), function(i) {
       if (!ok[i]) return("")
@@ -990,16 +999,8 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     key = s$set
   )
   d <- d[c("use", setdiff(names(d), "use"))]
-  # one shared length reference: name it in the header, linked to its GenBank record
-  acc <- unique(stats::na.omit(s$len_acc))
-  len_head <- if (length(acc) == 1) {
-    tagList("Length (vs ", tags$a(href = paste0("https://www.ncbi.nlm.nih.gov/nuccore/", acc), target = "_blank",
-                                  title = "Open the GenBank record (new tab)", acc), ")")
-  } else {
-    "Length (vs GenBank ref)"
-  }
   reactable::reactable(
-    d, compact = TRUE, sortable = FALSE,
+    d, compact = TRUE, sortable = FALSE, resizable = TRUE,
     columns = list(
       use = colDef(name = "", html = TRUE, width = 150, align = "center"),
       set = colDef(name = "Option set", minWidth = 120),
@@ -1007,7 +1008,11 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
       shape = colDef(name = "Topology"),
       paths = colDef(name = mp_col_name("paths"), header = mp_col_header("paths"), width = 80, align = "center"),
       scaffolds = colDef(name = mp_col_name("scaffolds"), header = mp_col_header("scaffolds"), width = 100, align = "center"),
-      length_note = colDef(name = "Length (vs GenBank ref)", header = len_head, minWidth = 190),
+      length_note = colDef(name = "Length (vs BLAST hit)", html = TRUE, minWidth = 230),
+      blast_hit = colDef(name = mp_col_name("blast_species"), minWidth = 160),
+      pident = colDef(name = mp_col_name("blast_pident"), width = 90, align = "center"),
+      qcovs = colDef(name = mp_col_name("blast_qcovs"), width = 95, align = "center"),
+      lineage = colDef(name = mp_col_name("blast_lineage"), minWidth = 260),
       repeats = colDef(name = "Repeats", width = 80),
       depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
       error = colDef(name = "Error", width = 70, align = "center"),

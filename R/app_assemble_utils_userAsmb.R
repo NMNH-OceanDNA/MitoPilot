@@ -163,6 +163,7 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
                               input, session, selected) {
   edit_id <- paste0("edit_", name)
   indirect_id <- paste0("editing_", name, "_indirect")
+  edited <- paste0("edited_", name)
 
   observeEvent(input[[paste0("set_", name)]], {
     rows <- assemble_opts_rows(
@@ -171,6 +172,7 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
     if (is.null(rows)) return()
     rv$updating <- rv$data |> dplyr::slice(rows)
     rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+    rv[[edited]] <- FALSE
     modal(rv)
   })
 
@@ -179,6 +181,9 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
     for (fld in fields) {
       shinyjs::toggleState(fld, condition = editing)
     }
+    # Unticked after an edit: fields lock, the typed values wait for Save
+    if (isTRUE(rv[[edited]])) return()
+    rv[[edited]] <- editing
     set_name <- input[[name]]
     if (editing && set_name %in% rv$data[[name]]) {
       rv$updating_indirect <- rv$data |>
@@ -193,6 +198,7 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
           ),
           type = "warning"
         )
+        rv[[edited]] <- FALSE
         shinyWidgets::updatePrettyCheckbox(inputId = edit_id, value = FALSE)
         req(F)
       }
@@ -218,12 +224,13 @@ opts_modal_server <- function(rv, name, fields, label, modal, save,
   observeEvent(input[[indirect_id]], ignoreInit = T, {
     if (!input[[indirect_id]]) {
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv[[edited]] <- FALSE
       shinyWidgets::updatePrettyCheckbox(inputId = edit_id, value = FALSE)
     }
   })
 
   observeEvent(input[[paste0("update_", name)]], ignoreInit = T, {
-    if (isTRUE(input[[edit_id]])) {
+    if (isTRUE(rv[[edited]])) {
       save()
     }
     update <- data.frame(

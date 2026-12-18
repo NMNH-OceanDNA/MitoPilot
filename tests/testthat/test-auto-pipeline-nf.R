@@ -226,3 +226,52 @@ test_that("the comparison steps sort after the checks on the progress board", {
   o <- MITOPILOT_PROCESS_ORDER
   expect_identical(o[match("write_auto_checks", o) + 1:2], c("auto_cross", "write_auto_cross"))
 })
+
+test_that("the run's end picks identical single-contig results, and only those", {
+  main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
+  expect_match(main, "workflow.onComplete", fixed = TRUE)
+  expect_match(main, "AutoPick.run(", fixed = TRUE)
+  skip_on_cran()
+  skip_on_ci()
+  skip_if(Sys.which("nextflow") == "", "nextflow not installed")
+  run <- function(third) {
+    d <- withr::local_tempdir(.local_envir = parent.frame())
+    f <- auto_pick_db(d)
+    DBI::dbExecute(f$con, "UPDATE assemble_opts SET auto_members = '2=mf;3=mz;1=default' WHERE assemble_opts = 'auto1'")
+    DBI::dbExecute(f$con, "DELETE FROM assemblies WHERE ID = 'S2'")
+    # the same circle three times: as is, rotated, and reverse-complemented
+    DBI::dbAppendTable(f$con, "assemblies", data.frame(
+      ID = "S2", path = c(101L, 201L, 301L), scaffold = 1L, topology = "circular", length = 8L, ignore = 0L,
+      sequence = c("AACCGGTA", "CCGGTAAA", third)
+    ))
+    DBI::dbExecute(f$con, "UPDATE auto_candidates SET status = 'ok', time_stamp = 5")
+    DBI::dbDisconnect(f$con)
+    file.copy(app_sys("nextflow", "lib"), d, recursive = TRUE)
+    writeLines("plugins {\n id 'nf-sqldb@0.5.0'\n}", file.path(d, "nextflow.config"))
+    writeLines(c(
+      "params.ts = '5'", "params.publishDir = 'out'",
+      "workflow.onComplete { AutoPick.run(\"${workflow.launchDir}/.sqlite\", \"${workflow.launchDir}/${params.publishDir}\", params.ts as Long) }",
+      "workflow WF1 { Channel.of(1) }"
+    ), file.path(d, "main.nf"))
+    withr::with_dir(d, withr::with_envvar(c(NXF_SYNTAX_PARSER = "v1"), suppressWarnings(
+      system2("nextflow", c("run", "main.nf", "-entry", "WF1"), stdout = FALSE, stderr = FALSE)
+    )))
+    con <- DBI::dbConnect(RSQLite::SQLite(), file.path(d, ".sqlite"))
+    on.exit(DBI::dbDisconnect(con))
+    list(a = DBI::dbGetQuery(con, "SELECT assemble_opts, auto_pick, paths, scaffolds, assemble_notes FROM assemble WHERE ID = 'S2'"),
+         paths = DBI::dbGetQuery(con, "SELECT path FROM assemblies WHERE ID = 'S2'")$path,
+         copied = file.exists(file.path(d, "out", "S2", "assemble", "default", "blast_genbank_101.txt")))
+  }
+  r <- run("TTTACCGG")
+  skip_if(is.na(r$a$auto_pick) && length(r$paths) == 3L && !nzchar(Sys.getenv("MITOPILOT_NF_TESTS")),
+          "nextflow could not run here")
+  expect_identical(r$a$assemble_opts, "default")
+  expect_identical(r$a$auto_pick, "default")
+  expect_equal(c(r$a$paths, r$a$scaffolds), c(1L, 1L))
+  expect_match(r$a$assemble_notes, "GetOrganelle selected automatically")
+  expect_identical(r$paths, 101L)
+  expect_true(r$copied)
+  r <- run("AACCGGTT")
+  expect_true(is.na(r$a$auto_pick))
+  expect_length(r$paths, 3L)
+})

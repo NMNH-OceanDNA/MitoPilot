@@ -238,8 +238,11 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
                           params = list(id))
   asm <- DBI::dbGetQuery(con, "SELECT path, scaffold, length, topology, depth, ignore FROM assemblies
                                WHERE ID = ? AND path > 0 ORDER BY path, scaffold", params = list(id))
-  hits <- DBI::dbGetQuery(con, "SELECT path, blast_species, blast_pident FROM assembly_blast WHERE ID = ?
+  hits <- DBI::dbGetQuery(con, "SELECT path, blast_species, blast_pident, blast_qcovs FROM assembly_blast WHERE ID = ?
                                 ORDER BY blast_pident DESC, path", params = list(id))
+  # lineage is kept per contig, not with the path's BLAST hit
+  lin <- DBI::dbGetQuery(con, "SELECT path, blast_lineage FROM assemblies WHERE ID = ? AND path > 0 ORDER BY path, scaffold",
+                         params = list(id))
   rows <- lapply(seq_len(nrow(m)), function(i) {
     r <- asm[asm$path %/% 100 == m$block[i], , drop = FALSE]
     k <- which(cand$assemble_opts == m$set[i] & cand$block %in% m$block[i])[1]
@@ -274,7 +277,8 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
   s$rank <- rk$rank[k]
   s$path <- rk$path[k]
   s$suggested <- rk$suggested[k] %in% TRUE
-  s$length_note <- s$repeats <- s$len_acc <- rep(NA_character_, nrow(s))
+  s$length_note <- s$repeats <- s$len_acc <- s$lineage <- rep(NA_character_, nrow(s))
+  s$qcovs <- rep(NA_real_, nrow(s))
   s$error <- s$rep_depth <- rep(NA_real_, nrow(s))
   s$spark <- rep(list(numeric(0)), nrow(s))
   for (i in which(!is.na(k))) {
@@ -282,6 +286,12 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
     ck <- auto_set_checks(ui)
     s$length_note[i] <- ck$length_note
     s$len_acc[i] <- stats::na.omit(ui$accession)[1]
+    # BLAST columns follow the path the row stands for
+    h <- hits[hits$path == rk$path[k[i]], , drop = FALSE][1, ]
+    s$relative[i] <- h$blast_species
+    s$pident[i] <- h$blast_pident
+    s$qcovs[i] <- h$blast_qcovs
+    s$lineage[i] <- stats::na.omit(lin$blast_lineage[lin$path == rk$path[k[i]]])[1]
     s$repeats[i] <- ck$repeats
     s$error[i] <- ck$error
     s$spark[[i]] <- ck$spark

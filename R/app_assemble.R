@@ -654,10 +654,13 @@ assemble_server <- function(id) {
       if (is.null(rows)) return()
       rv$updating <- rv$data |> dplyr::slice(rows)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_pre_opts <- FALSE
       pre_opts_modal(rv)
     })
     observeEvent(input$pre_opts, ignoreInit = T, {
       exists <- input$pre_opts %in% rv$pre_opts$pre_opts
+      rv$edited_pre_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_pre_opts",
         value = !exists
@@ -687,6 +690,9 @@ assemble_server <- function(id) {
       shinyjs::toggleState("pre_opts_memory", condition = input$edit_pre_opts)
       shinyjs::toggleState("fastp", condition = input$edit_pre_opts)
       shinyjs::toggleState("dedup", condition = input$edit_pre_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_pre_opts)) return()
+      rv$edited_pre_opts <- isTRUE(input$edit_pre_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_pre_opts && input$pre_opts %in% rv$data$pre_opts) {
         rv$updating_indirect <- rv$data |>
@@ -703,6 +709,7 @@ assemble_server <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_pre_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(
             inputId = "edit_pre_opts",
             value = FALSE
@@ -731,6 +738,7 @@ assemble_server <- function(id) {
     observeEvent(input$editing_opts_indirect, ignoreInit = T, {
       if (!input$editing_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_pre_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(
           inputId = "edit_pre_opts",
           value = FALSE
@@ -738,7 +746,7 @@ assemble_server <- function(id) {
       }
     })
     observeEvent(input$update_pre_opts, ignoreInit = T, {
-      if (input$edit_pre_opts) {
+      if (isTRUE(rv$edited_pre_opts)) {
         dplyr::tbl(session$userData$con, "pre_opts") |>
           dplyr::rows_upsert(
             data.frame(
@@ -949,7 +957,6 @@ assemble_server <- function(id) {
         saved <- s %in% opts_shorts(o, m)
         if (!isTRUE(input[[edit_id]])) {
           tab_lock(m, FALSE)
-          if (saved) tab_load(m, tab_row(opts_stored(s, m, o)))
           return()
         }
         if (!nzchar(s)) {
@@ -1169,10 +1176,13 @@ assemble_server <- function(id) {
       if (is.null(rows)) return()
       rv$updating <- rv$data |> dplyr::slice(rows)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_blast_opts <- FALSE
       blast_opts_modal(rv)
     })
     observeEvent(input$blast_opts, ignoreInit = T, {
       exists <- input$blast_opts %in% rv$blast_opts$blast_opts
+      rv$edited_blast_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_blast_opts",
         value = !exists
@@ -1227,6 +1237,9 @@ assemble_server <- function(id) {
       shinyjs::toggleState("entrez_query",    condition = input$edit_blast_opts)
       shinyjs::toggleState("max_target_seqs", condition = input$edit_blast_opts)
       shinyjs::toggleState("extra_opts",      condition = input$edit_blast_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_blast_opts)) return()
+      rv$edited_blast_opts <- isTRUE(input$edit_blast_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_blast_opts && input$blast_opts %in% rv$data$blast_opts) {
         rv$updating_indirect <- rv$data |>
@@ -1241,6 +1254,7 @@ assemble_server <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_blast_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(inputId = "edit_blast_opts", value = FALSE)
           req(F)
         }
@@ -1264,6 +1278,7 @@ assemble_server <- function(id) {
     observeEvent(input$editing_blast_opts_indirect, ignoreInit = T, {
       if (!input$editing_blast_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_blast_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(inputId = "edit_blast_opts", value = FALSE)
       }
     })
@@ -1291,7 +1306,7 @@ assemble_server <- function(id) {
       )
     })
     observeEvent(input$update_blast_opts, ignoreInit = T, {
-      if (input$edit_blast_opts) {
+      if (isTRUE(rv$edited_blast_opts)) {
         # Numeric NCBI taxon IDs only; validated here, with no network lookup, so
         # the save path keeps working offline.
         taxids <- paste(
@@ -1394,7 +1409,8 @@ assemble_server <- function(id) {
       shape <- auto_shape_get(session$userData$con, rv$auto_id)
       auto_x_open(auto_x_open() + 1L)
       rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
-      auto_compare_modal(rv$auto_cmp, rv$auto_id, shape)
+      auto_compare_modal(rv$auto_cmp, rv$auto_id, shape,
+                         taxon = rv$data$Taxon[row_of(input$compare_pick)] %|NA|% "NA")
     })
     output$auto_cmp_tbl <- reactable::renderReactable(auto_compare_table(req(rv$auto_cmp)))
     observeEvent(input$auto_shape, ignoreInit = T, {

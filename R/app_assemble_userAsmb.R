@@ -668,10 +668,13 @@ assemble_server_userAsmb <- function(id) {
       if (is.null(rows)) return()
       rv$updating <- rv$data |> dplyr::slice(rows)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+      rv$edited_pre_opts <- FALSE
       pre_opts_modal(rv)
     })
     observeEvent(input$pre_opts, ignoreInit = T, {
       exists <- input$pre_opts %in% rv$pre_opts$pre_opts
+      rv$edited_pre_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_pre_opts",
         value = !exists
@@ -701,6 +704,9 @@ assemble_server_userAsmb <- function(id) {
       shinyjs::toggleState("pre_opts_memory", condition = input$edit_pre_opts)
       shinyjs::toggleState("fastp", condition = input$edit_pre_opts)
       shinyjs::toggleState("dedup", condition = input$edit_pre_opts)
+      # Unticked after an edit: fields lock, the typed values wait for Save
+      if (isTRUE(rv$edited_pre_opts)) return()
+      rv$edited_pre_opts <- isTRUE(input$edit_pre_opts)
       # Check if editing opts that apply beyond selection
       if (input$edit_pre_opts && input$pre_opts %in% rv$data$pre_opts) {
         rv$updating_indirect <- rv$data |>
@@ -717,6 +723,7 @@ assemble_server_userAsmb <- function(id) {
             ),
             type = "warning"
           )
+          rv$edited_pre_opts <- FALSE
           shinyWidgets::updatePrettyCheckbox(
             inputId = "edit_pre_opts",
             value = FALSE
@@ -745,6 +752,7 @@ assemble_server_userAsmb <- function(id) {
     observeEvent(input$editing_opts_indirect, ignoreInit = T, {
       if (!input$editing_opts_indirect) {
         rv$updating_indirect <- rv$updating |> dplyr::slice(0)
+        rv$edited_pre_opts <- FALSE
         shinyWidgets::updatePrettyCheckbox(
           inputId = "edit_pre_opts",
           value = FALSE
@@ -752,7 +760,7 @@ assemble_server_userAsmb <- function(id) {
       }
     })
     observeEvent(input$update_pre_opts, ignoreInit = T, {
-      if (input$edit_pre_opts) {
+      if (isTRUE(rv$edited_pre_opts)) {
         dplyr::tbl(session$userData$con, "pre_opts") |>
           dplyr::rows_upsert(
             data.frame(
@@ -941,6 +949,8 @@ assemble_server_userAsmb <- function(id) {
 
     observeEvent(input$find_mito_opts, ignoreInit = T, {
       exists <- input$find_mito_opts %in% rv$find_mito_opts$find_mito_opts
+      rv$edited_find_mito_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_find_mito_opts",
         value = !exists
@@ -1017,6 +1027,8 @@ assemble_server_userAsmb <- function(id) {
     )
     observeEvent(input$circularize_opts, ignoreInit = T, {
       exists <- input$circularize_opts %in% rv$circularize_opts$circularize_opts
+      rv$edited_circularize_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_circularize_opts",
         value = !exists
@@ -1052,6 +1064,8 @@ assemble_server_userAsmb <- function(id) {
     # Set BLAST Opts ----
     observeEvent(input$blast_opts, ignoreInit = T, {
       exists <- input$blast_opts %in% rv$blast_opts$blast_opts
+      rv$edited_blast_opts <- !exists
+      rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       shinyWidgets::updatePrettyCheckbox(
         inputId = "edit_blast_opts",
         value = !exists

@@ -105,7 +105,7 @@
     this.section = this.canvas.closest('details');
     this.L = 0; this.version = null; this.viewStart = 1; this.ppc = 1;
     this.rows = []; this.tab = []; this.ribbons = []; this.repeats = []; this.cls = ''; this.guideIdx = -1;
-    this.showCov = true; this.showRep = true; this.repLanes = 0; this.depthMax = 1;
+    this.showCov = true; this.showRep = true; this.repLanes = 0;
     this.bindControls();
     var self = this;
     if (window.ResizeObserver) new ResizeObserver(function () {
@@ -129,9 +129,8 @@
     });
     this.geneLanes = ends.length;
     this.tab = G.stateTable(this.rows, this.cls);
-    // Track scale: twice the median depth, so one spike does not flatten the rest.
-    var all = [].concat.apply([], this.rows.map(function (r) { return r.depth || []; })).sort(function (x, y) { return x - y; });
-    this.depthMax = Math.max(1, 2 * (all[Math.floor(all.length / 2)] || 0));
+    // Each track is scaled to its own deepest point, named beside it.
+    this.rows.forEach(function (r) { r.depthMax = Math.max.apply(null, [1].concat(r.depth || [])); });
     this.guideIdx = this.rows.findIndex(function (r) { return r.key === p.guide; });
     this.repeats = this.rows.map(function (r) {
       return [].concat.apply([], (r.repeats || []).map(function (s, i) {
@@ -337,7 +336,7 @@
       }
       if (v === null) continue;
       bg.rect(px, y, 1, COV_H);
-      var bh = Math.min(COV_H, Math.round(v / this.depthMax * COV_H));
+      var bh = Math.min(COV_H, Math.round(v / row.depthMax * COV_H));
       if (bh > 0) bars.rect(px, y + COV_H - bh, 1, bh);
     }
     c.fillStyle = cssVar('--mp-surface-alt', '#f5f5f5'); c.fill(bg);
@@ -394,6 +393,12 @@
       var sub = row.placed === false ? row.note || 'not lined up' : row.sub;
       c.fillText(row.label, 8, sub ? mid - 5 : mid, GUTTER - 14);
       if (sub) { c.font = '10px ' + mono; c.fillStyle = muted; c.fillText(sub, 8, mid + 8, GUTTER - 14); }
+      // top of this track's depth scale
+      if (self.covOn() && row.depth) {
+        c.font = '9px ' + mono; c.fillStyle = muted; c.textAlign = 'right'; c.textBaseline = 'top';
+        c.fillText(row.depthMax.toLocaleString() + 'x', GUTTER - 4, self.barY(r) - COV_H);
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+      }
     });
   };
 
