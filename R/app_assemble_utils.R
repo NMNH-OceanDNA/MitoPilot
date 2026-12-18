@@ -438,9 +438,11 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
         label = "Keep all contigs",
         value = as.logical(current$keep_contigs %||% 0)
       ) |> shinyjs::disabled(),
-      "On: every contig the assembler built is saved beside the results, not only the mitochondrial ones.",
+      "On: every contig the assembler built is saved to the sample's folder on disk, not only the mitochondrial ones.",
       "MitoFinder and MitoZ save their assembly of all reads. GetOrganelle only assembles reads that look mitochondrial, so its file holds those contigs.",
-      "The files can be large. Find them under Files on disk in Assembly details, or in all_contigs_index.csv in the output folder.",
+      "These files can be large.",
+      "To find a sample's file: click its Details button in the Assemble table, then open the \"Files on disk\" section. From there you can download the file or open its folder.",
+      "A list of every saved contig file, for all samples, is written to all_contigs_index.csv in the project's \"out\" folder after each run.",
       label = "Keep all contigs"
     )
   )
