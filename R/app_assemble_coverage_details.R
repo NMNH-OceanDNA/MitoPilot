@@ -7,6 +7,7 @@ ZOOM_WINDOW_MAX_BP <- 1000L
 #' @noRd
 assembly_coverage_details_server <- function(id, rv) {
   moduleServer(id, function(input, output, session) {
+    files_on_disk_server("files", reactive(rv$updating$ID[1]))
     ns <- session$ns
 
     # One lock predicate for every editing control in this window (T02).
@@ -195,6 +196,7 @@ assembly_coverage_details_server <- function(id, rv) {
         maptoref_viewer_ui(ns("maptoref_viewer")),
         uiOutput(ns("scaffold_join_div")),
         uiOutput(ns("msa_div")),
+        files_on_disk_ui(ns("files")),
         div(
           style = "margin: 10px;",
           textAreaInput(

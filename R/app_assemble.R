@@ -874,7 +874,7 @@ assemble_server <- function(id) {
       for (f in names(ids)) {
         v <- row[[f]][1]
         if (length(v) && is.na(v)) v <- NULL
-        if (f == "join_scaffolds") {
+        if (f %in% c("join_scaffolds", "keep_contigs")) {
           shinyWidgets::updatePrettyCheckbox(session = session, inputId = ids[[f]],
                                              value = as.logical(v %||% 0))
         } else if (f == "mitoz_clade") {
@@ -1404,6 +1404,7 @@ assemble_server <- function(id) {
 
     # Compare and pick (multi-method) ----
     auto_x_open <- reactiveVal(0L)
+    files_on_disk_server("auto_files", reactive(rv$auto_id))
     observeEvent(input$compare_pick, ignoreInit = T, {
       rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
       shape <- auto_shape_get(session$userData$con, rv$auto_id)

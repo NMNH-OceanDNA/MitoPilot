@@ -7,7 +7,9 @@ process assemble {
     executor params.assemble.executor
     container params.assemble.container
 
-    publishDir "${launchDir}/${params.publishDir}", overwrite: true, mode: 'copy'
+    // raw_contigs.fa stays in the work folder; archive_contigs saves it when asked
+    publishDir "${launchDir}/${params.publishDir}", overwrite: true, mode: 'copy',
+        saveAs: { fn -> fn.endsWith('raw_contigs.fa') ? null : fn }
 
     // past maxRetries Nextflow turns 'retry' into a run abort; skip the sample instead
     errorStrategy { task.exitStatus in 137..140 && task.attempt <= params.assemble.maxRetries ? 'retry' : 'ignore' }
@@ -21,6 +23,7 @@ process assemble {
     output:
     tuple val("${id}"), path("${id}/assemble/${opts_id}/${id}_assembly_*.fasta"), path("${id}/assemble/${opts_id}/${id}_reads.tar.gz"), path("${id}/assemble/${opts_id}/${id}_summary.txt"), val("${opts_id}"), path("${id}/assemble/${opts_id}/assembler.log.txt"), path("${id}/assemble/${opts_id}/NF_work_dir_assemble.txt"), val("${opts.assembler}"), val(max_paths), val(max_scaffolds)
     path("${id}/assemble/${opts_id}/maptoref", optional: true)
+    tuple val("${id}"), val("${opts_id}"), val("${opts.assembler}"), path("${id}/assemble/${opts_id}/raw_contigs.fa"), optional: true
 
     shell:
     workingDir = "${id}/assemble"
@@ -31,7 +34,14 @@ process assemble {
     mitozArgs = [id, reads[0], reads[1], outDir, opts.mitoz_clade, genetic_code.intValue(), opts.cpus, opts.memory, opts.mitoz, params.mitoz_condaenv, pathOffset]
         .collect { "'" + (it == null ? '' : it.toString()).replace("'", "'\\''") + "'" }.join(' ')
 
+
     '''
+    # The assembler's full contig set ($1) is left where the "Keep all contigs" step
+    # can pick it up: a hard link, so nothing is stored twice.
+    raw_contigs() {
+        [ -n "${1:-}" ] && [ -s "$1" ] || return 0
+        ln -f "$(readlink -f "$1")" !{outDir}/raw_contigs.fa 2>/dev/null || cp -L "$1" !{outDir}/raw_contigs.fa
+    }
     if [ !{pathOffset} -gt 0 ]; then
         # Auto member: a failed assembler still leaves an empty result. A
         # signal death stays a task failure (retried, and never cached).
@@ -74,6 +84,8 @@ process assemble {
         echo "$PWD" >> !{outDir}/NF_work_dir_assemble.txt
         ### ARCHIVE READS ###
         tar -czvf !{outDir}/!{id}_reads.tar.gz !{workingDir}/extended*.fq
+        # GetOrganelle only assembles the reads it recruited
+        raw_contigs "$(ls !{workingDir}/*spades/scaffolds.fasta !{workingDir}/*spades/contigs.fasta 2>/dev/null | head -n 1)"
         ### FORMAT ASSEMBLIES ###
         export topology=$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++){if($i=="circular"){col=i;break;}}} NR>1{if($col=="yes") print "circular"; else if($col=="no") print "linear";}' !{outDir}/!{id}_summary.txt)
         shopt -s nullglob
@@ -116,6 +128,8 @@ process assemble {
         ### SENSITIVE SEARCH when the first pass found no mitogenome ###
         mfDir=!{workingDir}/!{id}
         resDir=$mfDir
+        # MitoFinder links its whole assembly here, whichever assembler ran
+        raw_contigs "$(ls $mfDir/!{id}_link_*.scafSeq 2>/dev/null | head -n 1)"
         firstPass=$(find $mfDir -maxdepth 2 -type f -path "*_Final_Results/*mtDNA_contig*.fasta" ! -name "*genes*" 2>/dev/null | head -n 1 || true)
         if [ -z "$firstPass" ]; then
             OMP_NUM_THREADS=1 Rscript -e 'a <- commandArgs(TRUE); getExportedValue("MitoPilot", "mitofinder_rescue")(a[1], a[2], a[3], as.integer(a[4]), cpus = as.integer(a[5]), memory = as.numeric(a[6]), mitofinder_opts = a[7])' \
@@ -177,5 +191,51 @@ process assemble {
         echo "$PWD" >> !{outDir}/NF_work_dir_assemble.txt
     fi
 
+    '''
+}
+
+// "Keep all contigs": compress one assembly's full contig set into its output
+// folder, with a note of the settings that made it.
+process archive_contigs {
+
+    executor params.blast_ref_align.executor
+    container params.blast_ref_align.container
+
+    cpus 1
+    // Method-call form, NOT `memory = ...` (see auto_checks.nf)
+    memory { (params.blast_ref_align.memory instanceof Number) ? params.blast_ref_align.memory.GB : null }
+    clusterOptions {
+        def opts = [
+            (params.blast_ref_align.executor == 'sge') ? '-S /bin/bash' : '',
+            (params.blast_ref_align.clusterOptions instanceof String) ? params.blast_ref_align.clusterOptions : ''
+        ].findAll { it }.join(' ')
+        opts ?: null
+    }
+
+    publishDir "${launchDir}/${params.publishDir}", overwrite: true, mode: 'copy'
+    errorStrategy 'ignore'
+    tag "${id}.${opts_id}"
+
+    input:
+    tuple val(opts_id), val(id), val(assembler), path(raw, stageAs: 'raw_contigs.fa'), val(options), val(dbs)
+
+    output:
+    path("${id}/assemble/${opts_id}/${id}_all_contigs*")
+
+    shell:
+    outDir = "${id}/assemble/${opts_id}"
+    optionsNote = options.replace("'", "'\\''")
+    dbsNote = dbs.replace("'", "'\\''")
+    '''
+    mkdir -p !{outDir}
+    gzip -c !{raw} > !{outDir}/!{id}_all_contigs.fasta.gz
+    {
+        echo "sample=!{id}"
+        echo "method=!{assembler}"
+        echo "parameter_set=!{opts_id}"
+        echo 'options=!{optionsNote}'
+        echo 'databases=!{dbsNote}'
+        echo "n_contigs=$(grep -c '>' !{raw} || true)"
+    } > !{outDir}/!{id}_all_contigs_info.txt
     '''
 }

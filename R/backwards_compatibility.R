@@ -211,6 +211,7 @@ backwards_compatibility <- function(
       "maptoref_topology" %in% names(assemble_opts_table) &&
       "mitoz" %in% names(assemble_opts_table) &&
       "mitoz_clade" %in% names(assemble_opts_table) &&
+      "keep_contigs" %in% names(assemble_opts_table) &&
       "auto_members" %in% names(assemble_opts_table) &&
       "auto_next_block" %in% names(assemble_opts_table) &&
       "auto_shape" %in% names(assemble_opts_table) &&
@@ -489,6 +490,13 @@ backwards_compatibility <- function(
     message("added 'join_scaffolds' column to assemble_opts table")
     DBI::dbExecute(con, "ALTER TABLE assemble_opts ADD COLUMN join_scaffolds INTEGER")
     DBI::dbExecute(con, "UPDATE assemble_opts SET join_scaffolds = 0 WHERE join_scaffolds IS NULL")
+  }
+
+  # keep_contigs: save each assembler's full contig set beside its results (default off)
+  if (!("keep_contigs" %in% names(assemble_opts_table))) {
+    message("added 'keep_contigs' column to assemble_opts table")
+    DBI::dbExecute(con, "ALTER TABLE assemble_opts ADD COLUMN keep_contigs INTEGER")
+    DBI::dbExecute(con, "UPDATE assemble_opts SET keep_contigs = 0")
   }
 
   # join_notes/join_switch: regular-pipeline scaffold-join state and redo
@@ -2497,6 +2505,9 @@ schema_gaps <- function(con) {
   if (!is_user_asmb(con) &&
       !has(all(c("mitoz", "mitoz_clade") %in% DBI::dbListFields(con, "assemble_opts")))) {
     gaps <- c(gaps, "the assemble_opts table lacks the MitoZ option columns")
+  }
+  if (!is_user_asmb(con) && !has("keep_contigs" %in% DBI::dbListFields(con, "assemble_opts"))) {
+    gaps <- c(gaps, "the assemble_opts table lacks the 'keep_contigs' column")
   }
   if (!is_user_asmb(con) &&
       !has(all(c("auto_members", "auto_next_block", "auto_shape") %in% DBI::dbListFields(con, "assemble_opts")) &&

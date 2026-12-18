@@ -275,3 +275,82 @@ test_that("the run's end picks identical single-contig results, and only those",
   expect_true(is.na(r$a$auto_pick))
   expect_length(r$paths, 3L)
 })
+
+test_that("the run's end clears a re-assembled set's old files only, and lists kept contigs", {
+  skip_on_cran()
+  skip_on_ci()
+  skip_if(Sys.which("nextflow") == "", "nextflow not installed")
+  d <- withr::local_tempdir()
+  auto_test_db(d)
+  old <- function(...) {
+    f <- file.path(d, "out", "S1", "assemble", ...)
+    dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
+    writeLines("old", f)
+    Sys.setFileTime(f, as.POSIXct("2020-01-01"))
+    f
+  }
+  # a reused assembly: its pointer names a work folder older than the run
+  cached <- c(old("reused", "S1_all_contigs.fasta.gz"), old("reused", "NF_work_dir_assemble.txt"))
+  dir.create(file.path(d, "oldwork"))
+  writeLines("", file.path(d, "oldwork", ".command.begin"))
+  Sys.setFileTime(file.path(d, "oldwork", ".command.begin"), as.POSIXct("2020-01-01"))
+  writeLines(c("Nextflow assemble working directory:", file.path(d, "oldwork")), cached[2])
+  stale <- c(old("default", "S1_assembly_2.fasta"), old("default", "blast_ref_X", "ref.json"),
+             old("default", "S1_all_contigs.fasta.gz"))
+  kept <- c(old("other", "S1_assembly_1.fasta"), old("other", "S1_all_contigs.fasta.gz"),
+            old("other", "S1_all_contigs_info.txt"))
+  writeLines(c("method=MitoFinder", "options=--megahit, x", "n_contigs=7"), kept[3])
+  file.copy(app_sys("nextflow", "lib"), d, recursive = TRUE)
+  writeLines("plugins {\n id 'nf-sqldb@0.5.0'\n}", file.path(d, "nextflow.config"))
+  writeLines(c(
+    "process asm {",
+    "    publishDir \"${launchDir}/out\", overwrite: true, mode: 'copy'",
+    "    output: path('S1/assemble/default/*')",
+    "    shell:",
+    "    '''",
+    "    mkdir -p S1/assemble/default; cd S1/assemble/default",
+    "    echo $OLDPWD > NF_work_dir_assemble.txt; echo '>a' > S1_assembly_1.fasta",
+    "    printf 'method=MitoZ\\nn_contigs=3\\n' > S1_all_contigs_info.txt; echo c | gzip > S1_all_contigs.fasta.gz",
+    "    '''",
+    "}",
+    "workflow.onComplete {",
+    "    def out = \"${workflow.launchDir}/out\"",
+    "    OutputTidy.cleanStale(out, workflow.start.toInstant().toEpochMilli())",
+    "    OutputTidy.writeIndex(\"${workflow.launchDir}/.sqlite\", out)",
+    "}",
+    "workflow WF1 { asm() }"
+  ), file.path(d, "main.nf"))
+  withr::with_dir(d, withr::with_envvar(c(NXF_SYNTAX_PARSER = "v1"), suppressWarnings(
+    system2("nextflow", c("run", "main.nf", "-entry", "WF1"), stdout = FALSE, stderr = FALSE)
+  )))
+  new <- file.path(d, "out", "S1", "assemble", "default")
+  skip_if(!file.exists(file.path(new, "NF_work_dir_assemble.txt")) && !nzchar(Sys.getenv("MITOPILOT_NF_TESTS")),
+          "nextflow could not run here")
+  expect_false(any(file.exists(stale[1:2])))
+  expect_false(dir.exists(file.path(new, "blast_ref_X")))
+  expect_true(all(file.exists(file.path(new, c("S1_assembly_1.fasta", "S1_all_contigs.fasta.gz")))))
+  expect_true(all(file.exists(kept)))
+  expect_true(all(file.exists(cached)))
+  idx <- utils::read.csv(file.path(d, "out", "all_contigs_index.csv"))
+  idx <- idx[idx$parameter_set != "reused", ]
+  expect_identical(idx$parameter_set, c("default", "other"))
+  expect_identical(idx$current, c("yes", "no"))
+  expect_identical(idx$method, c("MitoZ", "MitoFinder"))
+  expect_equal(idx$n_contigs, c(3, 7))
+  expect_identical(idx$options[2], "--megahit, x")
+  expect_true(all(file.exists(idx$path)))
+})
+
+test_that("full contigs are left by the assembly task and saved by a separate step", {
+  nf <- paste(nf_text("assemble.nf"), collapse = "\n")
+  expect_match(nf, "path(\"${id}/assemble/${opts_id}/raw_contigs.fa\"), optional: true", fixed = TRUE)
+  expect_match(nf, "fn.endsWith('raw_contigs.fa') ? null : fn", fixed = TRUE)
+  expect_match(nf, "*spades/scaffolds.fasta", fixed = TRUE)
+  expect_match(nf, "_link_*.scafSeq", fixed = TRUE)
+  expect_match(nf, "process archive_contigs", fixed = TRUE)
+  wf <- paste(nf_text("assemble_workflow.nf"), collapse = "\n")
+  # the tickbox must not reach the assembly task's inputs, or ticking it reruns the assembly
+  expect_false(grepl("opts.keep_contigs", wf, fixed = TRUE))
+  expect_match(wf, "FROM assemble_opts WHERE keep_contigs = 1", fixed = TRUE)
+  expect_match(wf, "archive_contigs(archive_in)", fixed = TRUE)
+})

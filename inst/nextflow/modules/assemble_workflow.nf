@@ -1,4 +1,4 @@
-include {assemble} from './assemble.nf'
+include {assemble; archive_contigs} from './assemble.nf'
 include { assemble as assemble_auto_GetOrganelle; assemble as assemble_auto_MitoFinder; assemble as assemble_auto_MitoZ } from './assemble.nf'
 
 // An NCBI nucleotide accession is downloaded from GenBank inside the task, so
@@ -114,6 +114,12 @@ params.sqlReadAutoMembers = params.sqlRead.substring(0, params.sqlRead.indexOf('
     'JOIN samples s ON a.ID = s.ID ' +
     'LEFT JOIN blast_opts b ON a.blast_opts = b.blast_opts ' +
     "WHERE auto.assembler = 'Auto' AND a.assemble_switch IN (1, 4) AND a.assemble_lock = 0"
+
+// Sets with "Keep all contigs" on: name, the options their assembler ran with, its databases
+params.sqlReadKeepContigs = "SELECT assemble_opts, " +
+    "CASE assembler WHEN 'GetOrganelle' THEN getOrganelle WHEN 'MitoFinder' THEN mitofinder ELSE mitoz END, " +
+    "CASE assembler WHEN 'GetOrganelle' THEN seeds_db || '; ' || labels_db WHEN 'MitoFinder' THEN mitofinder_db ELSE '' END " +
+    "FROM assemble_opts WHERE keep_contigs = 1"
 
 params.sqlWriteAutoCandidate = 'INSERT INTO auto_candidates (ID, assemble_opts, block, status, notes, time_stamp) ' +
     'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ID, assemble_opts) DO UPDATE SET ' +
@@ -357,6 +363,18 @@ workflow ASSEMBLE {
         assemble_auto_GetOrganelle(assemble_in.getorganelle)
         assemble_auto_MitoFinder(assemble_in.mitofinder)
         assemble_auto_MitoZ(assemble_in.mitoz)
+
+        // "Keep all contigs": the tickbox is read here and never reaches the assembly
+        // task, so turning it on reuses a finished assembly and only runs the copy.
+        channel.fromQuery(params.sqlReadKeepContigs, db: 'sqlite')
+            .map { it -> tuple(it[0], (it[1] ?: '').toString(), (it[2] ?: '').toString()) }
+            .set { keep_sets }
+        assemble.out[2]
+            .mix(assemble_auto_GetOrganelle.out[2], assemble_auto_MitoFinder.out[2], assemble_auto_MitoZ.out[2])
+            .map { id, opts_id, assembler, raw -> tuple(opts_id, id, assembler, raw) }
+            .combine(keep_sets, by: 0)
+            .set { archive_in }
+        archive_contigs(archive_in)
 
         // Each Auto member against its own limits.
         // (id, Auto set, members, member set, block, status, note, files, raw)

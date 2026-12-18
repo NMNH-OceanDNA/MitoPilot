@@ -431,6 +431,17 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
       "Only when the scaffolds share a BLAST hit.",
       "The join editor in Assembly details works with this on or off.",
       label = "Automatically join multi-scaffold assemblies"
+    ),
+    if (!identical(methods, "MapToRef")) mp_check_help(
+      mp_checkbox(
+        id("keep_contigs"),
+        label = "Keep all contigs",
+        value = as.logical(current$keep_contigs %||% 0)
+      ) |> shinyjs::disabled(),
+      "On: every contig the assembler built is saved beside the results, not only the mitochondrial ones.",
+      "MitoFinder and MitoZ save their assembly of all reads. GetOrganelle only assembles reads that look mitochondrial, so its file holds those contigs.",
+      "The files can be large. Find them under Files on disk in Assembly details, or in all_contigs_index.csv in the output folder.",
+      label = "Keep all contigs"
     )
   )
 }
@@ -954,6 +965,7 @@ auto_compare_modal <- function(s, id, shape = "circular", taxon = "NA", session 
     reactable::reactableOutput(ns("auto_cmp_tbl")),
     uiOutput(ns("auto_cross")),
     uiOutput(ns("auto_cmp_detail")),
+    files_on_disk_ui(ns("auto_files")),
     footer = mp_footer(dismiss = "Close")
   ))
 }

@@ -200,6 +200,12 @@ mitoz_assemble <- function(id, fq1, fq2, out_dir, clade, genetic_code, cpus, mem
   }
 
   mitoz_format_assemblies(fa, id, out_dir, path_offset)
+  # The full contig set outlives the scratch folder, for the pipeline's "Keep all contigs" step.
+  # MEGAHIT's file is known; the other assemblers' names are a best guess.
+  all_fa <- found(c(file.path(work_dir, "megahit", "megahit_out", "final.contigs.fa"),
+                    Sys.glob(file.path(work_dir, "*", c("scaffolds.fasta", "contigs.fasta", "*.contig", "*.scafSeq")))))
+  raw <- file.path(out_dir, "raw_contigs.fa")
+  if (!is.na(all_fa) && !file.rename(all_fa, raw)) file.copy(all_fa, raw, overwrite = TRUE)
   file.create(file.path(out_dir, paste0(id, "_summary.txt")))
   reads <- c(fq1, fq2)
   tarball <- file.path(normalizePath(out_dir), paste0(id, "_reads.tar.gz"))

@@ -7,14 +7,27 @@ import java.time.Instant
 // Time stamp
 params.ts = workflow.start.toInstant().getEpochSecond().toString()
 
-// Multi-method samples whose methods all gave the same single contig are picked
-// here, after every task and database write of the run has finished.
+// After every task and database write of the run has finished: old results of
+// parameter sets assembled again are removed, multi-method samples whose methods
+// all gave the same single contig are picked, and the kept-contigs list is rewritten.
 workflow.onComplete {
+    def db = "${workflow.launchDir}/.sqlite", out = "${workflow.launchDir}/${params.publishDir}"
     try {
-        def picked = AutoPick.run("${workflow.launchDir}/.sqlite", "${workflow.launchDir}/${params.publishDir}", params.ts as Long)
+        def cleaned = OutputTidy.cleanStale(out, workflow.start.toInstant().toEpochMilli())
+        if (cleaned) log.info "Removed old results of ${cleaned.size()} re-assembled parameter set folder(s)"
+    } catch (Throwable e) {
+        log.warn "Old assembly results were not cleaned up: ${e.message}"
+    }
+    try {
+        def picked = AutoPick.run(db, out, params.ts as Long)
         if (picked) log.info "Identical multi-method results, one method selected automatically: ${picked.join(', ')}"
     } catch (Throwable e) {
         log.warn "Automatic selection of identical multi-method results was skipped: ${e.message}"
+    }
+    try {
+        OutputTidy.writeIndex(db, out)
+    } catch (Throwable e) {
+        log.warn "The kept-contigs list (all_contigs_index.csv) was not updated: ${e.message}"
     }
 }
 

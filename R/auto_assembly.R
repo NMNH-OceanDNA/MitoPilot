@@ -478,6 +478,7 @@ opts_name_problem <- function(short, assembler, opts) {
 
 auto_tab_fields <- function(method) {
   c("cpus", "memory", "max_paths", "max_scaffolds", "min_assembly_length", "join_scaffolds",
+    if (method != "MapToRef") "keep_contigs",
     switch(method,
            GetOrganelle = c("getOrganelle", "seeds_db", "labels_db"),
            MitoFinder = c("mitofinder", "mitofinder_db"),
@@ -498,7 +499,7 @@ auto_tab_status <- function(method, use, short, vals, opts, n_on) {
   p <- opts_name_problem(short, method, opts)
   if (nzchar(p)) return(bad(p))
   mp <- suppressWarnings(as.numeric(vals$max_paths))
-  skip <- c("mitoz", "mitoz_clade", "join_scaffolds", "maptoref", "maptoref_consensus")
+  skip <- c("mitoz", "mitoz_clade", "join_scaffolds", "keep_contigs", "maptoref", "maptoref_consensus")
   if (n_on >= 2) skip <- c(skip, "min_assembly_length")
   for (f in setdiff(auto_tab_fields(method), skip)) {
     x <- if (f == "max_paths") mp else vals[[f]]
@@ -533,7 +534,7 @@ auto_tab_new_row <- function(opts, method, name) {
 auto_tab_changed <- function(vals, row) {
   if (!nrow(row)) return(TRUE)
   norm <- function(x, f) {
-    x <- if (f == "join_scaffolds") as.integer(x) else trimws(as.character(x))
+    x <- if (f %in% c("join_scaffolds", "keep_contigs")) as.integer(isTRUE(as.logical(x))) else trimws(as.character(x))
     if (length(x) != 1L || is.na(x)) return("")
     n <- suppressWarnings(as.numeric(x))
     if (is.na(n)) x else format(n, scientific = FALSE, trim = TRUE)
@@ -582,6 +583,7 @@ opts_save_plan <- function(opts, tabs, multi = NA, min_len = NA) {
     if (!auto_tab_changed(vals, saved)) next
     r <- if (nrow(saved)) saved else auto_tab_new_row(opts, m, stored[[m]])
     vals$join_scaffolds <- as.integer(isTRUE(as.logical(vals$join_scaffolds)))
+    if (m != "MapToRef") vals$keep_contigs <- as.integer(isTRUE(as.logical(vals$keep_contigs)))
     for (f in intersect(names(vals), c("cpus", "memory", "max_paths", "max_scaffolds",
                                        "min_assembly_length", "maptoref_iter"))) {
       vals[[f]] <- as.integer(vals[[f]] %||% NA)

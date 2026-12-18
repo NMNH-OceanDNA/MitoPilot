@@ -642,14 +642,14 @@ test_that("annotation never admits an unpicked Auto sample, with or without the 
 auto_tab_opts <- function() {
   cols <- c("assemble_opts", "cpus", "memory", "getOrganelle", "seeds_db", "labels_db",
             "assembler", "mitofinder_db", "mitofinder", "max_paths", "max_scaffolds",
-            "min_assembly_length", "join_scaffolds", "maptoref_ref", "maptoref_mapper",
+            "min_assembly_length", "join_scaffolds", "keep_contigs", "maptoref_ref", "maptoref_mapper",
             "maptoref", "maptoref_consensus", "maptoref_iter", "maptoref_topology",
             "mitoz", "mitoz_clade", "auto_members", "auto_next_block")
   mk <- function(name, assembler, clade = NA_character_, members = NA_character_) {
     r <- data.frame(assemble_opts = name, cpus = 4L, memory = 16L, getOrganelle = "-R 10",
                     seeds_db = "seeds.fa", labels_db = "labels.fa", assembler = assembler,
                     mitofinder_db = "db.gb", mitofinder = "--override", max_paths = 5L,
-                    max_scaffolds = 10L, min_assembly_length = 1000L, join_scaffolds = 1L,
+                    max_scaffolds = 10L, min_assembly_length = 1000L, join_scaffolds = 1L, keep_contigs = 0L,
                     maptoref_ref = "r.gb", maptoref_mapper = "bwa", maptoref = NA_character_,
                     maptoref_consensus = NA_character_, maptoref_iter = 1L,
                     maptoref_topology = "circular", mitoz = "", mitoz_clade = clade,
@@ -1012,4 +1012,21 @@ test_that("contigs line up on a GenBank reference with per-row states", {
   expect_equal(c(r$start, r$dir), c(6L, -1L))
   expect_false(p$rows[[4]]$placed)
   expect_equal(unname(auto_ref_refs(f$con, "S2", sh)), "R1")
+})
+
+test_that("assembly_files lists a sample's output files by parameter set, named by kind", {
+  d <- withr::local_tempdir()
+  mk <- function(...) {
+    f <- file.path(d, "S1", "assemble", ...)
+    dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
+    writeLines("x", f)
+  }
+  mk("mf", "S1_assembly_201.fasta"); mk("mf", "S1_all_contigs.fasta.gz"); mk("mf", "S1_all_contigs_info.txt")
+  mk("mf", "blast_ref_ACC", "ref.json"); mk("go", "assembler.log.txt"); mk("go", "S1_assembly_101_coverage.csv")
+  f <- assembly_files(d, "S1")
+  expect_identical(f$folder, c("go", "go", "mf", "mf", "mf"))
+  expect_setequal(f$kind, c("Assembler log", "Coverage", "All contigs", "All contigs: settings used", "Assembly"))
+  expect_false("ref.json" %in% f$file)
+  expect_true(all(file.exists(f$path)))
+  expect_equal(nrow(assembly_files(d, "nope")), 0L)
 })
