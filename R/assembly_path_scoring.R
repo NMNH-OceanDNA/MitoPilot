@@ -167,7 +167,7 @@ score_assembly_paths <- function(paths_df, cov_by_path = NULL, expected_len = NU
 .path_flags <- function(r, ref_len, th) {
   f <- character(0)
   if (!identical(tolower(r$topology), "circular")) f <- c(f, "not circular")
-  if (isTRUE(r$n_scaffolds > 1)) f <- c(f, sprintf("%d scaffolds (fragmented)", r$n_scaffolds))
+  if (isTRUE(r$n_scaffolds > 1)) f <- c(f, sprintf("%d contigs (fragmented)", r$n_scaffolds))
   if (is.finite(r$mean_depth) && r$mean_depth < th$low_depth) {
     f <- c(f, sprintf("low mean depth (%.0fx)", r$mean_depth))
   }
@@ -314,8 +314,8 @@ classify_conflict_block <- function(block, at_junction = FALSE,
       label = "Circularization artifact",
       advice = paste(
         "Differences clustered at the circular junction are usually cosmetic",
-        "(where the circle was cut into a linear sequence). Trimming to the",
-        "consensus or splicing either path is generally safe."
+        "(where the circle was cut into a linear sequence). Trim to consensus,",
+        "or use either path's bases for this block; both are generally safe."
       ),
       tools = c("splice", "majority")
     ))
@@ -328,7 +328,8 @@ classify_conflict_block <- function(block, at_junction = FALSE,
         "Substitution-only difference with no length change.",
         if (low_depth) "Depth is low, so evidence is weak; lean on the reference-consistent base."
         else "If both alleles have real read support this may be true heteroplasmy.",
-        "Use the IUPAC option to record both alleles, or splice/majority to pick one."
+        "Choose IUPAC ambiguity to record both alleles, or one path's bases or the",
+        "coverage-majority base to keep one."
       ),
       tools = if (low_depth) c("majority", "splice") else c("iupac", "majority", "splice")
     ))
@@ -340,7 +341,7 @@ classify_conflict_block <- function(block, at_junction = FALSE,
       advice = paste(
         "An insertion/deletion difference, typically in a repeat or homopolymer.",
         "Length is uncertain; prefer the path whose length matches close relatives",
-        "(reference). Splice that path's bases, or N-mask if truly unresolvable."
+        "(reference). Use that path's bases for this block, or mask with N if truly unresolvable."
       ),
       tools = c("splice", "majority", "nmask")
     ))
@@ -351,7 +352,7 @@ classify_conflict_block <- function(block, at_junction = FALSE,
       label = "Low-confidence region",
       advice = paste(
         "Coverage is low across paths here, so the evidence is weak either way.",
-        "Consider N-masking, or splice the reference-consistent path."
+        "Consider masking with N, or use the bases of the path that matches the reference."
       ),
       tools = c("nmask", "splice")
     ))
@@ -359,7 +360,7 @@ classify_conflict_block <- function(block, at_junction = FALSE,
   list(
     cause = "other",
     label = "Conflict",
-    advice = "Mixed difference. Inspect depth, error rate, and read support, then splice or mask.",
+    advice = "Mixed difference. Inspect depth, error rate, and read support, then use one path's bases or mask with N.",
     tools = c("splice", "majority", "nmask")
   )
 }

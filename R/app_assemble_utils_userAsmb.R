@@ -135,7 +135,8 @@ fetch_assemble_data_userAsmb <- function(session = getDefaultReactiveDomain()) {
     dplyr::relocate(output, view, .after = dplyr::last_col()) |>
     dplyr::relocate(blast_hits, .after = blast_accession) |>
     dplyr::relocate(paths_n, scaffolds_n, .after = scaffolds) |>
-    dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon)
+    dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon) |>
+    assemble_shape_join(db)
 }
 
 #' Wire up the shared behaviour of an Assemble options modal
@@ -524,7 +525,7 @@ find_mito_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()
               ns("find_min_aligned_fraction"),
               mp_help_label("Min. aligned fraction (0-1):", mp_help_bullets(
                 "Filters out NUMTs (mitochondrial copies in the nuclear genome).",
-                "A real mitochondrial contig is almost all mitochondrial; a nuclear scaffold with a NUMT aligns over only a small part of itself."
+                "A real mitochondrial contig is almost all mitochondrial; a nuclear contig with a NUMT aligns over only a small part of itself."
               )),
               width = "100%", min = 0, max = 1, step = 0.05,
               value = current$min_aligned_fraction %||% numeric(0)
@@ -588,7 +589,7 @@ mito_candidates_modal <- function(id, session = getDefaultReactiveDomain()) {
       size = "l",
       easyClose = TRUE,
       opts_help("Every contig the search considered, best first. 'Kept' contigs ",
-                "were carried forward as scaffolds of the assembly; the rest were ",
+                "were carried forward as the sample's contigs; the rest were ",
                 "dropped for the reason shown."),
       reactable::reactable(
         rows |>

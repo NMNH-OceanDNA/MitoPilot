@@ -240,10 +240,68 @@ run_failed_samples <- function(con, workflow, since, until = NA) {
     key <- if (tbl == "annotate" && all(c("path", "scaffold") %in% cols))
       "ID || '.' || path || '.' || scaffold" else "ID"
     note <- if (nt %in% cols) sprintf("COALESCE(%s, '')", nt) else "''"
+    if (tbl == "assemble" && "join_notes" %in% cols) note <- sprintf(
+      "COALESCE(NULLIF(join_notes, ''), %s)", note)
     until <- if (is.na(until)) 4e9 else as.numeric(until) + 1
     DBI::dbGetQuery(con, sprintf(
       "SELECT %s AS ID, %s AS note FROM %s WHERE %s = 3 AND time_stamp >= ? AND time_stamp <= ? ORDER BY ID",
       key, note, tbl, sw), params = list(floor(as.numeric(since)), until))
+  }, error = function(e) empty)
+}
+
+#' Samples whose contigs a run joined into a scaffold, and Successful samples
+#' where a join was attempted but gave no scaffold
+#'
+#' Same run window as `run_failed_samples()`. A joined sample shows the first
+#' line of its join note, or a plain statement when none is stored.
+#' @return list(joined, left), each data.frame(ID, note)
+#' @noRd
+run_join_samples <- function(con, since, until = NA) {
+  empty <- data.frame(ID = character(0), note = character(0), stringsAsFactors = FALSE)
+  out <- list(joined = empty, left = empty)
+  if (is.null(con) || length(since) == 0 || is.na(since)) return(out)
+  tryCatch({
+    if (!all(c("time_stamp", "join_notes") %in% DBI::dbListFields(con, "assemble"))) return(out)
+    until <- if (is.na(until)) 4e9 else as.numeric(until) + 1
+    a <- DBI::dbGetQuery(con, paste("SELECT ID, COALESCE(join_notes, '') AS note FROM assemble",
+      "WHERE assemble_switch = 2 AND time_stamp >= ? AND time_stamp <= ? ORDER BY ID"),
+      params = list(floor(as.numeric(since)), until))
+    if (nrow(a) == 0) return(out)
+    s <- assemble_shape(con, a$ID)
+    s <- s[match(a$ID, s$ID), , drop = FALSE]
+    has0 <- grepl("(^|; )(Scaffold|Consensus):", s$per_path)
+    joined <- grepl("(^|; )Scaffold:", s$per_path)
+    first <- vapply(strsplit(a$note, "\n"), function(l) {
+      l <- trimws(l)
+      if (any(nzchar(l))) l[nzchar(l)][1] else ""
+    }, "")
+    out$joined <- data.frame(ID = a$ID[joined], note = ifelse(nzchar(first[joined]), first[joined],
+      "The contigs were joined into a scaffold."), stringsAsFactors = FALSE)
+    keep <- !has0 & nzchar(first)
+    out$left <- data.frame(ID = a$ID[keep], note = first[keep], stringsAsFactors = FALSE)
+    out
+  }, error = function(e) out)
+}
+
+#' Successful samples a run left without a GenBank reference, with the reason
+#'
+#' Same run window as `run_failed_samples()`. Found by the `[blast]` and `[ref]`
+#' note tags; the reason is the tagged note's first sentence.
+#' @return data.frame(ID, note)
+#' @noRd
+run_noref_samples <- function(con, since, until = NA) {
+  empty <- data.frame(ID = character(0), note = character(0), stringsAsFactors = FALSE)
+  if (is.null(con) || length(since) == 0 || is.na(since)) return(empty)
+  tryCatch({
+    if (!all(c("time_stamp", "assemble_notes") %in% DBI::dbListFields(con, "assemble"))) return(empty)
+    until <- if (is.na(until)) 4e9 else as.numeric(until) + 1
+    a <- DBI::dbGetQuery(con, paste("SELECT ID, assemble_notes AS note FROM assemble",
+      "WHERE assemble_switch = 2 AND time_stamp >= ? AND time_stamp <= ?",
+      "AND (INSTR(assemble_notes, '[blast]') > 0 OR INSTR(assemble_notes, '[ref]') > 0) ORDER BY ID"),
+      params = list(floor(as.numeric(since)), until))
+    seg <- sub("^.*?\\[(blast|ref)\\]\\s*(No GenBank reference:\\s*)?", "", a$note, perl = TRUE)
+    a$note <- sub("\\. .*$", ".", seg)
+    a
   }, error = function(e) empty)
 }
 
@@ -288,6 +346,8 @@ run_report <- function(project, log, exit_status = NULL, how = NULL, con = NULL)
   started <- if (is.na(f$started)) run_base_time(base) else f$started
   bad <- run_failed_samples(con, workflow, started, f$ended)
   n_t <- nrow(f$tasks); n_s <- nrow(bad)
+  jn <- if (workflow == "assemble") run_join_samples(con, started, f$ended) else NULL
+  noref <- if (workflow == "assemble") run_noref_samples(con, started, f$ended) else NULL
   fsamples <- sample_last_task(f$attempts, bad$ID, bad$note, units = workflow == "annotate")
   cnt <- function(k) sum(f$stats[k], na.rm = TRUE)
 
@@ -317,6 +377,8 @@ run_report <- function(project, log, exit_status = NULL, how = NULL, con = NULL)
   samples <- if (n_s == 0) character(0) else c("",
     "Failed samples (sample | note):",
     sprintf("%s | %s", bad$ID, ifelse(nzchar(bad$note), bad$note, "-")))
+  join_sec <- function(x, head) if (is.null(x) || nrow(x) == 0) character(0) else
+    c("", head, sprintf("%s | %s", x$ID, x$note))
   text <- c("MitoPilot run report",
     paste("Project:  ", project),
     sprintf("Workflow:  %s (%s), run %s", workflow, meta$entry, f$run %|NA|% "unnamed"),
@@ -333,7 +395,10 @@ run_report <- function(project, log, exit_status = NULL, how = NULL, con = NULL)
       cnt("succeeded"), cnt("cached"), cnt("ignored"), cnt("retries"), cnt("aborted")),
     paste("Samples:  ", length(f$samples)),
     if (!is.na(f$error)) paste("Error:    ", f$error),
-    tasks, samples)
+    tasks, samples,
+    join_sec(jn$joined, "Joined into a scaffold (sample | note):"),
+    join_sec(jn$left, "Not joined (sample | reason):"),
+    join_sec(noref, "No GenBank reference (sample | reason):"))
   list(meta = meta, text = paste(text, collapse = "\n"), tasks = f$tasks, samples = fsamples)
 }
 

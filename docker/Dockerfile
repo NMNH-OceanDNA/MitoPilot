@@ -127,10 +127,14 @@ RUN mamba create -y -n mitoz -c conda-forge -c bioconda mitoz=3.6 && \
     mamba clean -afy
 ENV MITOZ_ETE_DIR=/opt/etetoolkit
 
+# BH 1.93 breaks the Boost patch bundled in BiocParallel 1.44
+RUN R -e 'remotes::install_version("BH", "1.90.0-1", repos = "https://cloud.r-project.org", upgrade = "never")'
+
 # Install MitoPilot — kept last so R code edits only invalidate this layer
 COPY docker/MitoPilot_*.tar.gz /pkg.tar.gz
 RUN R -e 'remotes::install_local("/pkg.tar.gz",upgrade="never")'
 RUN rm /pkg.tar.gz
+RUN Rscript -e 'library(MitoPilot)'
 
 # Default Reference DBs
 # not needed for >= v1.3.0, since dbs are downloaded directly from GitHub

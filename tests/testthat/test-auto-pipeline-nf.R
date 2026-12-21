@@ -254,6 +254,7 @@ test_that("the run's end picks identical single-contig results, and only those",
       sequence = c("AACCGGTA", "CCGGTAAA", third)
     ))
     DBI::dbExecute(f$con, "UPDATE auto_candidates SET status = 'ok', time_stamp = 5")
+    DBI::dbExecute(f$con, "UPDATE assemble SET assemble_notes = 'x; [blast] No GenBank reference: none.' WHERE ID = 'S2'")
     DBI::dbDisconnect(f$con)
     file.copy(app_sys("nextflow", "lib"), d, recursive = TRUE)
     writeLines("plugins {\n id 'nf-sqldb@0.5.0'\n}", file.path(d, "nextflow.config"))
@@ -278,6 +279,8 @@ test_that("the run's end picks identical single-contig results, and only those",
   expect_identical(r$a$auto_pick, "default")
   expect_equal(c(r$a$paths, r$a$scaffolds), c(1L, 1L))
   expect_match(r$a$assemble_notes, "GetOrganelle selected automatically")
+  # a sample with no GenBank reference keeps that note
+  expect_match(r$a$assemble_notes, "automatically; [blast] No GenBank reference: none.", fixed = TRUE)
   expect_identical(r$paths, 101L)
   expect_true(r$copied)
   r <- run("AACCGGTT")

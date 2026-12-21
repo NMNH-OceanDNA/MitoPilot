@@ -56,7 +56,7 @@ opened here; DB writes are done in Groovy (see scaffold_join_workflow.nf).
 }
 \details{
 Every exit also writes `join_status.txt` ("joined", "declined" when the join
-ran and refused, or "skipped" when it is toggled off) and `join_note.txt` (a
-reason for "declined", empty otherwise), so the workflow can tell each of
+ran and refused, or "skipped" when it is toggled off) and `join_note.txt` (the
+join note, the reason for "declined", or empty for "skipped"), so the workflow can tell each of
 those apart from a crashed task, which writes neither file.
 }

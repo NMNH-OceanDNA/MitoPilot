@@ -4,7 +4,7 @@
 # assembler step in user-assemble mode).
 ASSEMBLE_COL_GROUPS_USERASMB <- list(
   Options  = c("pre_opts", "find_mito_opts", "circularize_opts", "blast_opts"),
-  Stats    = c("trimmed_reads", "mean_length", "topology", "length",
+  Stats    = c("trimmed_reads", "mean_length", "topology", "length", "shape_tags",
                "ambiguous_bases", "paths_n", "scaffolds_n"),
   BLAST    = c("blast_accession", "blast_hits", "blast_ref_status", "blast_species",
                "blast_lineage", "blast_pident", "blast_qcovs"),
@@ -36,6 +36,9 @@ assemble_ui_userAsmb <- function(id) {
                        width = "140px"),
       mp_filter_picker(ns("state_filter"), "State:", mp_state_choices("assemble"),
                        width = "150px"),
+      mp_filter_picker(ns("shape_filter"), mp_help_label("Assembly:", assemble_shape_help()$filter),
+                       ASSEMBLE_SHAPE_CHOICES,
+                       width = "200px"),
       shinyWidgets::airDatepickerInput(
         inputId     = ns("date_filter"),
         label       = "Updated between:",
@@ -132,6 +135,10 @@ assemble_server_userAsmb <- function(id) {
     observeEvent(input$lock_filter, {
       lock_filter_rv(input$lock_filter %||% character(0))
     }, ignoreNULL = FALSE, ignoreInit = TRUE)
+    shape_filter_rv <- reactiveVal(unname(ASSEMBLE_SHAPE_CHOICES))
+    observeEvent(input$shape_filter, {
+      shape_filter_rv(input$shape_filter %||% character(0))
+    }, ignoreNULL = FALSE, ignoreInit = TRUE)
     state_filter_rv <- reactiveVal(MP_STATE_CODES[["assemble"]])
     observeEvent(input$state_filter, {
       state_filter_rv(input$state_filter %||% character(0))
@@ -156,13 +163,17 @@ assemble_server_userAsmb <- function(id) {
       hidden_grp   <- setdiff(names(ASSEMBLE_COL_GROUPS_USERASMB), col_groups_rv())
       hidden_lock  <- setdiff(unname(ASSEMBLE_LOCK_CHOICES), lock_filter_rv())
       hidden_state <- setdiff(MP_STATE_CODES[["assemble"]], state_filter_rv())
+      shown_shape  <- shape_filter_rv()
       # Scope to THIS module's table so rules don't hit the shared mp-lock /
       # mp-state / mp-grp classes on the annotate, export, and assemble tables.
       sel <- paste0("#", ns("table"), " ")
       rules <- c(
         if (length(hidden_grp))   paste0(sel, ".mp-grp-",   hidden_grp,   " { display: none !important; }"),
         if (length(hidden_lock))  paste0(sel, ".mp-lock-",  hidden_lock,  " { display: none !important; }"),
-        if (length(hidden_state)) paste0(sel, ".mp-state-", hidden_state, " { display: none !important; }")
+        if (length(hidden_state)) paste0(sel, ".mp-state-", hidden_state, " { display: none !important; }"),
+        if (length(shown_shape) < length(ASSEMBLE_SHAPE_CHOICES))
+          paste0(sel, ".rt-tr", paste0(":not(.mp-shape-", shown_shape, ")", collapse = ""),
+                 ".mp-shaped { display: none !important; }")
       )
       if (length(rules) == 0) return(NULL)
       tags$style(HTML(paste(rules, collapse = "\n")))
@@ -197,7 +208,8 @@ assemble_server_userAsmb <- function(id) {
           rowClass = JS("function(rowInfo) {
             if (!rowInfo || !rowInfo.values) return '';
             return 'mp-lock-' + rowInfo.values['assemble_lock'] +
-                   ' mp-state-' + rowInfo.values['assemble_switch'];
+                   ' mp-state-' + rowInfo.values['assemble_switch'] +
+                   ' mp-shaped ' + (rowInfo.values['shape_class'] || 'mp-shape-other');
           }"),
           theme = reactable::reactableTheme(
             headerStyle = list(
@@ -369,6 +381,14 @@ assemble_server_userAsmb <- function(id) {
               filterable = FALSE,
               html = TRUE,
               cell = rt_scaffold_lengths()
+            ),
+            shape_tags = colDef(
+              show = TRUE, class = .grp("shape_tags"), headerClass = .grp("shape_tags"),
+              minWidth = 150,
+              name = mp_col_name("shape_tags"),
+              header = mp_col_header("shape_tags"),
+              filterable = FALSE,
+              html = TRUE
             ),
             ambiguous_bases = colDef(
               show = TRUE, class = .grp("ambiguous_bases"), headerClass = .grp("ambiguous_bases"),
@@ -552,7 +572,8 @@ assemble_server_userAsmb <- function(id) {
       sel <- reactable::getReactableState("table", "selected")
       if (is.null(sel) || length(sel) == 0) return(sel)
       visible <- as.character(rv$data$assemble_lock)   %in% lock_filter_rv() &
-                 as.character(rv$data$assemble_switch) %in% state_filter_rv()
+                 as.character(rv$data$assemble_switch) %in% state_filter_rv() &
+                 assemble_shape_keep(rv$data$shape_class, shape_filter_rv())
       intersect(sel, which(visible))
     })
 
@@ -571,7 +592,8 @@ assemble_server_userAsmb <- function(id) {
       vis <- filtered_data()
       shown <- sum(
         as.character(vis$assemble_lock) %in% lock_filter_rv() &
-          as.character(vis$assemble_switch) %in% state_filter_rv()
+          as.character(vis$assemble_switch) %in% state_filter_rv() &
+          assemble_shape_keep(vis$shape_class, shape_filter_rv())
       )
       assemble_table_status(shown, nrow(rv$data), length(selected()))
     })
@@ -587,11 +609,12 @@ assemble_server_userAsmb <- function(id) {
     # they never persist in reactable's state to reappear when later revealed.
     observeEvent(
       list(reactable::getReactableState("table", "selected"),
-           lock_filter_rv(), state_filter_rv()), {
+           lock_filter_rv(), state_filter_rv(), shape_filter_rv()), {
       sel <- reactable::getReactableState("table", "selected")
       if (is.null(sel) || length(sel) == 0) return()
       visible <- as.character(rv$data$assemble_lock)   %in% lock_filter_rv() &
-                 as.character(rv$data$assemble_switch) %in% state_filter_rv()
+                 as.character(rv$data$assemble_switch) %in% state_filter_rv() &
+                 assemble_shape_keep(rv$data$shape_class, shape_filter_rv())
       keep <- intersect(sel, which(visible))
       if (length(keep) != length(sel)) {
         reactable::updateReactable("table", selected = keep)
@@ -1220,7 +1243,7 @@ assemble_server_userAsmb <- function(id) {
     })
 
     # CSV Export ----
-    .export_cols_drop <- c("output", "view", "blast_hits", "poor_blast_ref")
+    .export_cols_drop <- c("output", "view", "blast_hits", "poor_blast_ref", "shape_tags", "shape_class")
 
     observe({
       shinyjs::toggleState("export_selected", condition = length(selected()) > 0)
@@ -1233,6 +1256,7 @@ assemble_server_userAsmb <- function(id) {
         rv$data |>
           dplyr::slice(selected()) |>
           dplyr::select(-dplyr::any_of(.export_cols_drop)) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )
@@ -1242,6 +1266,7 @@ assemble_server_userAsmb <- function(id) {
       content = function(file) {
         rv$data |>
           dplyr::select(-dplyr::any_of(.export_cols_drop)) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )

@@ -1,106 +1,584 @@
 ---
 title: "Difficult assemblies"
-output: rmarkdown::html_vignette
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 2
 vignette: >
   %\VignetteIndexEntry{Difficult Assemblies}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-Assembly does not always produce one clean, circular mitogenome. A single sample
-can yield several **assembly paths**, and a path can be broken into several
-**scaffolds**. MitoPilot keeps every retained path and scaffold rather than
-discarding them silently, and gives you tools to decide what each one represents
-before annotation and export.
+<style>
+.alert {
+  border-left: 5px solid;
+  padding: 10px;
+  margin: 10px 0;
+  border-radius: 5px;
+}
+.alert-tip { border-color: #28A745; background-color: #E9F7EF; }
+.alert-note { border-color: #007BFF; background-color: #EBF5FF; }
+.alert-warning { border-color: #FFC107; background-color: #FFF9E6; }
+.alert-danger { border-color: #DC3545; background-color: #F8D7DA; }
+strong { font-weight: bold; }
+img { max-width: 100%; border: 1px solid #ddd; border-radius: 4px; }
+.figure { margin: 1.2em 0; }
+.figure .caption, p.caption {
+  font-size: 0.82em;
+  line-height: 1.35;
+  color: #6c757d;
+  font-style: italic;
+  margin-top: 0.4em;
+}
+</style>
+
+A sample that assembles into several contigs or several paths is a normal
+outcome, not a failure. Assembly does not always produce one clean, circular
+mitogenome: a single sample can yield several **assembly paths** (alternative
+versions of the same genome), and a path can be broken into several
+**contigs**. MitoPilot keeps every retained path and contig rather than
+discarding them silently. This page shows how to find these samples and how to
+decide what each sequence represents before annotation and export.
 
 What you see depends partly on the assembler. MitoPilot can assemble with
 [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) (the default),
 [MitoFinder](https://github.com/RemiAllio/MitoFinder),
-[MitoZ](https://github.com/linzhi2013/MitoZ), or MapToRef, set by the
-`assembler` option at project setup (see
+[MitoZ](https://github.com/linzhi2013/MitoZ), or MapToRef. The `assembler`
+argument you give when creating a project sets the method of its default
+parameter set, and you can switch any sample to another method later in its
+method's tab of the Assembly options window (see
 [choosing an assembly method](Assembly-Methods.html)). GetOrganelle explores an assembly graph
 and can return several alternative **paths** through it, each possibly split
-into scaffolds. MitoFinder returns a **single path**, but can still report
-several **scaffolds** when it recovers more than one mitochondrial contig, and
-MitoZ behaves the same way. MapToRef also returns one path. N runs in it mark
+into several contigs. MitoFinder returns a **single path**, but that path can
+hold several **contigs** when it recovers more than one mitochondrial sequence,
+and MitoZ behaves the same way. MapToRef also returns one path. N runs in it mark
 regions the reads did not cover. Against a reference from a different order, most of the product can
 be N (the test samples came out 60 to 75 percent N against a zebrafish
 reference) and a note says the reference may be too divergent; use a closer
 reference or a de novo assembler. Mapping cannot see rearrangements, so
 cross-check a MapToRef result against a de novo assembly before trusting gene
 order. The strategies below apply the same way regardless of which assembler
-produced the sequences.
+produced the sequences. If you are not sure which assembler suits your data, you can run several on the same samples from the start and compare their results side by side; see [comparing assembly methods](Multi-Method.html).
 
 The right strategy depends on what the extra sequences actually are, and the two cases have different biological meanings:
 
 - **Multiple paths** are usually *competing reconstructions of the same genome*
   from one tangled assembly graph. You want a single answer, so you resolve them
   down to one.
-- **Multiple scaffolds** in one path are *pieces*, and they can mean different
-  things. They may be fragments of one genome that an incomplete assembly failed
+- **Multiple contigs** in one path can mean different things. They may be
+  parts of one genome that an incomplete assembly failed
   to connect; they may be genuinely separate molecules that belong together, as
   in a naturally multi-chromosome mitogenome; or they may be unrelated sequence,
-  such as contamination or a [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment). 
-  Fragments of the same mitogenome should be joined, while separate molecules should be kept apart.
+  such as contamination or a [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment).
+  Contigs from the same mitogenome should be joined into a scaffold, while separate molecules should be kept apart.
 
-Each retained `(path, scaffold)` combination becomes its own row in the Annotate
-module and is annotated and validated independently. The number of paths and
-scaffolds kept per sample is capped by the **Max assembly paths** and **Max
-scaffolds** assembly options (default 10 each); samples above that threshold will not
-be allowed to proceed to annotation.
+Each contig that is kept becomes its own row in the Annotate
+module and is annotated and validated independently. The number of paths per
+sample, and of contigs per path, is capped by the **Max assembly paths** and **Max
+contigs** assembly options (default 10 each); samples above either limit are
+marked Failed and do not go on to annotation.
+
+<div class="alert alert-note">
+<strong>Terms.</strong>
+<ul>
+<li>A <strong>contig</strong> is any assembled sequence.</li>
+<li>A <strong>path</strong> is one alternative assembly of a sample. In practice
+only GetOrganelle returns more than one.</li>
+<li>A <strong>scaffold</strong> is only what MitoPilot builds by joining a
+sample's contigs.</li>
+<li>A <strong>consensus</strong> is the single sequence made from several paths
+with <strong>Trim to consensus</strong> or <strong>Build resolved assembly</strong>.</li>
+<li>The <strong>GenBank reference</strong> is the published mitogenome that a
+sample's BLAST search matched. Joining uses it to put contigs in order and to
+estimate the gaps between them.</li>
+<li>A <strong>BLAST hit</strong> is the GenBank record that a contig or path
+best matches in that search. Contigs from one mitogenome normally share the
+same hit.</li>
+<li>The <strong>topology</strong> says whether a sequence is circular (a
+complete circle) or linear.</li>
+<li><strong>Flags</strong> is a column in the Assembly details window that
+names the problems MitoPilot found for each path.</li>
+</ul>
+</div>
+
+Two windows come up often below. The **Assembly options** window opens when
+you click the parameter set's name in a sample's **Assembly Opts.** column. It
+has one tab per assembly method; tick **Edit** in a tab to change its settings,
+then click **Save**. Saving a changed set sets every sample that uses it back
+to Ready to run, and is refused while a locked sample uses the set. The **Assembly details** window opens with the button in the
+**Details** column, at the right end of a sample's row in the Assemble table.
+
+## Finding these samples
+
+Three things in the Assemble table point you to samples with several contigs
+or paths.
+
+**The Contigs and Paths column** tags every sample whose assembly is in
+several contigs or paths, and every scaffold or consensus MitoPilot built.
+Hover a tag for an explanation. Ignored contigs and paths are not
+counted, so the tags change as you ignore them. The column belongs to the
+**Stats** group of the **Columns:** picker.
+
+| Tag | What it means |
+|---|---|
+| no tag | One contig in one path. Samples listed under **Other** in the filter below carry no tag either. |
+| "3 contigs" | One path in 3 contigs. |
+| "2 paths" | The assembler gave 2 paths, each one contig. |
+| "2 paths" and "fragmented" | Several paths, and at least one of them is in several contigs. Hover "fragmented" for the count in each path. |
+| "scaffold of 3 contigs" | MitoPilot joined 3 contigs into a scaffold. A scaffold with no join note on record is tagged just "scaffold". |
+| "consensus" | A consensus built in MitoPilot from several paths. |
+
+**The Assembly: filter** above the table shows only the samples you want to
+work on. Tick any of:
+
+- **Single contig or scaffold**: one contig, a scaffold MitoPilot built by
+  joining contigs, or a consensus built from several paths.
+- **Fragmented**: at least one path is in several contigs.
+- **Multiple paths**: the assembler gave more than one version of the genome.
+- **Other**: no assembly yet, failed, or a multi-method sample with no result
+  picked. Every sample whose state is not Success is listed here.
+
+A sample that is both fragmented and has several paths shows under either
+choice. To see only single-contig results, open the filter, click **None**, and
+tick **Single contig or scaffold**. That choice also lists scaffolds and
+consensus sequences; they carry a tag in **Contigs and Paths**, and single
+contigs do not.
+
+<!-- FIGURE PENDING: get-started/assemble-table-shapes.png
+![Assemble table with the Assembly: filter open and the Contigs and Paths column tagging samples "scaffold of 3 contigs", "2 contigs", and "2 paths"](figures/get-started/assemble-table-shapes.png)
+-->
+
+**The Scaffold notes column** (in the **Notes** group of the **Columns:**
+picker) says what happened when MitoPilot tried to join a sample's contigs:
+how a scaffold was built, or why the contigs were left separate. The note
+wraps inside the cell, and only as much of it as fits on two lines of the cell
+is shown; hover the cell to read the whole note. See
+[reading a join note](#reading-a-join-note).
+
+<!-- FIGURE PENDING: get-started/scaffold-notes-cell.png
+![Scaffold notes column showing the start of the notes, cut to two lines of the cell, for a joined sample and for a sample whose contigs were left separate](figures/get-started/scaffold-notes-cell.png)
+-->
+
+A sample with several contigs or paths is still a **Success**, and ignoring
+contigs or deleting a scaffold does not mark it Failed.
 
 ## Resolving multiple paths
 
 Multiple paths come only from GetOrganelle; MitoFinder, MitoZ, and MapToRef
-always return a single path. When a GetOrganelle sample assembles into more than one path, it is flagged
-in the Assemble module ("Unable to resolve single assembly from reads"). Open the
-assembly details to see each path. Because the paths are alternative hypotheses
-about one genome, you should reduce them to a single assembly before continuing.
-There are two ways to do this.
+always return a single path. When a GetOrganelle sample assembles into more
+than one path, its notes say "Assembler found 2 alternative versions of the
+genome (paths). Review and keep one." Open its Assembly details window. The table lists
+each contig with its path number, and the line "This sample has more than one
+assembly path." links to the in-app help page **choosing an assembly path**,
+which explains the usual causes (repeats, heteroplasmy, a NUMT or
+contamination, and where the circle was cut) and gives a checklist. The
+**Flags** column names the problems MitoPilot found for each path, such as
+"not circular", "uneven coverage", or "BLAST hit differs from sibling paths
+(possible NUMT/contaminant)". It does not choose a path for you.
 
-**Ignore the extras.** If one path is clearly the correct mitogenome, use the
-ignore buttons to drop the others. Only the remaining path advances to
-annotation.
+Because the paths are alternative hypotheses about one genome, reduce them to
+a single assembly before continuing. There are two ways.
 
-**Build a consensus (Path 0).** When the paths disagree only in a few regions,
-use **Trim to consensus** to reconcile them into a single sequence. MitoPilot
-aligns the paths, and for each block where they conflict you choose which path to
-use (or mask with ambiguity codes).
-The result is saved as **Path 0**, a single edited assembly that supersedes the
-alternatives.
+**Keep one path.** If one path is clearly the correct mitogenome, click the
+circle in the **Ignore** column on each of the others (an X appears in it).
+Ignored paths are not annotated. Then lock the sample. If you lock it with
+several paths still in use, each one is annotated, but export refuses a sample
+with more than one path (see [exporting](#exporting)).
 
-Either way, the sample arrives at annotation as one assembly.
+**Build a consensus.** When the paths disagree only in a few regions, click
+their rows in the table to select two or more, then click **Align** at the
+bottom of the window. MitoPilot aligns the paths, lists each block where they
+conflict with its likely cause, and shows read depth, error rate, and read
+support around it. Two tools then make one sequence from them, a
+**consensus**:
 
-## Joining or separating scaffolds
+- **Trim to consensus** keeps only the longest region where all the selected
+  paths agree and discards everything outside it, including the conflicting
+  ends. Use it only when the paths disagree at their ends. It asks you to
+  confirm first.
+- **Build resolved assembly** keeps the whole genome. For each conflict block
+  you choose "Use one path's bases (splice)", "Coverage-majority base",
+  "IUPAC ambiguity (SNP only)", or "Mask with N"; blocks you leave unset are
+  masked with N. The **Base path** you pick supplies the regions where the
+  paths agree. If the result holds ambiguity codes or Ns, MitoPilot says so
+  and adds a warning to the sample's notes, because annotation tools such as
+  MITOS handle them poorly.
 
-A single path split across several scaffolds is handled in the assembly details
-as well. If the scaffolds are pieces of one fragmented mitogenome, join them; if
-they are separate molecules that genuinely coexist, keep them apart.
+Both then ask you to confirm the topology, and to choose a BLAST hit when the
+paths have different ones. The consensus is saved as a new row numbered 0 in
+the **Path** and **Contig** columns, the original paths are kept but marked
+ignored, and the sample is locked. The Assemble table tags it "consensus".
+**Delete consensus** in the details window removes it, brings the paths back,
+and unlocks the sample.
 
-**Join scaffolds (Path 0).** For any single-path sample with more than one
-scaffold, the assembly details window offers a *"Join scaffolds into one
-assembly"* editor. The reference-guided layout (**Re-map to reference**) orders and orients the scaffolds
-against a chosen BLAST reference; you can override the order and orientation and
-mark the assembly circular, then **Build joined assembly (Path 0)**. If the
-scaffolds carry different BLAST hits, MitoPilot warns you, because joining
-unrelated sequences produces poor overlaps and an unreliable assembly.
+**Several paths, some of them in several contigs.** Neither tool applies here:
+joining needs a single path, and **Align** only compares paths that are each
+one contig. The details window says so. To annotate such a sample, ignore all
+but one contig. Re-running it at a [lower read depth](#reducing-read-depth)
+may also give a cleaner assembly.
 
-The **Automatically join multi-scaffold assemblies (Path 0)** checkbox in the assembly options window is a separate, optional convenience rather
-than a switch for the editor. When it is enabled, the pipeline builds Path 0
-*automatically* during assembly for eligible samples, but only when their
-scaffolds map to the same reference, so you do not have to join each fragmented
-sample by hand. It is off by default. Leave it off when your samples may be
-naturally multipartite or contaminated (see below), so their scaffolds are kept
-separate rather than auto-joined.
+## Joining contigs into a scaffold
 
-**Keep them separate.** Not every fragmented sample should be joined. Some
-mitogenomes are naturally **multipartite**, with the genes distributed across
-several small circular or linear chromosomes, and those
-scaffolds are separate molecules of one real genome that must not be concatenated.
-Other times the scaffolds are unrelated: contamination, a [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment), or distinct
-heteroplasmic variants. In all of these cases, leave the scaffolds separate. Each
-is annotated and validated on its own, so a single-copy gene present once per
-molecule is not mistaken for a duplicate, and each is exported as its own record.
+Join a sample's contigs when they are parts of one genome: they match the same
+GenBank reference and sit one after another along it. Keep them apart when
+they are separate molecules or unrelated sequence (see
+[keeping contigs separate](#keeping-contigs-separate)). There are two ways to
+join: automatically during assembly, or by hand in the sample's details window.
+Both write a [join note](#reading-a-join-note).
+
+### Automatically, during assembly
+
+Tick **Automatically join contigs into a scaffold** in the Assembly options
+window. Each method's tab has its own tick box, so set it in the tab of every
+method your samples use. It is off by default. When it is on, the pipeline orders the contigs of
+a sample with one path in several contigs against its GenBank reference and
+joins them into a scaffold, but only when:
+
+- the contigs' BLAST hits all name the same GenBank reference (a contig with no
+  hit does not count against this), and
+- every gap between neighboring contigs can be estimated from that reference.
+
+Otherwise the contigs are left separate and **Scaffold notes** says why. A
+pipeline join closes the circle when the scaffold's two ends overlap, turns the
+circle to start where the GenBank reference starts, marks the contigs ignored
+(they are kept, not changed), and leaves the sample unlocked, so you can still
+check it before locking.
+
+Leave the option off when your samples may be naturally multipartite or
+contaminated, so their contigs are not joined without you looking first. In
+projects that start from your own assemblies, the option is set when you
+create the project (see
+[joining fragmented assemblies](Your-Own-Assemblies.html#joining-fragmented-assemblies)).
+Contigs cannot be joined in a multi-method sample until a result is picked.
+
+### By hand, in the Assembly details window
+
+For any sample with one path in several contigs, **Details** shows a **Join
+contigs into a scaffold** panel, whether or not the automatic join is on.
+During assembly the pipeline places each contig on the sample's GenBank
+reference. When it has done so, the window opens with the contigs already
+ordered by where they match the reference, and with the plot described below.
+When it has not, the contigs are listed in their own numbering with no plot,
+and **Re-map to reference** answers "Contigs not placed yet"; run Assembly
+again for the sample, then open the window again.
+
+![The Join contigs into a scaffold panel for a sample in three contigs](figures/get-started/scaffjoin-join-editor.png)
+
+- **Reference** lists the GenBank references the contigs matched. It starts on
+  the one best supported by the contigs (weighted by contig length and BLAST
+  identity). Choosing another orders the contigs against it.
+- **Circular**: tick it when the genome is circular, so the scaffold's two ends
+  are checked for an overlap and the repeated end is removed.
+- **Re-map to reference** orders the contigs again against the selected
+  reference. Your manual changes are lost.
+- **Contig layout (only ticked contigs go into the scaffold)** has one line per
+  contig: a tick box, how much of the contig matches the reference (for example
+  "Contig 2 (85% matched)"), an order number, and a **reversed** tick box. A
+  contig MitoPilot leaves out on its own is unticked, with the reason beside it:
+  "no match to the GenBank reference", "too little matches the GenBank
+  reference" (less than half of it, by default), "contained in contig 2", or
+  "covered by a longer contig". You can tick it back in.
+- The plot **Contigs placed on the GenBank reference** draws each contig as a
+  bar where it matches the reference, blue when it runs forward and red when it
+  is reversed. A hatched bar matches the reference in separate stretches, not
+  along its whole length. Click the plot to see the bases at that position.
+
+When the contigs match different GenBank references, the panel shows "Warning:
+the contigs match different GenBank references." Joining them may give poor
+overlaps and an unreliable scaffold, so **Build scaffold** stays
+greyed out until you tick "I understand the risk; allow joining anyway". Look
+at each contig's BLAST hit first.
+
+**Build scaffold** builds the scaffold from the layout. It is saved as a new
+row numbered 0 in the **Path** and **Contig** columns, its contigs are kept but
+marked ignored, and the sample is locked. The join note goes to **Scaffold
+notes**, and the sample's **Notes** get the short line "[Assembly edited:
+Joined 3 contigs into a scaffold.]". The Assemble table tags the sample
+"scaffold of 3 contigs" (or however many were joined). If a ticked contig is
+not placed on the reference, its gap cannot be estimated, and the build stops
+with "Cannot build the scaffold"; untick that contig to join the rest.
+
+A scaffold built by hand differs from a pipeline join in three ways: the circle
+is closed only when **Circular** is ticked, the circle is not turned to start
+where the GenBank reference starts, and the sample is locked.
+
+**Delete scaffold** removes the scaffold, brings back its contigs, unlocks the
+sample, and clears the join note. It works the same for a scaffold the pipeline
+built.
+
+**Redo join in pipeline** hands the join back to the pipeline: the sample is
+queued and joined again on the next update, using the GenBank reference and
+settings on record rather than the layout in the panel. The button then reads
+**Cancel queued pipeline join**. It is greyed out, with the reason below it,
+when the sample is locked, when **Automatically join contigs into a scaffold**
+is off for the sample's options, when the sample has no GenBank reference, or
+when its assembly files are not on disk.
+
+A sample with no GenBank reference cannot be joined at all; the panel then
+says "No GenBank reference for this sample." (see
+[samples with no GenBank reference](#samples-with-no-genbank-reference)).
+
+## Reading a join note
+
+Every join writes a note to **Scaffold notes**, one sentence group per line.
+Most lines just record what was done. The lines that need a look are those
+that ask you to do something (they contain "Check", "Look at", or "To fix
+it") and those
+that name a contig that was left out. A note that starts with "Not joined:" is
+an explanation of why the contigs stayed separate, not an error.
+
+A join comes about in one of two ways, and some lines below are written by
+only one of them. A **pipeline join** is made by the pipeline during
+assembly, when **Automatically join contigs into a scaffold** is on, or when
+you click **Redo join in pipeline**. A **join built by hand** is made with
+**Build scaffold** in the join panel of the Assembly details window.
+
+This is a real note, from the pipeline joining the test sample SCAFFJOIN:
+
+```
+Joined 3 contigs in this order: 1 (reversed), 2, 3.
+Between contigs 1 and 2: no overlap; gap of about 763 bp filled with Ns.
+Between contigs 2 and 3: no overlap; gap of about 547 bp filled with Ns.
+The scaffold has 2 gaps, holding 1,310 Ns in total (7.4% of the scaffold). Genes that fall in a gap cannot be annotated.
+```
+
+The same scaffold built by hand in the details window got one more line:
+
+```
+The scaffold contains Ns or ambiguity codes, which annotation tools such as MITOS handle poorly. Check the annotations near them.
+```
+
+The lines always come in this order: the join order, any contigs left out, one
+line for each pair of neighboring contigs, any lines about the circle, and the
+gaps. Below, every kind of line MitoPilot writes, with `<a>` and `<b>` standing
+for contig numbers and `<n>` and `<p>` for counts and percentages.
+
+### The join order
+
+- `Joined <n> contigs in this order: 1 (reversed), 2, 3.` The order is where
+  the contigs fall along the GenBank reference. "(reversed)" means the contig
+  was turned to the other strand to match the reference. Only contigs that
+  added sequence are counted.
+- `Only contig <a> was used, so nothing was joined.` Only one contig ended up
+  in the scaffold, for example because you ticked a single contig.
+
+### Contigs left out
+
+- `Contig <a> was left out.` or `Contigs <a> and <b> were left out.` Written
+  for a join built by hand, which does not record why a contig was left
+  unticked. The contig may be one you unticked, or one MitoPilot unticked for
+  you in the panel for one of the reasons below.
+- `Contig <a> was left out: it does not match the GenBank reference.`
+- `Contig <a> was left out: only <p>% of it matches the GenBank reference.`
+  Less than half of the contig matches (the default threshold).
+- `Contig <a> was left out: its sequence is already contained in contig <b>.`
+  Its place on the reference lies almost entirely inside that of a longer
+  contig.
+- `Contig <a> was left out: its sequence is already covered by a longer contig.`
+- `Check the BLAST hits of left-out contigs in the assembly details.` Written
+  once, after a contig left out for no or too little match.
+
+Only a pipeline join writes these reasons, and the "Check the BLAST hits"
+line. A join built by hand lists every unticked contig with the plain line at
+the top, whoever unticked it; the panel shows the reason beside each one.
+
+### Between two contigs
+
+- `Between contigs <a> and <b>: <n> bp overlap (<p>% match), merged.` The ends
+  of the two contigs overlap, and aligning them confirmed it. The shared bases
+  appear once in the scaffold. When the two contigs differ inside the overlap,
+  the same line goes on to say how each difference was settled:
+    - `The contigs differed at 1 position; the base with more reads was kept.`
+      (or `at <n> positions; the base with more reads was kept at each.`)
+    - `The contigs differed at <n> positions: the base with more reads was kept at <n>, <n> got an ambiguity code (coverage too even to choose), and <n> became N (too few reads). Check these bases near this junction.`
+      Parts with a count of zero are left out.
+    - `The overlap has <n> bp of insertions or deletions between the contigs, so the bases from contig <a> were kept there. Check this junction in the coverage plot.`
+- `Between contigs <a> and <b>: the GenBank reference suggests about <n> bp of overlap, but the contig ends do not match well enough to confirm it (best <p>% match). <n> bp were trimmed from the start of contig <b> so the sequence is not repeated. Check this junction against the GenBank reference.`
+  The "(best ... match)" part is missing when no match was found at all.
+- `Between contigs <a> and <b>: no overlap; gap of about <n> bp filled with Ns.`
+  See [how the gap size is estimated](#how-the-gap-size-is-estimated).
+- `Between contigs <a> and <b>: no overlap and no gap; joined end to end.`
+- `Contig <b> adds no new sequence: all of it overlaps contig <a>, so it was left out.`
+- `Contig <b> was left out. It maps to a region of the GenBank reference that contig <a> already covers, but its sequence differs from contig <a> there. It may be a nuclear copy (NUMT), contamination, or a repeat. Look at contig <b> before trusting this scaffold.`
+  The reference said the two contigs overlap, the overlap could not be
+  confirmed, and trimming it left nothing of contig `<b>`. Open the contig's
+  BLAST hit and coverage before you lock the sample; if it is a NUMT or a
+  contaminant, the scaffold without it is right.
+
+### The circle
+
+- `The scaffold's two ends overlap by <n> bp (<p>% match), so it was closed into a circle and the repeated end was removed.`
+  A pipeline join checks for this every time; a hand-built join only when
+  **Circular** is ticked.
+- `The scaffold's two ends overlap by <n> bp (<p>% match), but Circular was not ticked, so that sequence appears twice. To fix it, tick Circular and build again.`
+  Hand-built joins only.
+- `Marked circular as asked; the ends did not overlap, so nothing was removed.`
+  Hand-built joins only, with **Circular** ticked.
+- `The circle was turned to start where the GenBank reference starts (shifted <n> bp).`
+  Pipeline joins only.
+
+### The gaps
+
+- `The scaffold has no gaps.`
+- `The scaffold has 1 gap, holding <n> Ns (<p>% of the scaffold). Genes that fall in a gap cannot be annotated.`
+- `The scaffold has <n> gaps, holding <n> Ns in total (<p>% of the scaffold). Genes that fall in a gap cannot be annotated.`
+- `The scaffold contains Ns or ambiguity codes, which annotation tools such as MITOS handle poorly. Check the annotations near them.`
+  Hand-built joins only. It appears whenever the scaffold has any N, so every
+  hand-built scaffold with a gap gets it.
+
+### How the gap size is estimated
+
+For each pair of neighboring contigs, MitoPilot measures the distance on the
+GenBank reference between where the first contig's match ends and where the
+next one's begins. When the reference puts the two contigs close together (300
+bp apart or less, by default), it first checks whether their ends actually
+overlap and merges them if they do. Otherwise the gap is filled with that many
+Ns.
+
+The Ns are a placeholder, not sequence. Their number comes from the reference,
+not measured from your reads, so the true gap in your sample can be longer or
+shorter, especially in a region whose length varies, such as the control
+region. Against a distant GenBank reference the estimate tends to be too long,
+because the contigs' matches to the reference stop short of their real ends. GenBank accepts a gap when the number of Ns is its
+estimated length, and at export MitoPilot marks each one as a gap of estimated
+length (see
+[sequences containing unknown bases](Test-Project-Export.html#sequences-containing-unknown-bases)).
+A gap the reference cannot size at all, because a contig beside it does not
+match the reference, is never filled with a made-up number of Ns: the join is
+refused instead.
+
+### Notes for contigs that were not joined
+
+These leave the sample at **Success**, with its contigs separate. A real note,
+for the test sample MULTISCAFF with the automatic join on:
+
+```
+Not joined: the contigs match different GenBank references (NC_083028.1 and NC_083079.1), so they were left separate.
+Check each contig's BLAST hit in the assembly details; you can still join them there.
+```
+
+When a gap cannot be estimated:
+
+```
+Not joined: the gap between contigs <a> and <b> could not be estimated, because at least one of them does not match the GenBank reference.
+GenBank needs each gap's Ns to match its estimated length, so the contigs were left separate.
+They can be submitted as separate sequences under one BioSample, or joined without the unmatched contig in the assembly details.
+```
+
+With more than one such gap, the first line reads `Not joined: <n> gaps could
+not be estimated (between contigs <a> and <b>, and between contigs <a> and
+<b>), because at least one contig in each does not match the GenBank
+reference.`
+
+When the sample has no GenBank reference (written only when the automatic join
+is on):
+
+```
+Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.
+The reason is in the sample's Notes. The contigs can be locked and annotated as they are.
+```
+
+Two notes mean the join step itself went wrong, and they mark the sample
+**Failed**:
+
+- `Joining the contigs failed: the join task stopped without reporting a result.`
+  The next lines say where to look and how to retry.
+- `Contigs were not joined: an earlier step failed, so the join was missing <...>.`
+  followed by `Check this sample's assembly notes, then run the update again.`
+  The missing items are named, for example "the coverage statistics".
+
+## Keeping contigs separate
+
+Not every fragmented sample should be joined. Some mitogenomes are naturally
+**multipartite**, with the genes distributed across several small circular or
+linear chromosomes, and those contigs are separate molecules of one real genome
+that must not be concatenated. Other times the contigs are unrelated:
+contamination, a [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment), or distinct
+heteroplasmic variants. Contigs that match different GenBank references, or
+that are separated by a gap the reference cannot size, also stay separate. In
+all of these cases, leave the contigs unjoined: keep the automatic join off for
+these samples, or use **Delete scaffold** if one was built. Ignore any contig
+you do not want, then lock the sample.
+
+**At annotation**, each contig is its own row in the Annotate module and is
+annotated and validated on its own. A single-copy gene present once per
+molecule is therefore not mistaken for a duplicate, but genes that sit on the
+sample's other contigs are listed as **Missing** for that contig.
+
+**At export**, each contig becomes its own GenBank record. A sample with more
+than one record gets sequence IDs ending in the path and contig number, such as
+`ID_p1_c1` and `ID_p1_c2`, and export asks you to confirm before writing them;
+see [exporting](#exporting). GenBank accepts several sequences under one
+BioSample.
+
+## What the run report says
+
+After every Assemble run MitoPilot writes a run report. Open it with the **Run
+Reports** button in the Assemble toolbar, or with **Open Run Reports** in the
+"New run reports available" message that appears after a run, then click a run
+to read its report. Three sections cover joining:
+
+- **Joined into a scaffold**: samples of that run that now have a scaffold,
+  with the first line of each join note.
+- **Not joined**: samples of that run at Success that have no scaffold but do
+  have a **Scaffold notes** entry, with its first line.
+- **No GenBank reference**: samples of that run at Success that have no GenBank
+  reference, with the reason.
+
+A sample whose join step failed is listed under **Failed samples** instead,
+with its note. From a real run on the test project with the automatic join on:
+
+```
+Joined into a scaffold (sample | note):
+SCAFFJOIN | Joined 3 contigs in this order: 1 (reversed), 2, 3.
+
+Not joined (sample | reason):
+MULTISCAFF | Not joined: the contigs match different GenBank references (NC_083028.1 and NC_083079.1), so they were left separate.
+```
+
+From another run, where BLAST found no match for one sample and the reference
+downloads failed for two others:
+
+```
+Not joined (sample | reason):
+MULTISCAFF | Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.
+SCAFFJOIN | Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.
+
+No GenBank reference (sample | reason):
+MULTISCAFF | BLAST matched NC_083028.1, but its sequence could not be downloaded from NCBI.
+SCAFFJOIN | BLAST found no match in GenBank for any of this sample's contigs.
+SRR22396843 | BLAST matched NC_083079.1, but its sequence could not be downloaded from NCBI.
+```
+
+<!-- FIGURE PENDING: get-started/run-report-join.png
+![Run Reports window with an Assemble run selected, showing the Joined into a scaffold and Not joined sections of its report](figures/get-started/run-report-join.png)
+-->
+
+## Samples with no GenBank reference
+
+A sample can end its assembly without a GenBank reference in two ways: BLAST
+finds no match for any of its contigs, or BLAST finds a match but its sequence
+cannot be downloaded from NCBI and the project holds no saved copy of it. Such
+a sample ends at **Success**, and its **Notes** say which happened, after the
+tag `[blast]` or `[ref]`:
+
+```
+[blast] No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter.
+```
+
+```
+[ref] No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected.
+```
+
+The contigs are kept and can be locked and annotated as they are. They cannot
+be joined, neither by the pipeline nor by hand, because the join needs a
+reference to put them in order. The run report lists these samples under
+**No GenBank reference**, so a batch hit by an NCBI outage is easy to spot. A
+BLAST search that crashed is different: it marks the sample **Failed**, with a
+note starting "[blast] BLAST produced no output."
+
+<!-- SEARCH GENBANK AGAIN: passage to add -->
 
 ## Reducing read depth
 
@@ -182,14 +660,16 @@ If the slow search also finds nothing, check these, in order:
 
 Export behaves differently for the two cases, matching the biology.
 
-**Multiple scaffolds export as separate records.** A sample contributing more
-than one scaffold produces one GenBank record per scaffold. To keep SeqIDs unique
-within a submission, MitoPilot adds a suffix `ID_p<path>_s<scaffold>` (a
-sample with one assembly keeps its plain `ID`). Because a sample split across scaffolds
+**Multiple contigs export as separate records.** A sample contributing more
+than one contig produces one GenBank record per contig. To keep SeqIDs unique
+within a submission, MitoPilot adds a suffix `ID_p<path>_c<contig>` (a
+sample with one sequence keeps its plain `ID`). Earlier versions of MitoPilot
+wrote `_s<n>` in place of `_c<n>`, so a record already submitted under the old
+name will not match a new export by name. Because a sample split across contigs
 *could* instead be one fragmented genome, export asks you to confirm.
 
 **Multiple paths cannot be exported.** Exporting every path would submit several
 near-identical records for one specimen, so MitoPilot blocks export of any sample
 that still has more than one assembly path and will emit a warning message.
-Resolve by ignoring the extra paths or building a consensus Path 0, then
+Resolve by ignoring the extra paths or building a consensus, then
 export.

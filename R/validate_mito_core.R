@@ -370,7 +370,7 @@ validate_mito_core <- function(
     na = "", escape = "none"
   )
   readr::write_csv(
-    summary,
+    mp_output_names(summary),
     file.path(
       out_dir,
       stringr::str_replace(basename(annotations_fn), "_annotations_", "_summary_")

@@ -57,7 +57,7 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
                              THEN assemblies.blast_evalue ELSE NULL END'''
 
 params.sqlWriteAssemble =   'UPDATE assemble SET paths=?, scaffolds=?, length=?, topology=?, ' +
-                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL WHERE ID=?'
+                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL, join_notes=NULL WHERE ID=?'
 
 // Samples the app queued for a join-only redo (assemble.join_switch = 1). Read
 // separately from params.sqlRead because a redo sample sits at state 2 or 3 and
@@ -156,7 +156,8 @@ workflow COVERAGE_userAsmb_WRITE {
             }
             .groupTuple()
             .combine(min_len_summary, by: 0)        // append per-sample min_assembly_length
-            .map { id, paths_list, scaffolds_list, lengths_list, topos_list, min_assembly_length ->
+            .combine(run_blast_lookup, by: 0)
+            .map { id, paths_list, scaffolds_list, lengths_list, topos_list, min_assembly_length, run_blast ->
                 def max_paths      = paths_list.max()
                 def max_scaffolds  = scaffolds_list.max()
                 // Every contig is listed: de-duplicating hid a fragmented
@@ -173,17 +174,20 @@ workflow COVERAGE_userAsmb_WRITE {
                 if (max_scaffolds > 1) {
                     def n_passing = lengths_list.count { it >= (min_assembly_length as Integer) }
                     notes = (n_passing == 1)
-                        ? 'Output contains disconnected contigs'
-                        : 'Output contains disconnected contigs (fragmented)'
+                        ? "Assembly is in ${max_scaffolds} contigs; only 1 is long enough to keep."
+                        : "Assembly is in ${max_scaffolds} contigs."
                 }
                 if (max_paths > 1) {
-                    status = '3'
-                    notes  = 'Unable to resolve single assembly from reads'
+                    notes  = "Assembler found ${max_paths} alternative versions of the genome (paths)" +
+                        (max_scaffolds > 1 ? ", some in several contigs" : "") + ". Review and keep one."
                 }
                 if (max_len < (min_assembly_length as Integer)) {
                     status = '3'
-                    notes  = "All scaffolds below min assembly length (${min_assembly_length} bp)"
+                    notes  = "All contigs below the minimum assembly length (${min_assembly_length} bp)"
                 }
+                // BLAST off: no reference fetch will promote the sample, so finish it here
+                // (matches assemble_workflow.nf)
+                if (status == '4' && (run_blast as Integer) == 0) status = '2'
                 tuple(max_paths, max_scaffolds, length_str, topo_str, status, notes, params.ts, id)
             }
             .set { assemble_summary }

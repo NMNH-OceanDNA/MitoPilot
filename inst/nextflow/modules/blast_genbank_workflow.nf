@@ -1,31 +1,10 @@
 include {blast_genbank} from './blast_genbank.nf'
 
-// SQL fragment that returns assemble_notes with any segment starting with the
-// given tag (and a preceding '; ' if present) stripped. Used so each stage's
-// failure message can be idempotently replaced across re-runs instead of
-// accumulating duplicates on -resume.
-def stripTagSql(String tag) {
-    def lit = tag.replace("'", "''")
-    return "RTRIM(" +
-        "CASE WHEN INSTR(COALESCE(assemble_notes,''), '${lit}') > 0 " +
-            "THEN SUBSTR(COALESCE(assemble_notes,''), 1, INSTR(COALESCE(assemble_notes,''), '${lit}') - 1) " +
-            "ELSE COALESCE(assemble_notes,'') END" +
-    ", '; ')"
-}
-
-// SQL fragment that appends a tagged message to assemble_notes, after first
-// stripping any prior segment with the same tag.
-def appendTaggedNoteSql(String tag, String msg) {
-    def stripped = stripTagSql(tag)
-    def tagged = (tag + ' ' + msg).replace("'", "''")
-    return "CASE WHEN ${stripped} = '' THEN '${tagged}' ELSE ${stripped} || '; ${tagged}' END"
-}
-
 // Two distinct failure modes, distinguished by blast_genbank.nf:
 //   - blastNoOutputMsg: blast produced no output after all retries (connection / tool error).
 //   - blastNoHitMsg:    blast ran cleanly but found no significant hits (sentinel output).
 params.blastNoOutputMsg = "BLAST produced no output. Most often this is a legacy Entrez query that the local BLAST database cannot apply (open BLAST Options, check Edit, and tick Remote BLAST, which both applies the query and reveals the Entrez query field so it can be cleared, then click Update), bad additional blastn options, an unreadable local BLAST database, or, for a remote search, an NCBI connection or rate-limit failure. The blast_genbank task's error output is in its work directory (Work Directory browser). To retry, set this sample back to 'Ready to Assemble' (State button) and re-run the pipeline."
-params.blastNoHitMsg = "No significant BLAST hits found for this assembly. The assembly may be non-target, too fragmented, or from a taxon with no mitogenome in the reference database. If BLAST Options carries a taxon ID restriction, check that it names a clade the database actually contains."
+params.blastNoHitMsg = "No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter."
 
 // blast_accession_auto mirrors the automatic rank-1 hit so a later user override
 // of blast_accession can be flagged in the tables; set both from the same values.
@@ -63,23 +42,25 @@ params.sqlWriteBlastHitScaffold = '''INSERT INTO assemblies
       blast_evalue    = excluded.blast_evalue,
       time_stamp      = excluded.time_stamp'''
 params.sqlWriteAssembleSwitch = 'UPDATE assemble SET assemble_switch = ? WHERE ID = ? AND assemble_switch = 4'
+// Both put the bound message behind the [blast] tag, replacing an earlier
+// [blast] segment. Guarded WHERE
+// assemble_switch IN (3, 4): a row at 3 (the scaffold join can write 3 for a
+// sample whose coverage failed, in either commit order) still gets the note.
+// Both clear the previous run's reference so it cannot pass for this run's.
 // Connection / tool failure: blast produced no output file after all retries.
-// Both of these are guarded WHERE assemble_switch IN (3, 4), not '= 4'. A state 2
-// row is still protected exactly as before. A row already at 3 now still receives
-// the [blast] note and poor_blast_ref, because the scaffold join writes 3 for a
-// sample it never received, and the two sqlInsert operators commit in either
-// order. Both statements write 3 themselves, so landing on a 3 row is a no-op for
-// the state and adds only the diagnostic these statements own.
-params.sqlWriteBlastNoOutput = "UPDATE assemble SET " +
-    "assemble_switch = 3, " +
-    "assemble_notes = ${appendTaggedNoteSql('[blast]', params.blastNoOutputMsg)}, " +
-    "poor_blast_ref = 'failed' " +
+params.sqlWriteBlastNoOutput = "UPDATE assemble SET assemble_switch = 3, " +
+    "assemble_notes = COALESCE(NULLIF(RTRIM(SUBSTR(COALESCE(assemble_notes, ''), 1, " +
+    "INSTR(COALESCE(assemble_notes, '') || '[blast]', '[blast]') - 1), '; '), '') || '; ', '') || '[blast] ' || ?, " +
+    "poor_blast_ref = 'failed', blast_accession = NULL, blast_accession_auto = NULL, blast_species = NULL, " +
+    "blast_pident = NULL, blast_qcovs = NULL, blast_evalue = NULL, blast_lineage = NULL " +
     "WHERE ID = ? AND assemble_switch IN (3, 4)"
-// Genuine no-hit: blast ran cleanly but every path returned no significant hit.
+// Genuine no-hit on every path: Success with the note (promoted from 4 only).
 params.sqlWriteBlastNoHit = "UPDATE assemble SET " +
-    "assemble_switch = 3, " +
-    "assemble_notes = ${appendTaggedNoteSql('[blast]', params.blastNoHitMsg)}, " +
-    "poor_blast_ref = 'failed' " +
+    "assemble_switch = CASE WHEN assemble_switch = 4 THEN 2 ELSE assemble_switch END, " +
+    "assemble_notes = COALESCE(NULLIF(RTRIM(SUBSTR(COALESCE(assemble_notes, ''), 1, " +
+    "INSTR(COALESCE(assemble_notes, '') || '[blast]', '[blast]') - 1), '; '), '') || '; ', '') || '[blast] ' || ?, " +
+    "poor_blast_ref = NULL, blast_accession = NULL, blast_accession_auto = NULL, blast_species = NULL, " +
+    "blast_pident = NULL, blast_qcovs = NULL, blast_evalue = NULL, blast_lineage = NULL " +
     "WHERE ID = ? AND assemble_switch IN (3, 4)"
 params.sqlWriteAssemblyBlast = 'INSERT OR REPLACE INTO assembly_blast (ID, path, blast_opts, blast_accession, blast_species, blast_pident, blast_qcovs, blast_evalue, time_stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
 params.sqlDeleteAssemblyBlast = 'DELETE FROM assembly_blast WHERE ID = ? AND time_stamp != ?'
@@ -363,7 +344,7 @@ workflow BLAST_GENBANK {
         blast_in_split.ids
             .join(blast_out.succeeded, remainder: true)
             .filter { id, blast_flag, success_flag -> success_flag == null }
-            .map { id, blast_flag, success_flag -> tuple(id) }
+            .map { id, blast_flag, success_flag -> tuple(params.blastNoOutputMsg, id) }
             .sqlInsert(statement: params.sqlWriteBlastNoOutput, db: 'sqlite')
 
         // Parse each per-path BLAST result. blast outfmt is
@@ -456,19 +437,6 @@ workflow BLAST_GENBANK {
             }
             .set { blast_records }
 
-        // Genuine no-hit: every path for this ID returned 'NO HIT' (blast ran cleanly
-        // but found nothing significant). Distinct from the no-output connection failure
-        // above. Guarded WHERE assemble_switch = 4. NOTE: an ID with a mix of no-hit
-        // paths and connection-failed paths is treated as no-hit here (connection-failed
-        // paths emit no 'path' row); such mixed cases are rare and are flagged either way.
-        blast_records
-            .filter { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> kind == 'path' }
-            .map    { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> tuple(id, accession) }
-            .groupTuple()
-            .filter { id, accessions -> accessions.every { it == 'NO HIT' } }
-            .map    { id, accessions -> tuple(id) }
-            .sqlInsert(statement: params.sqlWriteBlastNoHit, db: 'sqlite')
-
         // Per-scaffold rows: update assemblies table
         blast_records
             .filter { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> kind == 'scaffold' }
@@ -514,11 +482,11 @@ workflow BLAST_GENBANK {
                 // The fallback is decided per PATH, so one sample can hold local
                 // and remote results at once. Their e-values come from search
                 // spaces three orders of magnitude apart and cannot be ranked
-                // against each other, so when any path searched locally, only
+                // against each other, so when any path found hits locally, only
                 // those candidates represent the sample. A remote-only path
                 // keeps its own per-scaffold hit, and its accession still
                 // reaches the reference fetch through allScaffs below.
-                def localItems = items.findAll { (it[4] ?: 0) == 0 }
+                def localItems = items.findAll { (it[4] ?: 0) == 0 && it[2] }
                 def candItems = localItems ?: items
                 def allCands = candItems.collectMany { it[2] ?: [] }
                 def allScaffs = items.collectMany { it[3] ?: [] }.unique()
@@ -552,6 +520,17 @@ workflow BLAST_GENBANK {
                 tuple(id, opts_id, ranked, (allScaffs ?: []).unique())
             }
             .set { sample_agg }  // (id, opts_id, ranked, [scaffAcc...])
+
+        // Genuine no-hit: every path was searched (sample_agg holds only complete
+        // samples) and none found anything. A sample with a crashed path never
+        // gets here, so it keeps the no-output write's Failed.
+        sample_agg
+            .filter { id, opts_id, ranked, scaffs -> !ranked }
+            .map { id, opts_id, ranked, scaffs ->
+                // so annotation does not compare it with an earlier run's reference
+                BlastRefs.clear("${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts_id}".toString())
+                tuple(params.blastNoHitMsg, id) }
+            .sqlInsert(statement: params.sqlWriteBlastNoHit, db: 'sqlite')
 
         // Candidate list for the SQL writes (samples with at least one candidate).
         sample_agg

@@ -78,6 +78,13 @@ class AutoPick {
         members.min { it.rank }
     }
 
+    // The note's [blast] or [ref] part (the sample has no GenBank reference) is kept after it
+    static String keepRefNote(String note, prev) {
+        def p = prev?.toString() ?: ''
+        def i = [p.indexOf('[blast]'), p.indexOf('[ref]')].findAll { it >= 0 }
+        i ? (note ? note + '; ' : '') + p.substring(i.min()) : note
+    }
+
     static void pick(conn, String id, Map m) {
         def tables = rows(conn, "SELECT name FROM sqlite_master WHERE type = 'table'").collect { it.name.toString() }
         def cols = { t -> rows(conn, "PRAGMA table_info(\"${t}\")").collect { it.name.toString() } }
@@ -92,10 +99,12 @@ class AutoPick {
             }
             def lens = rows(conn, 'SELECT length FROM assemblies WHERE ID = ? AND ignore = 0', [id])
                 .collect { it.length as Long }.sort().reverse()
+            def prev = rows(conn, 'SELECT assemble_notes AS n FROM assemble WHERE ID = ?', [id])
             exec(conn, 'UPDATE assemble SET paths = 1, topology = ?, length = ?, scaffolds = ?, assemble_notes = ?, ' +
                        'assemble_opts = ?, auto_pick = ? WHERE ID = ?',
                  [m.topology, lens ? lens.join(';') : null, lens.size(),
-                  "All methods gave identical results; ${m.assembler} selected automatically".toString(),
+                  keepRefNote("All methods gave identical results; ${m.assembler} selected automatically".toString(),
+                              prev ? prev[0].n : null),
                   m.set, m.set, id])
             conn.commit()
         } catch (Throwable e) {

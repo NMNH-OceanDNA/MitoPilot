@@ -213,7 +213,7 @@ test_that("Lock button: writes keep for every method of locked samples, toast co
   expect_true(all(is.na(ka_keep(r$con, "CH"))))
   expect_equal(r$said[1], paste("Choose methods to keep",
                                 "Not locked: CH. Open Compare and pick and choose which methods to keep for annotation."))
-  expect_equal(r$said[2], paste("2 samples locked - 5 assemblies will be annotated on the next update.",
+  expect_equal(r$said[2], paste("2 samples locked - 5 contigs will be annotated on the next update.",
                                 "2 multi-method samples went to Annotate with 5 kept results; compare and pick there."))
 })
 

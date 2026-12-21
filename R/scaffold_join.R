@@ -195,8 +195,8 @@ scaffold_hits_disagree <- function(scaffolds_df) {
 #' @param out_dir directory the join writes its outputs to.
 #' @param outcome "joined" (a joined scaffold was built), "declined" (ran and
 #'   deliberately did not join) or "skipped" (the join is toggled off).
-#' @param note human-readable reason, shown in the app's Assemble table. Only
-#'   "declined" carries one; the other outcomes write a truly empty file (zero
+#' @param note the join note ("joined") or reason ("declined"), shown in the
+#'   app's Scaffold notes column. "skipped" writes a truly empty file (zero
 #'   bytes, no trailing newline) so a size or nzchar test is enough downstream.
 #' @noRd
 write_join_outcome <- function(out_dir, outcome, note = "") {
@@ -213,9 +213,9 @@ write_join_outcome <- function(out_dir, outcome, note = "") {
 join_declined_note <- function(sc) {
   acc <- sc$blast_accession
   acc <- unique(acc[!is.na(acc) & nzchar(acc) & acc != "NO HIT"])
-  paste0("the scaffolds matched different reference mitogenomes (",
-         paste(acc, collapse = ", "),
-         "), so they were left separate for review")
+  paste0("Not joined: the contigs match different GenBank references (", and_list(acc),
+         "), so they were left separate.\n",
+         "Check each contig's BLAST hit in the assembly details; you can still join them there.")
 }
 
 #' Locate the minimap2 binary
@@ -669,7 +669,7 @@ ballooned_extent <- function(span, density, ref_len = NA_integer_, ref_end = NUL
 #'   extent that must not act as a container. Defaults to the widest observed
 #'   `ref_end` when not supplied.
 #' @return character vector (length `nrow(inc)`): `NA` for kept scaffolds, else a
-#'   `"subsumed by <container>"` reason string.
+#'   `"contained in contig <container>"` reason string.
 #' @noRd
 detect_subsumed <- function(inc, min_cover = 0.90, ref_len = NA_integer_) {
   n <- nrow(inc)
@@ -700,19 +700,25 @@ detect_subsumed <- function(inc, min_cover = 0.90, ref_len = NA_integer_) {
     # Name the LARGEST qualifying container, not whichever came first, so the
     # reason shown in the editor points at the scaffold actually carrying B.
     if (length(hits)) {
-      reason[b] <- paste0("subsumed by scaffold ", inc$scaffold[hits[which.max(span[hits])]])
+      reason[b] <- paste0(EXCLUDE_CONTAINED, inc$scaffold[hits[which.max(span[hits])]])
     }
   }
   # A scaffold that is itself being excluded must not be cited as a container.
   keep <- is.na(reason)
   if (any(!keep)) {
-    bad <- paste0("subsumed by scaffold ", inc$scaffold[!keep])
+    bad <- paste0(EXCLUDE_CONTAINED, inc$scaffold[!keep])
     orphan <- !is.na(reason) & reason %in% bad
-    reason[orphan] <- sub("^subsumed by scaffold .*$",
-                          "subsumed (container also excluded)", reason[orphan])
+    reason[orphan] <- EXCLUDE_COVERED
   }
   reason
 }
+
+# Reasons a contig is left out of an automatic layout; shown beside the row in
+# the join editor and turned into sentences by compose_join_note().
+EXCLUDE_UNMAPPED <- "no match to the GenBank reference"
+EXCLUDE_LOW_COVER <- "too little matches the GenBank reference"
+EXCLUDE_CONTAINED <- "contained in contig "
+EXCLUDE_COVERED <- "covered by a longer contig"
 
 #' Derive scaffold layout (order + orientation + gaps) from reference mappings
 #'
@@ -747,7 +753,7 @@ derive_scaffold_layout <- function(mappings, ref_len = NA_integer_, circular = F
   inc <- mappings[well, , drop = FALSE]
   exc <- mappings[!well, , drop = FALSE]
   exc_reason <- if (nrow(exc) > 0)
-    ifelse(exc$mapped, "low reference coverage", "unmapped") else character(0)
+    ifelse(exc$mapped, EXCLUDE_LOW_COVER, EXCLUDE_UNMAPPED) else character(0)
   ord <- order(inc$ref_start, inc$ref_end)
   inc <- inc[ord, , drop = FALSE]
 
@@ -1001,6 +1007,7 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
   src_scaffold <- character(0)
   src_pos <- integer(0)
   junctions <- character(0)
+  dropped <- character(0)
   # Junction index behind each inserted spacer, in the order the spacers appear.
   # src_scaffold is NA exactly at inserted bases, so the k-th NA run is this
   # vector's k-th junction. Bases a scaffold brought with it are never NA, so a
@@ -1065,11 +1072,12 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
         min_identity = if (ref_overlap) 0.7 else 0.9,
         min_overlap  = if (ref_overlap) 10L else 20L) else NULL
 
+      between <- sprintf("Between contigs %s and %s:", prev_scaf, s)
       if (!is.null(ov) && isTRUE(ov$reliable)) {
         trim <- ov$trim_b
         jtype <- "overlap_confirmed"; j_ov_len <- ov$overlap_len; j_ident <- ov$identity
-        jmsg <- sprintf("%s|%s overlap %d bp confirmed (%.0f%% identity), merged",
-                        prev_scaf, s, ov$overlap_len, 100 * ov$identity)
+        jmsg <- sprintf("%s %s bp overlap (%s%% match), merged.",
+                        between, fmt_n(ov$overlap_len), fmt_pct(ov$identity))
         # Coverage-majority consensus across the overlap (replaces A's tail).
         # Only safe when A's suffix and B's prefix line up position-for-position:
         # the consensus pairs them by index, so an indel inside the overlap, or an
@@ -1087,12 +1095,13 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
           cc <- overlap_consensus(
             a_ch, b_ch, utils::tail(prev_depth, k), utils::head(dep, k))
           consensus <- cc
-          if (cc$n_mismatch > 0) jmsg <- sprintf(
-            "%s; %d mismatches resolved by coverage (%d IUPAC, %d N)",
-            jmsg, cc$n_mismatch, cc$n_iupac, cc$n_n)
+          if (cc$n_mismatch > 0) jmsg <- paste(jmsg, mismatch_sentence(cc))
         } else if (!alignable) {
-          jmsg <- sprintf("%s; overlap not base-alignable (%d indel bp), A's bases kept",
-                          jmsg, ov$n_indel)
+          n_indel <- if (ov$n_indel > 0L) ov$n_indel else abs(as.integer(ov$pat_len) - as.integer(trim))
+          jmsg <- paste(jmsg, sprintf(paste(
+            "The overlap has %s bp of insertions or deletions between the contigs,",
+            "so the bases from contig %s were kept there. Check this junction in the coverage plot."),
+            fmt_n(n_indel), prev_scaf))
         }
         junctions <- c(junctions, jmsg)
       } else if (ref_overlap) {
@@ -1101,18 +1110,25 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
         est <- abs(as.integer(round(gb)))
         trim <- min(est, nchar(seq))
         jtype <- "overlap_unconfirmed"; j_ident <- if (!is.null(ov)) ov$identity else NA_real_
-        junctions <- c(junctions, sprintf(
-          "%s|%s reference overlap %d bp NOT confirmed by alignment%s; trimmed by estimate (review)",
-          prev_scaf, s, est,
-          if (!is.null(ov) && !is.na(ov$identity)) sprintf(" (best %.0f%% identity)", 100 * ov$identity) else ""))
+        junctions <- c(junctions, sprintf(paste(
+          "%s the GenBank reference suggests about %s bp of overlap, but the contig ends do not",
+          "match well enough to confirm it%s. %s bp were trimmed from the start of contig %s so",
+          "the sequence is not repeated. Check this junction against the GenBank reference."),
+          between, fmt_n(est),
+          if (!is.null(ov) && !is.na(ov$identity)) sprintf(" (best %s%% match)", fmt_pct(ov$identity)) else "",
+          fmt_n(trim), s))
       } else if (is.na(gb)) {
+        # Never reaches a note: any unsized gap declines the join.
         ngap <- gap_len_default; jtype <- "gap"   # unmapped/unknown junction
         gap_estimated <- FALSE
       } else if (gb > 0) {
         ngap <- as.integer(round(gb)); jtype <- "gap"   # disjoint on reference
         gap_estimated <- TRUE
+        junctions <- c(junctions, sprintf("%s no overlap; gap of about %s bp filled with Ns.",
+                                          between, fmt_n(ngap)))
       } else {
         jtype <- "butt"                            # gb == 0, no overlap found
+        junctions <- c(junctions, paste(between, "no overlap and no gap; joined end to end."))
       }
       junc_rec[[length(junc_rec) + 1L]] <- data.frame(
         from = prev_scaf, to = s, type = jtype,
@@ -1151,9 +1167,21 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
       # Scaffold fully consumed by overlap trimming (redundant/contained): drop it
       # rather than append an empty piece (which would desync src_pos), and keep
       # the previous scaffold as the anchor for the next junction.
-      junctions <- c(junctions, sprintf(
-        "%s fully overlapped by %s; dropped as redundant",
-        s, if (!is.null(prev_scaf)) prev_scaf else "previous"))
+      dropped <- c(dropped, s)
+      drop_msg <- if (is.null(prev_scaf)) {
+        sprintf("Contig %s adds no new sequence, so it was left out.", s)
+      } else if (!identical(jtype, "overlap_confirmed")) {
+        sprintf(paste(
+          "Contig %s was left out. It maps to a region of the GenBank reference that contig %s",
+          "already covers, but its sequence differs from contig %s there.",
+          "It may be a nuclear copy (NUMT), contamination, or a repeat.",
+          "Look at contig %s before trusting this scaffold."), s, prev_scaf, prev_scaf, s)
+      } else {
+        sprintf("Contig %s adds no new sequence: all of it overlaps contig %s, so it was left out.",
+                s, prev_scaf)
+      }
+      # Replaces this contig's junction line: it is not part of the scaffold.
+      if (trim > 0L) junctions[length(junctions)] <- drop_msg else junctions <- c(junctions, drop_msg)
       next
     }
     pieces <- c(pieces, seq)
@@ -1172,7 +1200,40 @@ join_scaffolds <- function(scaffold_seqs, layout, gap_len_default = 100L,
                stringsAsFactors = FALSE)
   list(seq = paste0(pieces, collapse = ""),
        src_scaffold = src_scaffold, src_pos = src_pos, junctions = junctions,
-       junction_info = junction_info, gap_junction = gap_junction)
+       junction_info = junction_info, gap_junction = gap_junction, dropped = dropped)
+}
+
+#' Thousands separator for counts in notes
+#' @noRd
+fmt_n <- function(n) formatC(as.integer(round(n)), format = "d", big.mark = ",")
+
+#' Whole percent for a fraction; never 100 short of a full match, never 0 above none
+#' @noRd
+fmt_pct <- function(x) sprintf("%.0f", min(max(100 * x, if (x > 0) 1 else 0), if (x < 1) 99 else 100))
+
+#' "a", "a and b", "a, b, and c"
+#' @noRd
+and_list <- function(x) {
+  n <- length(x)
+  if (n <= 2) paste(x, collapse = " and ") else paste0(paste(x[-n], collapse = ", "), ", and ", x[n])
+}
+
+#' Sentence for the differing bases in a merged overlap
+#' @noRd
+mismatch_sentence <- function(cc) {
+  n <- cc$n_mismatch
+  pos <- if (n == 1L) "1 position" else paste(fmt_n(n), "positions")
+  if (cc$n_iupac == 0L && cc$n_n == 0L) {
+    return(sprintf("The contigs differed at %s; the base with more reads was kept%s.",
+                   pos, if (n == 1L) "" else " at each"))
+  }
+  k <- n - cc$n_iupac - cc$n_n
+  parts <- c(if (k > 0) paste("the base with more reads was kept at", fmt_n(k)),
+             if (cc$n_iupac > 0) paste(fmt_n(cc$n_iupac), "got an ambiguity code (coverage too even to choose)"),
+             if (cc$n_n > 0) paste(fmt_n(cc$n_n), "became N (too few reads)"))
+  tail_sep <- if (length(parts) > 1) ", and " else ""
+  body <- paste0(paste(utils::head(parts, -1), collapse = ", "), tail_sep, utils::tail(parts, 1))
+  sprintf("The contigs differed at %s: %s. Check these bases near this junction.", pos, body)
 }
 
 #' Stitch per-scaffold coverage vectors to match a joined sequence
@@ -1454,14 +1515,18 @@ assemble_from_layout <- function(scaffolds_df, layout, gap_len = 100L,
   if (isTRUE(cz$circular) && may_trim) {
     seq <- cz$seq; depth <- cz$depth; gc <- cz$gc; errors <- cz$errors
     spacer <- utils::head(spacer, length(spacer) - cz$overlap_len)
-    circ_note <- c(circ_note, sprintf(
-      "circular: trimmed %d bp redundant end overlap (%.0f%% identity)",
-      cz$overlap_len, 100 * cz$identity))
+    circ_note <- c(circ_note, sprintf(paste(
+      "The scaffold's two ends overlap by %s bp (%s%% match), so it was closed into a",
+      "circle and the repeated end was removed."),
+      fmt_n(cz$overlap_len), fmt_pct(cz$identity)))
   } else if (isTRUE(cz$circular)) {
-    circ_note <- c(circ_note, sprintf(
-      paste("WARNING: %d bp redundant end overlap detected (%.0f%% identity) but NOT",
-            "trimmed because Circular is unchecked; the origin region is present twice"),
-      cz$overlap_len, 100 * cz$identity))
+    circ_note <- c(circ_note, sprintf(paste(
+      "The scaffold's two ends overlap by %s bp (%s%% match), but Circular was not ticked,",
+      "so that sequence appears twice. To fix it, tick Circular and build again."),
+      fmt_n(cz$overlap_len), fmt_pct(cz$identity)))
+  } else if (isTRUE(circular)) {
+    circ_note <- c(circ_note,
+                   "Marked circular as asked; the ends did not overlap, so nothing was removed.")
   }
   if (is_circular && !is.null(ref_seq) && !is.na(ref_seq) && nzchar(ref_seq)) {
     rt <- rotate_to_reference(seq, depth, gc, errors, ref_seq, minimap2)
@@ -1469,19 +1534,19 @@ assemble_from_layout <- function(scaffolds_df, layout, gap_len = 100L,
       seq <- rt$seq; depth <- rt$depth; gc <- rt$gc; errors <- rt$errors
       rp <- rt$rotated
       spacer <- spacer[c(seq.int(rp + 1L, length(spacer)), seq_len(rp))]
-      circ_note <- c(circ_note, sprintf("rotated %d bp to reference origin", rt$rotated))
+      circ_note <- c(circ_note, sprintf(
+        "The circle was turned to start where the GenBank reference starts (shifted %s bp).",
+        fmt_n(rt$rotated)))
     }
   }
 
   topology <- if (is_circular) "circular" else "linear"
   join_quality <- summarize_join_quality(joined, layout)
-  note <- compose_join_note(layout, seq, gap_len, joined$junctions,
-                            gap_bases = join_quality$gap_bases)
-  note <- paste(note, format_join_quality(join_quality))
-  if (length(circ_note) > 0) note <- paste0(note, " (", paste(circ_note, collapse = "; "), ").")
+  note <- compose_join_note(layout, joined, join_quality, circ_note)
 
   list(seq = seq, depth = depth, gc = gc, errors = errors,
        layout = layout, note = note, topology = topology,
+       contigs_used = join_contigs_used(layout, joined),
        join_quality = join_quality, junction_info = joined$junction_info,
        gap_intervals = spacer_intervals(spacer, joined$junction_info))
 }
@@ -1550,8 +1615,8 @@ joined_assemblies_row <- function(ID, seq, depth_vec, gc_vec, err_vec,
 #' opened here; DB writes are done in Groovy (see scaffold_join_workflow.nf).
 #'
 #' Every exit also writes `join_status.txt` ("joined", "declined" when the join
-#' ran and refused, or "skipped" when it is toggled off) and `join_note.txt` (a
-#' reason for "declined", empty otherwise), so the workflow can tell each of
+#' ran and refused, or "skipped" when it is toggled off) and `join_note.txt` (the
+#' join note, the reason for "declined", or empty for "skipped"), so the workflow can tell each of
 #' those apart from a crashed task, which writes neither file.
 #'
 #' @param assembly_fasta path to the multi-scaffold assembly FASTA (headers
@@ -1666,7 +1731,8 @@ run_scaffold_join <- function(assembly_fasta, coverage_csvs, ref_fasta, ID,
   mappings <- compute_scaffold_mappings(named_seqs, ref_seqs)
   mappings$mapped <- as.integer(mappings$mapped)   # INTEGER column (0/1)
   if (nrow(mappings) > 0) mappings <- cbind(ID = ID, mappings, stringsAsFactors = FALSE)
-  readr::write_csv(mappings, file.path(out_dir, paste0(ID, "_scaffold_mappings.csv")),
+  unlink(file.path(out_dir, paste0(ID, "_scaffold_mappings.csv")))
+  readr::write_csv(mp_output_names(mappings), file.path(out_dir, paste0(ID, "_contig_mappings.csv")),
                    quote = "none", na = "")
   # Placeholder so the output exists on every path; replaced below if we join.
   write_scaffold_junctions(out_dir, ID, NULL)
@@ -1690,7 +1756,7 @@ run_scaffold_join <- function(assembly_fasta, coverage_csvs, ref_fasta, ID,
   # be submitted.
   unsized <- unsized_gaps(res$gap_intervals)
   if (nrow(unsized) > 0) {
-    note <- unsized_join_note(unsized)
+    note <- unsized_join_note(unsized, res$junction_info)
     write_scaffold_junctions(out_dir, ID, NULL)
     write_join_outcome(out_dir, "declined", note)
     return(invisible(list(skipped = TRUE, mappings = mappings,
@@ -1706,7 +1772,7 @@ run_scaffold_join <- function(assembly_fasta, coverage_csvs, ref_fasta, ID,
   # (write.csv would quote the header -> '"ID"' and break the sqlInsert keys).
   readr::write_csv(row, file.path(out_dir, paste0(ID, "_joined_row.csv")),
                    quote = "none", na = "")
-  write_join_outcome(out_dir, "joined")
+  write_join_outcome(out_dir, "joined", res$note)
   res$outcome <- "joined"
   invisible(res)
 }
@@ -1731,16 +1797,37 @@ unsized_gaps <- function(gap_intervals) {
 }
 
 #' Note explaining a join declined for unsized junctions
+#'
+#' @param unsized rows from [unsized_gaps()].
+#' @param junction_info junction table from [join_scaffolds()], to name the contigs.
+#' @param app TRUE for the app's refusal message, FALSE for the pipeline's stored note.
 #' @noRd
-unsized_join_note <- function(unsized) {
-  n <- nrow(unsized)
-  paste0(
-    "Not joined: ", n, " junction", if (n == 1L) "" else "s",
-    " could not be sized from the reference. GenBank expects the number of Ns ",
-    "to be the estimated gap length, so a fabricated spacer cannot be ",
-    "submitted. The contigs are left separate; they can be submitted as ",
-    "multiple sequences under one BioSample."
-  )
+unsized_join_note <- function(unsized, junction_info = NULL, app = FALSE) {
+  j <- unique(unsized$junction)
+  pairs <- if (!is.null(junction_info) && length(j) && all(j <= nrow(junction_info))) {
+    sprintf("between contigs %s and %s", junction_info$from[j], junction_info$to[j])
+  }
+  n <- if (length(j)) length(j) else nrow(unsized)
+  head <- if (n == 1L && length(pairs)) {
+    sprintf("the gap %s could not be estimated, because at least one of them does not match the GenBank reference.", pairs)
+  } else if (n == 1L) {
+    "1 gap could not be estimated, because at least one contig beside it does not match the GenBank reference."
+  } else {
+    sprintf("%d gaps could not be estimated%s, because at least one contig in each does not match the GenBank reference.",
+            n, if (length(pairs)) paste0(" (", paste0(paste(utils::head(pairs, -1), collapse = ", "),
+                                                    ", and ", utils::tail(pairs, 1)), ")") else "")
+  }
+  if (app) {
+    head <- sub("could not", "cannot", head, fixed = TRUE)
+    return(paste0(toupper(substring(head, 1, 1)), substring(head, 2),
+                  " GenBank needs each gap's Ns to match its estimated length. ",
+                  if (n == 1L) "Untick the unmatched contig to join the rest."
+                  else "Untick the unmatched contigs to join the rest."))
+  }
+  paste0("Not joined: ", head, "\n",
+         "GenBank needs each gap's Ns to match its estimated length, so the contigs were left separate.\n",
+         "They can be submitted as separate sequences under one BioSample, or joined without the ",
+         "unmatched contig in the assembly details.")
 }
 
 #' Whether one sample can have its scaffold join re-run by the pipeline
@@ -1766,10 +1853,8 @@ redo_join_status <- function(con, dir_out, ID) {
     params = list(ID)
   ), data.frame())
   if (length(redo_join_eligible_ids(ID, asmb)) == 0L) {
-    return(out("not_eligible", paste(
-      "This sample is not join-eligible: a join needs more than one scaffold on",
-      "a single assembly path."
-    )))
+    return(out("not_eligible",
+               "This sample cannot be joined: a join needs more than one contig in a single path."))
   }
 
   row <- q(DBI::dbGetQuery(
@@ -1784,20 +1869,20 @@ redo_join_status <- function(con, dir_out, ID) {
   stale <- q(stale_assemble_dirs(con, dir_out, ids = ID, pending_only = FALSE), NULL)
   if (!is.null(stale) && ID %in% stale$ID) {
     return(out("missing_output", paste(
-      "This sample\'s published assembly output is not on disk, so there is",
-      "nothing to join from. Re-run the assembly instead."
+      "This sample's assembly files are not on disk, so there is nothing to join.",
+      "Run Assembly again instead."
     )))
   }
   if (nrow(row) > 0 && !isTRUE(as.integer(row$join_scaffolds[1]) == 1L)) {
     return(out("join_off", paste(
-      "Scaffold joining is switched off in this sample\'s assembly options, so",
+      "Joining contigs is turned off in this sample's assembly settings, so",
       "the pipeline would skip it. Turn it on first."
     )))
   }
   if (length(redo_join_no_ref_ids(ID, row)) > 0L) {
     return(out("no_ref", paste(
-      "This sample has no BLAST reference recorded, and the join orders its",
-      "scaffolds against one."
+      "This sample has no GenBank reference recorded, and the join needs one",
+      "to order the contigs."
     )))
   }
   if (nrow(row) > 0 && isTRUE(as.integer(row$join_switch[1]) == 1L)) {
@@ -1924,7 +2009,7 @@ plot_scaffold_mapping <- function(layout, ref_len, scaffold_len = NULL) {
   n <- max(nrow(shown), 1)
   graphics::plot(NA, xlim = c(0, ref_len), ylim = c(0.3, n + 0.7),
                  xlab = "Reference position (bp)", ylab = "", yaxt = "n",
-                 main = "Scaffold mapping to reference")
+                 main = "Contigs placed on the GenBank reference")
   graphics::rect(0, 0.35, ref_len, 0.55, col = "grey85", border = NA)
 
   if (nrow(shown) > 0) for (i in seq_len(nrow(shown))) {
@@ -1941,10 +2026,10 @@ plot_scaffold_mapping <- function(layout, ref_len, scaffold_len = NULL) {
     # orientation arrow along the block
     ax <- if (rc) c(x1, x0) else c(x0, x1)
     graphics::arrows(ax[1], y, ax[2], y, length = 0.08, col = "white", lwd = 2)
-    lab <- paste0("scaffold ", shown$scaffold[i], if (rc) " (rc)" else "")
+    lab <- paste0("contig ", shown$scaffold[i], if (rc) " (reversed)" else "")
     if (!is.null(scaffold_len)) {
       sl <- scaffold_len[[as.character(shown$scaffold[i])]]
-      if (!is.null(sl) && !is.na(sl)) lab <- paste0(lab, " - ", sl, " bp")
+      if (!is.null(sl) && !is.na(sl)) lab <- paste0(lab, ", ", fmt_n(sl), " bp")
     }
     graphics::text(mean(c(x0, x1)), y + 0.38, labels = lab, cex = 0.8)
   }
@@ -1956,20 +2041,23 @@ plot_scaffold_mapping <- function(layout, ref_len, scaffold_len = NULL) {
   }
   if (nrow(excluded) > 0) {
     lab <- if (!is.null(excluded$exclude_reason)) {
-      paste(mapply(function(s, r) if (is.na(r)) s else paste0(s, " (", r, ")"),
+      paste(mapply(function(s, r) if (is.na(r)) paste("contig", s) else paste0("contig ", s, " (", r, ")"),
                    excluded$scaffold, excluded$exclude_reason), collapse = ", ")
     } else {
-      paste(excluded$scaffold, collapse = ", ")
+      paste("contig", excluded$scaffold, collapse = ", ")
     }
-    add_note(paste("Excluded from Path 0:", lab), "#d9534f")
+    add_note(paste("Left out:", lab), "#d9534f")
   }
   if (nrow(unplaced) > 0) {
-    add_note(paste("Included but unplaced (appended with N gap):",
-                   paste(unplaced$scaffold, collapse = ", ")), "#e08a00")
+    one <- nrow(unplaced) == 1
+    add_note(paste0("Not placed on the GenBank reference: ", if (one) "contig " else "contigs ",
+                    and_list(unplaced$scaffold), ". Untick ", if (one) "it" else "them",
+                    " to build; ", if (one) "its gap cannot" else "their gaps cannot",
+                    " be estimated."), "#e08a00")
   }
   if (any(sparse)) {
-    add_note(paste("Hatched = sparse alignment; the bar is the union extent of",
-                   "several blocks, not continuous coverage"), "#777777")
+    add_note(paste("Hatched bars: the contig matches the reference in separate stretches,",
+                   "not along the whole bar."), "#777777")
   }
   invisible(NULL)
 }
@@ -2108,11 +2196,11 @@ plot_scaffold_zoom <- function(ref_seq, base_maps, scaffold_ids, win_start, win_
     } else {
       # An empty row otherwise reads as missing data. Say which it is: the
       # scaffold has no alignment the aligner would stand behind here.
-      graphics::text(mean(x), y, "(no alignment in this window)",
+      graphics::text(mean(x), y, "(no match in this window)",
                      col = "#999999", cex = 0.8)
     }
     if (draw_labels)
-      graphics::mtext(paste("scaffold", s), side = 2, at = y, las = 1,
+      graphics::mtext(paste("contig", s), side = 2, at = y, las = 1,
                       line = 0.4, cex = 0.8)
   }
 
@@ -2143,7 +2231,7 @@ plot_scaffold_zoom_labels <- function(scaffold_ids) {
                  xlab = "", ylab = "", axes = FALSE)
   graphics::text(1, rows, "reference", adj = c(1, 0.5), cex = 0.8)
   for (j in seq_len(ntr))
-    graphics::text(1, rows - j, paste("scaffold", scaffold_ids[j]),
+    graphics::text(1, rows - j, paste("contig", scaffold_ids[j]),
                    adj = c(1, 0.5), cex = 0.8)
   invisible(NULL)
 }
@@ -2196,58 +2284,72 @@ summarize_join_quality <- function(joined, layout) {
   )
 }
 
-#' One-line user-facing summary string from [summarize_join_quality()]
+#' Closing gap sentence from [summarize_join_quality()]
 #' @noRd
 format_join_quality <- function(q) {
-  if (q$continuity == "single") return("Single scaffold; no junctions.")
-  base <- if (q$continuity == "continuous") {
-    sprintf("Continuous join: %d junction(s), no N gaps", q$n_junctions)
+  if (q$n_gap_junctions == 0) return("The scaffold has no gaps.")
+  pct <- sprintf("%.1f%% of the scaffold", 100 * q$gap_fraction)
+  if (q$n_gap_junctions == 1) {
+    sprintf("The scaffold has 1 gap, holding %s Ns (%s). Genes that fall in a gap cannot be annotated.",
+            fmt_n(q$gap_bases), pct)
   } else {
-    sprintf("Gappy join: %d of %d junction(s) are N gaps (%d N bases, %.1f%% of length)",
-            q$n_gap_junctions, q$n_junctions, q$gap_bases, 100 * q$gap_fraction)
+    sprintf(paste("The scaffold has %d gaps, holding %s Ns in total (%s).",
+                  "Genes that fall in a gap cannot be annotated."),
+            q$n_gap_junctions, fmt_n(q$gap_bases), pct)
   }
-  if (q$n_overlap_junctions > 0 && !is.na(q$min_overlap_identity)) {
-    base <- sprintf("%s; %d confirmed overlap(s), identity min %.0f%% / mean %.0f%%",
-                    base, q$n_overlap_junctions,
-                    100 * q$min_overlap_identity, 100 * q$mean_overlap_identity)
-  }
-  if (q$n_unconfirmed_overlaps > 0) {
-    base <- sprintf("%s; %d unconfirmed overlap(s) (review)", base, q$n_unconfirmed_overlaps)
-  }
-  paste0(base, ".")
 }
 
-#' Human-readable note describing a join layout
-#'
-#' @param gap_bases number of inserted junction N-spacer bases (NOT the raw N
-#'   count of `seq`, which also includes assembly gaps internal to scaffolds).
-#'   Supplied by the caller from `sum(is.na(joined$src_scaffold))`.
+#' Contigs that added sequence to a join, in join order
 #' @noRd
-compose_join_note <- function(layout, seq, gap_len, junctions = character(0),
-                              gap_bases = NULL) {
+join_contigs_used <- function(layout, joined) {
+  inc <- if ("include" %in% names(layout)) layout[layout$include, , drop = FALSE] else layout
+  inc$scaffold[!inc$scaffold %in% joined$dropped]
+}
+
+#' Plain-language note describing a join, one sentence group per line
+#'
+#' Line order: join order, contigs left out, one line per junction, circle
+#' lines, gap total. The first line keeps the "Joined <n> contigs" start that
+#' [assemble_shape()] counts from.
+#'
+#' @param layout layout the join followed.
+#' @param joined list from [join_scaffolds()].
+#' @param q list from [summarize_join_quality()].
+#' @param circ_note circle sentences from [assemble_from_layout()].
+#' @noRd
+compose_join_note <- function(layout, joined, q, circ_note = character(0)) {
   inc <- if ("include" %in% names(layout)) layout[layout$include, , drop = FALSE] else layout
   exc <- if ("include" %in% names(layout)) layout[!layout$include, , drop = FALSE] else layout[0, ]
-  order_str <- paste(
-    vapply(seq_len(nrow(inc)), function(i) {
-      paste0(inc$scaffold[i], if (isTRUE(inc$rc[i])) "(rc)" else "")
-    }, character(1)),
-    collapse = " -> "
+  used <- inc[!inc$scaffold %in% joined$dropped, , drop = FALSE]
+  first <- if (nrow(used) == 1) {
+    sprintf("Only contig %s was used, so nothing was joined.", used$scaffold)
+  } else {
+    sprintf("Joined %d contigs in this order: %s.", nrow(used),
+            paste0(used$scaffold, ifelse(used$rc %in% TRUE, " (reversed)", ""), collapse = ", "))
+  }
+  reason <- if (!is.null(exc$exclude_reason)) exc$exclude_reason else rep(NA_character_, nrow(exc))
+  qcov <- if (!is.null(exc$qcov)) exc$qcov else rep(NA_real_, nrow(exc))
+  plain <- exc$scaffold[is.na(reason)]
+  left <- c(
+    if (length(plain) == 1) sprintf("Contig %s was left out.", plain),
+    if (length(plain) > 1) sprintf("Contigs %s were left out.", and_list(plain)),
+    unlist(lapply(which(!is.na(reason)), function(i) {
+      a <- exc$scaffold[i]; r <- reason[i]
+      if (r == EXCLUDE_UNMAPPED) {
+        sprintf("Contig %s was left out: it does not match the GenBank reference.", a)
+      } else if (r == EXCLUDE_LOW_COVER) {
+        sprintf("Contig %s was left out: only %s%% of it matches the GenBank reference.",
+                a, fmt_pct(qcov[i]))
+      } else if (startsWith(r, EXCLUDE_CONTAINED)) {
+        sprintf("Contig %s was left out: its sequence is already contained in contig %s.",
+                a, sub(EXCLUDE_CONTAINED, "", r, fixed = TRUE))
+      } else {
+        sprintf("Contig %s was left out: its sequence is already covered by a longer contig.", a)
+      }
+    })),
+    if (any(reason %in% c(EXCLUDE_UNMAPPED, EXCLUDE_LOW_COVER)))
+      "Check the BLAST hits of left-out contigs in the assembly details."
   )
-  n_gaps <- if (!is.null(gap_bases)) as.integer(gap_bases) else
-    sum(strsplit(seq, "", fixed = TRUE)[[1]] == "N")
-  note <- sprintf("Joined %d scaffolds: %s; %d N gap bases.",
-                  nrow(inc), order_str, n_gaps)
-  if (nrow(exc) > 0) {
-    exc_lab <- if (!is.null(exc$exclude_reason)) {
-      paste(mapply(function(s, r) if (is.na(r)) s else paste0(s, " (", r, ")"),
-                   exc$scaffold, exc$exclude_reason), collapse = ", ")
-    } else {
-      paste(exc$scaffold, collapse = ", ")
-    }
-    note <- paste0(note, sprintf(" Excluded from Path 0: %s.", exc_lab))
-  }
-  if (length(junctions) > 0) {
-    note <- paste0(note, " Junctions: ", paste(junctions, collapse = "; "), ".")
-  }
-  note
+  closing <- if (nrow(used) == 1) character(0) else format_join_quality(q)
+  paste(c(first, left, joined$junctions, circ_note, closing), collapse = "\n")
 }

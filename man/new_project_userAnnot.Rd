@@ -125,7 +125,7 @@ config files (default = FALSE).}
 
 \item{...}{Additional arguments passed as default processing parameters to
 [new_db_userAsmb()] through [new_db_userAnnot()]. Mitogenome search,
-circularization, and scaffold joining are always off.}
+circularization, and joining contigs into a scaffold are always off.}
 }
 \description{
 Each sample brings one single-sequence mitogenome FASTA and one annotation

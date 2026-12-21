@@ -45,7 +45,7 @@ process scaffold_join {
             path("${id}/assemble/${opts}/${id}_assembly_0_coverageStats.csv"),
             optional: true, emit: fasta
         tuple val(id),
-            path("${id}/assemble/${opts}/${id}_scaffold_mappings.csv"), emit: mappings
+            path("${id}/assemble/${opts}/${id}_contig_mappings.csv"), emit: mappings
         // Always written (header only when nothing was joined), so the write
         // process can clear stale rows for a sample that no longer joins.
         tuple val(id),

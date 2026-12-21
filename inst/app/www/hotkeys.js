@@ -464,10 +464,10 @@
       var el = document.getElementById(C() + 'notes'); if (!el) return false;
       el.scrollIntoView({ block: 'start', behavior: 'smooth' }); el.focus(); return true;
     });
-    b('ArrowDown', 'Move scaffold cursor down', function (e) { return moveCursor(T(), e && e.repeat ? 3 : 1); });
-    b('ArrowUp', 'Move scaffold cursor up', function (e) { return moveCursor(T(), e && e.repeat ? -3 : -1); });
-    b('Space', 'Check / uncheck cursor scaffold', function () { return toggleCursor(T()); });
-    b('X', 'Include / ignore cursor scaffold', function () { return clickIn(cursorRow(T()), '[onclick*="-ignore"]'); });
+    b('ArrowDown', 'Move contig cursor down', function (e) { return moveCursor(T(), e && e.repeat ? 3 : 1); });
+    b('ArrowUp', 'Move contig cursor up', function (e) { return moveCursor(T(), e && e.repeat ? -3 : -1); });
+    b('Space', 'Check / uncheck cursor contig', function () { return toggleCursor(T()); });
+    b('X', 'Include / ignore cursor contig', function () { return clickIn(cursorRow(T()), '[onclick*="-ignore"]'); });
     zoomKeys(ctx, 'MapToRef viewer');
     b('ArrowLeft', 'Pan left', function () { return pan(-0.25); });
     b('ArrowRight', 'Pan right', function () { return pan(0.25); });

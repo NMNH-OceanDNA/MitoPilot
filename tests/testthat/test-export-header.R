@@ -15,7 +15,7 @@ single_unit <- data.frame(
 
 multi_unit <- data.frame(
   ID = c("s1", "s1", "s2"),
-  seqid = c("s1_p1_s1", "s1_p1_s2", "s2"),
+  seqid = c("s1_p1_c1", "s1_p1_c2", "s2"),
   Taxon = "Gadus morhua",
   topology = "circular",
   genetic_code = 2L,
@@ -54,7 +54,7 @@ test_that("export_seqid suffixes only multi-unit samples", {
   expect_equal(export_seqid("s1", 1L, 1L, n_units = 1L), "s1")
   expect_equal(
     export_seqid(c("s1", "s1"), c(1L, 1L), c(1L, 2L), n_units = 2L),
-    c("s1_p1_s1", "s1_p1_s2")
+    c("s1_p1_c1", "s1_p1_c2")
   )
 })
 

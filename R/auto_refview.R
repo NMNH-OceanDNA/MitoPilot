@@ -51,7 +51,7 @@ auto_ref_payload <- function(con, id, shown, acc, version = 0L, annotated = FALS
   nm <- stats::setNames(opts_shown(meth, so$assembler[match(meth, so$assemble_opts)]), meth)
   npath <- vapply(a$path, function(x) length(unique(asm$path[asm$path %/% 100 == x %/% 100])), 1L)
   npc <- vapply(a$path, function(x) sum(asm$path == x), 1L)
-  lab <- paste0(nm[shown$set], ifelse(npath > 1L, paste(" path", a$path), ""),
+  lab <- paste0(nm[shown$set], ifelse(npath > 1L, paste(" path", a$path %% 100), ""),
                 ifelse(npc > 1L, paste(" contig", a$scaffold), ""), ifelse(a$ignore %in% 1, " (ignored)", ""))
   reps <- auto_cross_repeats(con, id, a$path, a$scaffold, a$sequence, a$topology == "circular")
   hit <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) {

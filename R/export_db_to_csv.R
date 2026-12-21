@@ -50,7 +50,7 @@ export_db_to_csv <- function(
 
   # file name for backup dir, use date and time
   csv <- paste0("db_", format(Sys.time(), "%Y-%m-%d_%H%M%S_%Z"), ".csv")
-  write.csv(tbl, file.path(db_dir, csv), quote = FALSE, row.names = FALSE)
+  write.csv(mp_output_names(tbl), file.path(db_dir, csv), quote = FALSE, row.names = FALSE)
 
   message("exported MitoPilot database to:")
   message(file.path(db_dir, csv))

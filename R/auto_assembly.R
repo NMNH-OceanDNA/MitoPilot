@@ -123,6 +123,15 @@ auto_has_cols <- function(con) {
   all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble"))
 }
 
+# Path number users see: a multi-method sample's paths are numbered within their method
+shown_path <- function(path, auto_set) ifelse(is.na(rep_len(auto_set, length(path))), path, path %% 100)
+
+# shown_path() for export units, looking up each sample's multi-method set
+unit_path_shown <- function(con, ID, path) {
+  a <- if (auto_has_cols(con)) DBI::dbGetQuery(con, "SELECT ID, auto_set FROM assemble") else data.frame(ID = character(0), auto_set = character(0))
+  shown_path(path, a$auto_set[match(ID, a$ID)])
+}
+
 # Of ids, the samples still on their Auto set with no pick
 auto_unpicked <- function(con, ids) {
   if (!auto_has_cols(con) || !length(ids)) return(character(0))
@@ -264,9 +273,12 @@ auto_unpicked_counts <- function(con) {
 
 auto_block_note <- function(rows) {
   l <- auto_live(rows)
-  if (length(unique(l$path)) > 1L) return("Unable to resolve single assembly from reads")
-  if (nrow(l) > 1L) return("Output contains disconnected contigs (fragmented)")
-  if (nrow(l) == 1L && sum(rows$path == l$path) > 1L) return("Output contains disconnected contigs")
+  np <- length(unique(l$path))
+  if (np > 1L) return(paste0("Assembler found ", np, " alternative versions of the genome (paths)",
+                             if (any(table(l$path) > 1L)) ", some in several contigs", ". Review and keep one."))
+  if (nrow(l) > 1L) return(paste0("Assembly is in ", nrow(l), " contigs."))
+  if (nrow(l) == 1L && sum(rows$path == l$path) > 1L)
+    return(paste0("Assembly is in ", sum(rows$path == l$path), " contigs; only 1 is long enough to keep."))
   NA_character_
 }
 
@@ -530,6 +542,13 @@ auto_unpick <- function(con, id, allow_locked = FALSE) {
   invisible(TRUE)
 }
 
+# A new note keeps the old note's [blast] or [ref] part (no GenBank reference) after it
+keep_ref_note <- function(note, prev) {
+  tag <- regmatches(prev %|NA|% "", regexpr("(?s)\\[(blast|ref)\\].*$", prev %|NA|% "", perl = TRUE))
+  if (!length(tag)) return(note)
+  if (nzchar(note)) paste0(note, "; ", tag) else tag
+}
+
 auto_pick_candidate <- function(con, dir_out, id, set, allow_locked = FALSE) {
   a <- DBI::dbGetQuery(con, "SELECT * FROM assemble WHERE ID = ?", params = list(id))
   if (!allow_locked && isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before picking a result.")
@@ -569,7 +588,7 @@ auto_pick_candidate <- function(con, dir_out, id, set, allow_locked = FALSE) {
     DBI::dbExecute(con, "UPDATE assemble SET paths = ?, topology = ?, assemble_notes = ?,
                          assemble_opts = ?, auto_pick = ? WHERE ID = ?",
                    params = list(length(unique(l$path)), paste(sort(unique(l$topology)), collapse = ";"),
-                                 auto_block_note(r) %|NA|% "", set, set, id))
+                                 keep_ref_note(auto_block_note(r) %|NA|% "", a$assemble_notes), set, set, id))
   })
   from <- file.path(dir_out, id, "assemble", a$auto_set)
   to <- file.path(dir_out, id, "assemble", set)
@@ -651,7 +670,7 @@ auto_tab_fields <- function(method) {
 }
 
 .auto_tab_labels <- c(cpus = "CPUs", memory = "Memory", max_paths = "Max assembly paths",
-                      max_scaffolds = "Max scaffolds", min_assembly_length = "Min assembly length",
+                      max_scaffolds = "Max contigs", min_assembly_length = "Min assembly length",
                       getOrganelle = "GetOrganelle options", seeds_db = "GetOrganelle seed database",
                       labels_db = "GetOrganelle label database", mitofinder = "MitoFinder options",
                       mitofinder_db = "MitoFinder database", maptoref_mapper = "MapToRef mapper",

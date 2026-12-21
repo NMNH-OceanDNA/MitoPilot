@@ -141,7 +141,7 @@
 
 
 # NCBI table2asn rejects SeqIDs over 50 characters; export appends up to
-# "_p<path>_s<scaffold>" to an ID, so 40 leaves room.
+# "_p<path>_c<contig>" to an ID, so 40 leaves room.
 .max_id_chars <- 40L
 
 #' Sample-ID rules shared by every mapping-file entry point

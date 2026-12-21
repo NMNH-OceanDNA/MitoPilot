@@ -100,7 +100,7 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
                              THEN assemblies.blast_evalue ELSE NULL END'''
 
 params.sqlWriteAssemble =   'UPDATE assemble SET paths=?, scaffolds=?, length=?, topology=?, ' +
-                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL WHERE ID=?'
+                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL, join_notes=NULL WHERE ID=?'
 
 // Auto samples: same columns as sqlRead, one row per (sample, non-Auto option
 // set); it[1] is the option set, it[-2] the sample's Auto set, it[-1] its
@@ -228,9 +228,9 @@ def autoMemberNote(files, max_paths, max_scaffolds, min_len) {
     }
     def msgs = []
     if (real.size() > max_paths) msgs << "${real.size()} assembly paths, exceeds limit (${max_paths})"
-    if (scaffolds.max() > max_scaffolds) msgs << "${scaffolds.max()} scaffolds, exceeds limit (${max_scaffolds})"
+    if (scaffolds.max() > max_scaffolds) msgs << "${scaffolds.max()} contigs, exceeds limit (${max_scaffolds})"
     if (msgs) return msgs.join('; ')
-    if (lengths.max() < min_len) return "All scaffolds below min assembly length (${min_len} bp)"
+    if (lengths.max() < min_len) return "All contigs below the minimum assembly length (${min_len} bp)"
     return null
 }
 
@@ -509,18 +509,19 @@ workflow ASSEMBLE {
                     def all_lengths_list = lengths_all ? lengths_all.split(';').collect { it as Integer } : []
                     def n_passing = all_lengths_list.count { it >= min_assembly_length }
                     notes = (n_passing == 1)
-                        ? 'Output contains disconnected contigs'
-                        : 'Output contains disconnected contigs (fragmented)'
+                        ? "Assembly is in ${n_scaffolds} contigs; only 1 is long enough to keep."
+                        : "Assembly is in ${n_scaffolds} contigs."
                 }
                 if (n_paths > 1) {
-                    notes = 'Unable to resolve single assembly from reads'
+                    notes = "Assembler found ${n_paths} alternative versions of the genome (paths)" +
+                        (n_scaffolds > 1 ? ", some in several contigs" : "") + ". Review and keep one."
                 }
                 // Auto: several paths are the candidates, not a problem
                 if (raw[7] == 'Auto') notes = ''
                 def max_len = length_str ? length_str.split(';').collect { it as Integer }.max() : 0
                 if (max_len < min_assembly_length) {
                     status = '3'
-                    notes  = "All scaffolds below min assembly length (${min_assembly_length} bp)"
+                    notes  = "All contigs below the minimum assembly length (${min_assembly_length} bp)"
                 }
                 // Assemblers write warnings as note= lines in the summary file.
                 // MapToRef's get the [maptoref] tag per spec 5.3; a line that
@@ -595,11 +596,11 @@ workflow ASSEMBLE {
             .map { id, n_paths, n_scaffolds, length_str, topo_str, lengths_all, raw, max_paths, max_scaffolds, min_assembly_length, run_blast ->
                 def msg
                 if (n_paths > max_paths && n_scaffolds > max_scaffolds) {
-                    msg = "${n_paths} assembly paths, exceeds limit (${max_paths}); ${n_scaffolds} scaffolds, exceeds limit (${max_scaffolds})"
+                    msg = "${n_paths} assembly paths, exceeds limit (${max_paths}); ${n_scaffolds} contigs, exceeds limit (${max_scaffolds})"
                 } else if (n_paths > max_paths) {
                     msg = "${n_paths} assembly paths, exceeds limit (${max_paths})"
                 } else {
-                    msg = "${n_scaffolds} scaffolds, exceeds limit (${max_scaffolds})"
+                    msg = "${n_scaffolds} contigs, exceeds limit (${max_scaffolds})"
                 }
                 tuple(n_paths, n_scaffolds, length_str, topo_str, '3', msg, params.ts, id)
             }

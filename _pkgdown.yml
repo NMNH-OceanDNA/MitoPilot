@@ -55,6 +55,8 @@ navbar:
         href: articles/Your-Own-Annotations.html
       - text: "Choosing an assembly method"
         href: articles/Assembly-Methods.html
+      - text: "Comparing assembly methods (multi-method)"
+        href: articles/Multi-Method.html
       - text: "Difficult assemblies"
         href: articles/Difficult-Assemblies.html
       - text: "Difficult annotations"
@@ -110,6 +112,7 @@ articles:
   - 'Your-Own-Assemblies'
   - 'Your-Own-Annotations'
   - 'Assembly-Methods'
+  - 'Multi-Method'
   - 'Difficult-Assemblies'
   - 'Difficult-Annotations'
   - 'Ruleset-Browser'

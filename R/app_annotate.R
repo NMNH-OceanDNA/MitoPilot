@@ -260,7 +260,7 @@ annotate_server <- function(id) {
       # path/scaffold everywhere -> no extra info). Reactive on rv$data so the
       # columns appear as soon as a multi-unit sample is locked, no app restart.
       d <- rv$data
-      hide_path     <- !is.null(d) && nrow(d) > 0 && all(d$path == 1, na.rm = TRUE)
+      hide_path     <- !is.null(d) && nrow(d) > 0 && all(d$path_shown == 1, na.rm = TRUE)
       hide_scaffold <- !is.null(d) && nrow(d) > 0 && all(d$scaffold == 1, na.rm = TRUE)
       # Scope to THIS module's table so rules don't hit the shared mp-lock /
       # mp-state / mp-grp classes on the assemble, userAsmb, and export tables.
@@ -376,7 +376,8 @@ annotate_server <- function(id) {
           path = colDef(
             show = TRUE, name = .nm("path"), header = .hd("path"),
             class = "mp-col-path",
-            headerClass = "mp-col-path", width = 90, align = "center", filterable = FALSE
+            headerClass = "mp-col-path", width = 90, align = "center", filterable = FALSE,
+            cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['path_shown']; }")
           ),
           scaffold = colDef(
             show = TRUE, name = .nm("scaffold"), header = .hd("scaffold"),
@@ -1734,6 +1735,7 @@ annotate_server <- function(id) {
         rv$data |>
           dplyr::slice(selected()) |>
           dplyr::select(-dplyr::any_of(.export_cols_drop)) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )
@@ -1743,6 +1745,7 @@ annotate_server <- function(id) {
       content = function(file) {
         rv$data |>
           dplyr::select(-dplyr::any_of(.export_cols_drop)) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )

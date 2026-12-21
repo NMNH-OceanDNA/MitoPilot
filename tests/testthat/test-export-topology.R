@@ -88,8 +88,8 @@ test_that("a mixed-topology sample gets each record's own topology", {
     annotate_topology = "fragmented"
   )
 
-  expect_match(defline_for(res, "s1_p1_s1"), "[topology=circular]", fixed = TRUE)
-  expect_match(defline_for(res, "s1_p1_s2"), "[topology=linear]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_p1_c1"), "[topology=circular]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_p1_c2"), "[topology=linear]", fixed = TRUE)
 
   # the joined string must never appear, in any defline or the group FASTA
   expect_false(any(grepl("circular;linear", res$deflines, fixed = TRUE)))
@@ -98,8 +98,8 @@ test_that("a mixed-topology sample gets each record's own topology", {
   expect_false(any(grepl("fragmented", res$deflines, fixed = TRUE)))
 
   # completeness follows the record, not the sample
-  expect_match(defline_for(res, "s1_p1_s1"), "complete genome", fixed = TRUE)
-  expect_match(defline_for(res, "s1_p1_s2"), "partial genome", fixed = TRUE)
+  expect_match(defline_for(res, "s1_p1_c1"), "complete genome", fixed = TRUE)
+  expect_match(defline_for(res, "s1_p1_c2"), "partial genome", fixed = TRUE)
 })
 
 test_that("the per-gene deflines carry the record's topology too", {
@@ -112,11 +112,11 @@ test_that("the per-gene deflines carry the record's topology too", {
   )
   expect_length(res$gene_deflines, 2L)
   expect_match(
-    grep("^s1_p1_s1_cox1 ", res$gene_deflines, value = TRUE),
+    grep("^s1_p1_c1_cox1 ", res$gene_deflines, value = TRUE),
     "[topology=circular]", fixed = TRUE
   )
   expect_match(
-    grep("^s1_p1_s2_cox1 ", res$gene_deflines, value = TRUE),
+    grep("^s1_p1_c2_cox1 ", res$gene_deflines, value = TRUE),
     "[topology=linear]", fixed = TRUE
   )
   expect_false(any(grepl("circular;linear", res$gene_deflines, fixed = TRUE)))
@@ -250,11 +250,11 @@ test_that("the outlier-review recompute survives a contig with no annotate row",
   # the two nad5 exons on the sibling contig merged into one starred record
   nad5 <- ann[ann$gene == "nad5", ]
   expect_equal(nrow(nad5), 1L)
-  expect_equal(nad5$seqid, "*s1_p1_s2")
+  expect_equal(nad5$seqid, "*s1_p1_c2")
   # 600 nt spliced -> 200 residues
   expect_equal(nchar(nad5$translation), 200L)
   # the single-exon gene on the annotated contig is untouched
-  expect_equal(ann$seqid[ann$gene == "cox1"], "s1_p1_s1")
+  expect_equal(ann$seqid[ann$gene == "cox1"], "s1_p1_c1")
 })
 
 # ---- Joined (spliced) genes in the outlier review / AA report ---------------

@@ -3,24 +3,29 @@ CHOOSING AMONG MULTIPLE ASSEMBLY PATHS
 
 WHAT IS AN "ASSEMBLY PATH"?
 ---------------------------
-When an assembler (GetOrganelle, MitoFinder) builds a mitogenome, it first
-builds an assembly GRAPH: a set of sequence segments connected by their
-overlaps. If that graph is simple, there is one obvious way to walk through it
-and you get a single sequence. If the graph BRANCHES, there is more than one
-valid way to walk through it. Each distinct route is an "assembly PATH". Every
-path is a complete candidate genome; they differ only in the branching regions.
+When GetOrganelle builds a mitogenome, it first builds an assembly GRAPH: a
+set of sequence segments connected by their overlaps. If that graph is simple,
+there is one obvious way to walk through it and you get a single sequence. If
+the graph BRANCHES, there is more than one valid way to walk through it. Each
+distinct route is an "assembly PATH". Every path is a complete candidate
+genome; they differ only in the branching regions.
 
-MitoPilot shows each path as a row (Path 0, Path 1, ...). A path can also be
-split into several "scaffolds" if it could not be joined into one piece.
+The table in this window lists each contig with its path number (Path 1,
+Path 2, ...).
+A path can also be split into several contigs if the assembler could not
+connect them into one sequence.
 
-You only need to act when a sample has MORE THAN ONE path (it is flagged "needs
-attention"). Your job is to decide which path is real, or to combine them.
+You only need to act when a sample has MORE THAN ONE path (the Assemble table
+tags it "2 paths", and it shows under "Multiple paths" in the Assembly:
+filter). Your job is to decide which path is real, or to combine them.
 
 
 WHY DOES A SAMPLE HAVE SEVERAL PATHS?
 -------------------------------------
 There are four common causes. Each leaves a recognizable signature in the
-conflict navigator (depth / error / read-support plots).
+conflict navigator (depth / error / read-support plots), which opens when you
+tick two or more paths in the table and click Align. MitoPilot labels each
+conflict block with its likely cause.
 
 1. REPEATS (most common)
    The control region and other repeats create graph branches the assembler
@@ -52,16 +57,18 @@ conflict navigator (depth / error / read-support plots).
    The mitogenome is circular but is stored as a linear string; different paths
    may "cut" the circle at slightly different places.
    Signature: differences only at the very start/end of the alignment.
-   What to do: usually safe to trim to consensus or splice either path.
+   What to do: usually safe to trim to consensus, or to use either path's
+   bases for that block.
 
 
 HOW TO DECIDE - QUICK CHECKLIST
 -------------------------------
-Work down this list; higher items matter more. MitoPilot scores each path on
-these and badges the best one "Suggested" (a recommendation, not a decision).
+Work down this list; higher items matter more. The Flags column of the table
+names the problems MitoPilot found for each path on these counts (for example
+"not circular" or "uneven coverage"). It does not choose a path for you.
 
   [ ] TOPOLOGY    Prefer circular over linear.
-  [ ] SCAFFOLDS   Prefer a single contig over a fragmented (multi-scaffold) path.
+  [ ] CONTIGS     Prefer a single contig over a fragmented (multi-contig) path.
   [ ] DEPTH       Prefer even coverage with no deep dips; >10x throughout,
                   ideally much higher.
   [ ] ERROR RATE  Prefer low per-base error.
@@ -70,34 +77,43 @@ these and badges the best one "Suggested" (a recommendation, not a decision).
                   and a hit that AGREES with the other paths.
   [ ] JUNCTION    Treat start/end-only differences as cosmetic.
 
-If one path wins on all counts, keep it and ignore the rest. If paths trade off,
-use the conflict navigator to resolve the genome block by block.
+If one path wins on all counts, keep it, ignore the rest, and lock the sample.
+If paths trade off, use the conflict navigator to resolve the genome block by
+block.
 
 
-WAYS TO RESOLVE (in the coverage window)
-----------------------------------------
-- IGNORE a path        Click the X by a path to drop it. Keep exactly one to lock.
-- TRIM CONSENSUS       Collapse to the longest region all paths agree on
-                       (discards the ends where they disagree).
-- SPLICE               Build one genome by choosing, block by block, which path's
-                       bases to use. Best when different paths win in different
-                       regions.
-- IUPAC CALL           For a SNP-only block, record both alleles as an ambiguity
-                       code. Best for suspected heteroplasmy. (Not for indels.)
-- MAJORITY FILL        Let read support pick the base per position (you confirm).
-- N-MASK               Replace a truly unresolvable block with Ns and flag it.
+WAYS TO RESOLVE (in this window)
+--------------------------------
+- IGNORE a path        Click the circle in the Ignore column on the path's
+                       row (an X appears in it). Each path still kept when
+                       you lock is annotated, but Export refuses a sample
+                       with more than one path.
+- TRIM TO CONSENSUS    Keep only the longest region all the ticked paths agree
+                       on (discards the ends where they disagree).
+- BUILD RESOLVED       Build one genome block by block. For each conflict
+  ASSEMBLY             block choose one of:
+    one path's bases   Copy that path. Best when different paths win in
+                       different regions.
+    coverage majority  Let read support pick the base at each position.
+    IUPAC ambiguity    For a SNP-only block, record both alleles as an
+                       ambiguity code. Best for suspected heteroplasmy.
+                       (Not for indels.)
+    mask with N        Replace a truly unresolvable block with Ns.
+                       Blocks you leave unset are also masked with N.
 
-Splice / IUPAC / Majority / N-mask all produce a new edited "Path 0" that you can
-then lock for annotation. The original paths are kept but marked ignored.
+Trim to consensus and Build resolved assembly each save one new sequence, a
+consensus, and lock the sample by themselves. The original paths are kept but
+marked ignored; Delete consensus brings them back and unlocks the sample.
 
 CAUTION - AMBIGUOUS BASES AND ANNOTATION
 ----------------------------------------
-The IUPAC and N-mask options introduce ambiguous bases (R/Y/N etc.) into the
-sequence. Downstream annotation does NOT handle these well - in particular, MITOS
-can fail or misannotate genes that contain ambiguous base calls. If you resolve a
-path this way, MitoPilot adds a warning to the assembly notes. Prefer splicing or
-picking a single path when you intend to annotate; reserve IUPAC/N for cases where
-recording the ambiguity is more important than a clean annotation.
+IUPAC codes and N masking put ambiguous bases (R/Y/N etc.) into the sequence.
+Downstream annotation does NOT handle these well - in particular, MITOS can
+fail or misannotate genes that contain ambiguous base calls. If you resolve
+paths this way, MitoPilot adds a warning to the assembly notes. Prefer copying
+one path's bases, or keeping a single path, when you intend to annotate;
+reserve IUPAC/N for cases where recording the ambiguity is more important than
+a clean annotation.
 
 A note on the Taxon field: the sample's Taxon label is free text and may not be a
 precise species name, so MitoPilot does NOT compare it to BLAST hits. Instead it

@@ -11,7 +11,7 @@
 #' by [new_test_project()].
 #'
 #' The project is created with the mitogenome search, the circularization
-#' attempt, and scaffold joining all switched on, since that is what these
+#' attempt, and joining contigs into a scaffold all switched on, since that is what these
 #' samples are for.
 #'
 #' @param path path to the directory for the test project (default = current

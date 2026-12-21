@@ -2,6 +2,17 @@
 #' @noRd
 ZOOM_WINDOW_MAX_BP <- 1000L
 
+#' Alignment row names: path as the details table shows it (method = one multi-method
+#' result, numbered within the method), plus the contig when the path has several rows
+#' @noRd
+align_row_labels <- function(path, contig, method = FALSE) {
+  shown <- if (method) path %% 100 else path
+  lab <- ifelse(shown == 0, "Consensus", paste("Path", shown))
+  many <- duplicated(path) | duplicated(path, fromLast = TRUE)
+  lab[many] <- paste0(lab[many], ", contig ", contig[many])
+  make.unique(lab)
+}
+
 #' coverage_details Server Functions
 #'
 #' @noRd
@@ -158,7 +169,7 @@ assembly_coverage_details_server <- function(id, rv) {
             icon("lock"), tags$b(" This sample is locked", .noWS = "after"),
             if (any(rv$focal_assembly$path == 0, na.rm = TRUE)) {
               tagList(", so editing is off. Unlock it in the Assemble table, or use ",
-                      tags$b("Delete consensus (Path 0)", .noWS = "after"), ".")
+                      tags$b(if (isTRUE(rv$asmb_join_eligible)) "Delete scaffold" else "Delete consensus", .noWS = "after"), ".")
             } else {
               ", so editing is off. Unlock it in the Assemble table."
             },
@@ -173,16 +184,15 @@ assembly_coverage_details_server <- function(id, rv) {
         if (isTRUE(rv$asmb_multiscaffold_blocked)) {
           div(
             class = "mp-panel-warning",
-            tags$b("This assembly has multiple competing paths, each fragmented into multiple scaffolds."),
+            tags$b("This sample has several paths, and at least one is in several contigs."),
             div(style = "margin-top: 6px;",
-                paste("Automatic scaffold joining is only supported for a single fragmented",
-                      "path. The alignment and conflict-review tools only compare complete",
-                      "single-scaffold paths, so neither tool applies here.")),
+                paste("Joining contigs only works when there is a single path. The alignment",
+                      "and conflict tools only compare paths that are each one contig, so",
+                      "neither applies here.")),
             div(style = "margin-top: 6px;",
-                paste("To annotate this sample, ignore all but one scaffold using the",
-                      "ignore buttons in the table below; the single remaining scaffold",
-                      "becomes the assembly used for annotation. Otherwise inspect the",
-                      "assembly outputs manually:")),
+                paste("To annotate this sample, ignore all but one contig with the ignore",
+                      "buttons in the table below; that contig is then used for annotation.",
+                      "Or look at the assembly files yourself:")),
             tags$code(style = "display: block; margin-top: 6px; word-break: break-all;",
                       rv$asmb_dir)
           )
@@ -192,7 +202,7 @@ assembly_coverage_details_server <- function(id, rv) {
               "Joining contigs is not available for multi-method samples yet.")
         },
         # The help panel is only useful when there is a choice to make.
-        if (length(unique(rv$focal_assembly$path)) > 1) {
+        if (length(setdiff(rv$focal_assembly$path, 0)) > 1) {
           div(
             class = "mp-coverage-caption", style = "margin-bottom: 8px;",
             "This sample has more than one assembly path. ",
@@ -256,7 +266,7 @@ assembly_coverage_details_server <- function(id, rv) {
     # read-only when the lock went through.
     observeEvent(input$lock, {
       id <- rv$updating$ID
-      assemble_lock_begin(rv, match(id, rv$data$ID), unit = "assembly")
+      assemble_lock_begin(rv, match(id, rv$data$ID), unit = "contig")
       if (isTRUE(rv$data$assemble_lock[match(id, rv$data$ID)] == 1)) {
         rv$updating$assemble_lock <- 1
         trigger("coverage_modal")
@@ -273,7 +283,7 @@ assembly_coverage_details_server <- function(id, rv) {
     }
     observeEvent(input$unlock, {
       req(locked())
-      assemble_lock_begin(rv, match(rv$updating$ID, rv$data$ID), unit = "assembly")
+      assemble_lock_begin(rv, match(rv$updating$ID, rv$data$ID), unit = "contig")
       redraw_if_unlocked()
     })
     observeEvent(input$lock_confirm, {
@@ -332,7 +342,7 @@ assembly_coverage_details_server <- function(id, rv) {
           ambiguous_bases = vapply(sequence, ambiguous_base_count, integer(1)),
           .after = "length"
         )
-      if (!is.null(rv$details_method)) tbl$path <- tbl$path %% 100
+      tbl$path <- unit_path_shown(session$userData$con, tbl$ID, tbl$path)
       tbl |>
         reactable(
           compact = TRUE,
@@ -362,8 +372,8 @@ assembly_coverage_details_server <- function(id, rv) {
               sortable = FALSE, filterable = FALSE,
               cell = rt_bool_bttn(
                 ns("ignore"), "fa fa-circle-xmark", "far fa-circle",
-                title_true = "Ignored - click to include this scaffold",
-                title_false = "Included - click to ignore this scaffold",
+                title_true = "Ignored - click to include this contig",
+                title_false = "Included - click to ignore this contig",
                 disabled = if (locked()) MP_LOCK_DEF("assemble") else FALSE
               )
             ),
@@ -372,7 +382,7 @@ assembly_coverage_details_server <- function(id, rv) {
               name = "Path", width = 45, align = "center"
             ),
             scaffold = colDef(
-              name = "Scaffold", width = 74, align = "center"
+              name = "Contig", width = 74, align = "center"
             ),
             path_flags = colDef(
               name = "Flags", minWidth = 100, resizable = TRUE, align = "left",
@@ -427,7 +437,7 @@ assembly_coverage_details_server <- function(id, rv) {
               headerClass = "mp-actions-sticky mp-sticky-edge",
               cell = rt_icon_bttn_text(
                 ns("view_coverage"), "fas fa-eye fa-xs", "View",
-                title = "Open this scaffold's read-coverage plot (PDF)"
+                title = "Open this contig's read-coverage plot (PDF)"
               )
             )
           )
@@ -572,65 +582,14 @@ assembly_coverage_details_server <- function(id, rv) {
         selected = selected()
       )
 
-      # Auto-promote/demote based on number of non-ignored scaffolds/paths.
-      # Single remaining scaffold/path -> mark successful (2). For multi-
-      # scaffold assemblies this is correct because BLAST info already exists;
-      # multi-path assemblies will lack BLAST info, which is a known gap.
-      n_active <- sum(rv$focal_assembly$ignore == 0)
-      new_switch <- NULL
-      if (n_active == 1L && isTRUE(rv$updating$assemble_switch == 3)) {
-        dplyr::tbl(session$userData$con, "assemble") |>
-          dplyr::rows_update(
-            data.frame(ID = rv$updating$ID, assemble_switch = 2L),
-            in_place = TRUE,
-            copy = TRUE,
-            unmatched = "ignore",
-            by = "ID"
-          )
-        rv$updating$assemble_switch <- 2L
-        rv$data <- rv$data |>
-          dplyr::rows_update(
-            data.frame(ID = rv$updating$ID, assemble_switch = 2L),
-            by = "ID"
-          )
-        new_switch <- 2L
-      } else if (n_active > 1L && isTRUE(rv$updating$assemble_switch == 2)) {
-        dplyr::tbl(session$userData$con, "assemble") |>
-          dplyr::rows_update(
-            data.frame(ID = rv$updating$ID, assemble_switch = 3L),
-            in_place = TRUE,
-            copy = TRUE,
-            unmatched = "ignore",
-            by = "ID"
-          )
-        rv$updating$assemble_switch <- 3L
-        rv$data <- rv$data |>
-          dplyr::rows_update(
-            data.frame(ID = rv$updating$ID, assemble_switch = 3L),
-            by = "ID"
-          )
-        new_switch <- 3L
-      }
-
-      # One report for the whole write: the scaffold, and the state if the
-      # number of active scaffolds moved it.
       unit <- if (length(unique(rv$focal_assembly$path)) > 1) {
-        sprintf("Path %s scaffold %s", rv$focal_assembly$path[row],
+        sprintf("Path %s contig %s", unit_path_shown(session$userData$con, rv$updating$ID[1], rv$focal_assembly$path[row]),
                 rv$focal_assembly$scaffold[row])
       } else {
-        sprintf("Scaffold %s", rv$focal_assembly$scaffold[row])
+        sprintf("Contig %s", rv$focal_assembly$scaffold[row])
       }
-      msg <- paste0(
-        unit,
-        if (rv$focal_assembly$ignore[row] == 1) " ignored." else " included.",
-        if (!is.null(new_switch)) {
-          paste0(" State is now ",
-                 MP_STATE_META[[as.character(new_switch)]]$label, ".")
-        }
-      )
-      mp_toast(msg,
-               type = if (identical(new_switch, 3L)) "warning" else "message",
-               duration = 5)
+      mp_toast(paste0(unit, if (rv$focal_assembly$ignore[row] == 1) " ignored." else " included."),
+               type = "message", duration = 5)
     })
 
     # Notes ----
@@ -718,12 +677,8 @@ assembly_coverage_details_server <- function(id, rv) {
     observeEvent(input$align, {
       wait_align$show()
       seqs <- rv$focal_assembly$sequence[selected()] |> Biostrings::DNAStringSet()
-      path_labels <- purrr::map_chr(selected(), ~ {
-        p <- rv$focal_assembly$path[.x]
-        s <- rv$focal_assembly$scaffold[.x]
-        if (is.na(s) || s == 0) paste0("P", p) else paste0("P", p, ".S", s)
-      })
-      names(seqs) <- make.unique(path_labels)
+      names(seqs) <- align_row_labels(unit_path_shown(session$userData$con, rv$updating$ID[1], rv$focal_assembly$path[selected()]),
+                                      rv$focal_assembly$scaffold[selected()])
       rv$alignment$seqs <- DECIPHER::AlignSeqs(seqs, verbose = F, processors = NULL)
       dists <- DECIPHER::DistanceMatrix(
         rv$alignment$seqs,
@@ -1030,14 +985,14 @@ assembly_coverage_details_server <- function(id, rv) {
                        class = "btn-default",
                        title = paste("Keep only the longest region where all selected paths",
                                      "agree; discards the conflicting ends, saves a trimmed",
-                                     "Path 0 and locks the sample. Asks to confirm.")),
+                                     "consensus and locks the sample. Asks to confirm.")),
           if (n_blocks > 0) {
             actionButton(ns("build_resolved"),
                          "Build resolved assembly",
                          icon = icon("wand-magic-sparkles"),
                          class = "btn-primary",
                          title = paste("Combine the per-block resolution choices and the base",
-                                       "path into a single consensus (Path 0), and lock the",
+                                       "path into a single consensus, and lock the",
                                        "sample. Blocks left unset are N-masked. Confirms",
                                        "topology first."))
           }
@@ -1512,7 +1467,7 @@ assembly_coverage_details_server <- function(id, rv) {
 
       div(
         class = "mp-panel-neutral",
-        tags$b("Resolve conflicts into a single assembly (Path 0)"),
+        tags$b("Resolve conflicts into a single assembly"),
         div(class = "mp-coverage-caption", style = "margin: 2px 0 8px 0;",
             "Set how to resolve the current block, navigate to others, then build. ",
             "Blocks left unset are N-masked."),
@@ -1570,8 +1525,8 @@ assembly_coverage_details_server <- function(id, rv) {
     # be found and removed regardless of internal punctuation.
     compose_edit_notes <- function(edit_text) {
       prior <- rv$updating$assemble_notes %|NA|% ""
-      prior <- stringr::str_remove_all(prior, "\\[Assembly edited:[^\\]]*\\]\\s*")
-      prior <- stringr::str_remove(prior, "Unable to resolve single assembly from reads")
+      prior <- strip_edit_note(prior)
+      prior <- strip_path_note(prior)
       prior <- stringr::str_trim(prior)
       stringr::str_trim(paste0("[Assembly edited: ", edit_text, "] ", prior))
     }
@@ -1654,7 +1609,7 @@ assembly_coverage_details_server <- function(id, rv) {
       }
       path_lines <- topo |>
         dplyr::arrange(path) |>
-        dplyr::mutate(line = sprintf("Path %s: %s", path, ifelse(is.na(topology), "NA", topology))) |>
+        dplyr::mutate(line = sprintf("Path %s: %s", unit_path_shown(session$userData$con, rv$updating$ID[1], path), ifelse(is.na(topology), "NA", topology))) |>
         dplyr::pull(line)
       rv$consensus_topology_finalize <- finalize
       showModal(modalDialog(
@@ -1714,7 +1669,7 @@ assembly_coverage_details_server <- function(id, rv) {
     }
 
     persist_path0 <- function(seq_str, depth_vec, gc_vec, err_vec, note, blast_row = NULL,
-                              topology = "linear", gap_intervals = NULL) {
+                              topology = "linear", gap_intervals = NULL, join_note = NULL) {
       ID <- rv$updating$ID
       dir <- file.path(session$userData$dir_out, ID, "assemble",
                        rv$updating$assemble_opts)
@@ -1745,6 +1700,7 @@ assembly_coverage_details_server <- function(id, rv) {
         length = summ$length, scaffolds = summ$scaffolds,
         assemble_notes = compose_edit_notes(note)
       )
+      if (!is.null(join_note)) update$join_notes <- join_note
       if (!is.null(bl)) update <- cbind(update, bl)
       rv$data <- rv$data |> dplyr::rows_update(update, by = "ID")
       dplyr::tbl(session$userData$con, "assemble") |>
@@ -1753,8 +1709,8 @@ assembly_coverage_details_server <- function(id, rv) {
       sync_consensus_annotate(ID, nchar(seq_str), topology)
       rv$updating <- rv$data |> dplyr::filter(ID == !!ID)
       trigger("coverage_modal")
-      mp_toast("Consensus saved as Path 0. The sample is now locked.",
-               type = "message")
+      mp_toast(if (isTRUE(rv$asmb_join_eligible)) "Scaffold saved. The sample is now locked."
+               else "Consensus saved. The sample is now locked.", type = "message")
     }
 
     # Multi-scaffold join editor (single-path fragmented assemblies) ----
@@ -1791,17 +1747,17 @@ assembly_coverage_details_server <- function(id, rv) {
       ref_seq <- join_reference_seq(accession)
       if (is.na(ref_seq)) {
         if (notify) mp_alert(
-          title = "No reference sequence",
-          text = "The chosen reference has no cached sequence. Run BLAST first.",
+          title = "No GenBank reference sequence",
+          text = "The chosen GenBank reference has no saved sequence. Run BLAST first.",
           type = "warning")
         return(invisible(FALSE))
       }
       mappings <- load_scaffold_mappings(session$userData$con, rv$updating$ID, accession)
       if (is.null(mappings)) {
         if (notify) mp_alert(
-          title = "No precomputed mapping",
-          text = paste("No scaffold-to-reference mapping is cached for this reference.",
-                       "Run Assembly again for this sample to compute it."),
+          title = "Contigs not placed yet",
+          text = paste("The contigs have not been placed on this GenBank reference yet.",
+                       "Run Assembly again for this sample to do it."),
           type = "warning")
         return(invisible(FALSE))
       }
@@ -1840,7 +1796,18 @@ assembly_coverage_details_server <- function(id, rv) {
       req(isTRUE(rv$asmb_join_eligible))
       rows <- join_scaffold_rows()
       req(!is.null(rows), nrow(rows) > 1)
-      accs <- unique(rows$blast_accession[!is.na(rows$blast_accession) & nzchar(rows$blast_accession)])
+      accs <- unique(rows$blast_accession[!is.na(rows$blast_accession) & nzchar(rows$blast_accession) &
+                                            rows$blast_accession != "NO HIT"])
+      if (all(is.na(vapply(accs, join_reference_seq, "")))) {
+        return(div(
+          class = "mp-panel-info",
+          tags$b("Join contigs into a scaffold"),
+          div(class = "mp-coverage-caption",
+              tags$b("No GenBank reference for this sample."),
+              paste("The join needs one to put the contigs in order, so they stay separate.",
+                    "You can lock and annotate them as they are."))
+        ))
+      }
       default_ref <- choose_reference(rows)
       disagree <- scaffold_hits_disagree(rows)
       # A disabled input shows no tooltip of its own, so the reason sits on the
@@ -1849,18 +1816,16 @@ assembly_coverage_details_server <- function(id, rv) {
       off <- function(x) if (locked()) shinyjs::disabled(x) else x
       div(
         class = "mp-panel-info",
-        tags$b("Join scaffolds into one assembly"),
+        tags$b("Join contigs into a scaffold"),
         div(class = "mp-coverage-caption",
-            paste("This path is split into several scaffolds, ordered here against the",
-                  "reference. Change the order or direction below, then build the",
-                  "joined Path 0.")),
+            paste("This assembly is in several contigs, ordered here by where they match the",
+                  "GenBank reference. Change the order or direction below, then build the scaffold.")),
         if (disagree) div(
           class = "mp-panel-danger",
-          tags$b("Warning: scaffolds map to different references."),
+          tags$b("Warning: the contigs match different GenBank references."),
           div(style = "margin-top: 4px;",
-              paste("These scaffolds carry different BLAST hits, so joining them may",
-                    "produce poor overlaps and an unreliable assembly. Review the",
-                    "mapping below before joining.")),
+              paste("Joining them may give poor overlaps and an unreliable scaffold.",
+                    "Check the plot below before joining.")),
           off(checkboxInput(ns("join_override_diff"),
                             "I understand the risk; allow joining anyway",
                             value = FALSE))
@@ -1876,8 +1841,8 @@ assembly_coverage_details_server <- function(id, rv) {
             actionButton(ns("join_autolayout"), "Re-map to reference",
                          icon = icon("wand-magic-sparkles"),
                          class = "btn-default",
-                         title = paste("Re-run the reference-guided layout for the",
-                                       "selected reference, discarding manual edits.")) |>
+                         title = paste("Order the contigs again against the selected",
+                                       "GenBank reference. Your manual changes are lost.")) |>
               (\(b) if (length(accs) == 0 || locked()) shinyjs::disabled(b) else b)()
         ),
         uiOutput(ns("join_layout_ui")),
@@ -1890,12 +1855,11 @@ assembly_coverage_details_server <- function(id, rv) {
             title = if (locked()) {
               MP_LOCK_DEF("assemble")
             } else if (disagree) {
-              "Tick 'I understand the risk' to join scaffolds that map to different references."
+              "Tick 'I understand the risk' to join contigs that match different GenBank references."
             },
-            actionButton(ns("join_build"), "Build joined assembly (Path 0)",
+            actionButton(ns("join_build"), "Build scaffold",
                          icon = icon("compress"), class = "btn-primary",
-                         title = paste("Build Path 0 now from the layout above and lock",
-                                       "the sample.")) |>
+                         title = "Build the scaffold from the layout above and lock the sample.") |>
               # Rendered disabled, not left to the observer below: a toggleState
               # in the same flush lands before this button exists. isolate()
               # keeps the checkbox from re-rendering the whole panel.
@@ -1907,8 +1871,8 @@ assembly_coverage_details_server <- function(id, rv) {
                })()
           ),
           div(class = "mp-coverage-caption",
-              paste("Builds Path 0 from the layout above, replacing any existing",
-                    "Path 0. Original paths are kept; the sample is locked."))
+              paste("Builds the scaffold from the layout above, replacing any earlier",
+                    "scaffold. The contigs themselves are kept; the sample is locked."))
         ),
         uiOutput(ns("join_redo_ui"))
       )
@@ -1941,8 +1905,8 @@ assembly_coverage_details_server <- function(id, rv) {
           actionButton(ns("join_redo"), "Cancel queued pipeline join",
                        icon = icon("xmark"), class = "btn-default",
                        title = "Take this sample out of the queued pipeline join."),
-          note(paste("Queued. The pipeline re-runs this sample's join from its",
-                     "published assembly output on the next update."))
+          note(paste("Queued. On the next update the pipeline joins this sample's",
+                     "contigs again from the saved assembly files."))
         ))
       }
       btn <- actionButton(ns("join_redo"), "Redo join in pipeline",
@@ -1958,8 +1922,8 @@ assembly_coverage_details_server <- function(id, rv) {
         if (ready) btn else shinyjs::disabled(btn),
         note(
           if (ready) {
-            paste("Queues the join for the next pipeline update. Uses the",
-                  "reference and options on record, not the layout above.")
+            paste("Queues the join for the next pipeline update. Uses the GenBank",
+                  "reference and settings on record, not the layout above.")
           } else if (locked()) {
             paste("This sample is locked, so the pipeline will not run a join",
                   "for it. Unlock it first.")
@@ -1993,7 +1957,7 @@ assembly_coverage_details_server <- function(id, rv) {
       req(isTRUE(rv$asmb_join_eligible), !is.null(rv$join_layout))
       tagList(
         div(style = "font-size: 11px; color: #888; text-align: center; margin-top: 6px;",
-            "click the plot to zoom to a base-pair alignment"),
+            "Click the plot to see the bases at that position."),
         plotOutput(ns("join_map_plot"), height = "220px",
                    click = ns("join_map_click")),
         uiOutput(ns("join_zoom_ui"))
@@ -2070,8 +2034,8 @@ assembly_coverage_details_server <- function(id, rv) {
       div(
         style = "margin-top: 10px; border-top: 1px solid #ddd; padding-top: 8px;",
         div(style = "font-size: 11px; color: #555; margin-bottom: 4px;",
-            sprintf("Base-pair alignment to reference | center ~%d bp | %d bp window",
-                    rv$join_zoom_anchor, win)),
+            sprintf("Bases compared with the GenBank reference, centered near %s bp, %s bp window",
+                    fmt_n(rv$join_zoom_anchor), fmt_n(win))),
         # Labels live in their own fixed panel so they stay readable while the
         # alignment itself scrolls horizontally.
         div(style = "display: flex; align-items: flex-start;",
@@ -2124,21 +2088,21 @@ assembly_coverage_details_server <- function(id, rv) {
       off <- function(x) if (locked()) shinyjs::disabled(x) else x
       tagList(
         div(style = "margin-top: 8px; font-weight: bold; color: #555;",
-            "Scaffold layout (only included scaffolds go into Path 0)"),
+            "Contig layout (only ticked contigs go into the scaffold)"),
         div(
           title = if (locked()) MP_LOCK_DEF("assemble"),
           lapply(seq_along(scaffolds), function(i) {
             s <- scaffolds[i]
-            qc <- if (!is.na(qcov[i])) sprintf(" (%.0f%% mapped)", 100 * qcov[i]) else ""
+            qc <- if (!is.na(qcov[i])) sprintf(" (%.0f%% matched)", 100 * qcov[i]) else ""
             why <- if (!isTRUE(inc_seed[i]) && !is.na(reason_seed[i]))
               span(class = "mp-coverage-caption", reason_seed[i]) else NULL
             div(style = "display: flex; gap: 12px; align-items: center; margin-top: 4px;",
                 off(checkboxInput(ns(paste0("join_inc_", s)), NULL,
                                   value = isTRUE(inc_seed[i]), width = "30px")),
-                span(style = "width: 150px;", sprintf("Scaffold %s%s", s, qc)),
+                span(style = "width: 150px;", sprintf("Contig %s%s", s, qc)),
                 off(numericInput(ns(paste0("join_order_", s)), NULL,
                                  value = order_seed[i], min = 1, width = "80px")),
-                off(checkboxInput(ns(paste0("join_rc_", s)), "reverse-comp",
+                off(checkboxInput(ns(paste0("join_rc_", s)), "reversed",
                                   value = isTRUE(rc_seed[i]))),
                 why)
           })
@@ -2183,8 +2147,8 @@ assembly_coverage_details_server <- function(id, rv) {
       # Conflicting BLAST hits: block the join until the user explicitly overrides.
       if (scaffold_hits_disagree(rows) && !isTRUE(input$join_override_diff)) {
         mp_alert(
-          title = "Scaffolds map to different references",
-          text = paste("Joining scaffolds with different BLAST hits is risky.",
+          title = "Contigs match different GenBank references",
+          text = paste("Joining contigs with different BLAST hits can give a poor scaffold.",
                        "Tick 'I understand the risk' to join them anyway."),
           type = "warning")
         req(FALSE)
@@ -2204,8 +2168,8 @@ assembly_coverage_details_server <- function(id, rv) {
       }, logical(1))
       if (!any(inc)) {
         mp_alert(
-          title = "No scaffolds selected",
-          text = "Include at least one scaffold to build the joined assembly.",
+          title = "No contigs selected",
+          text = "Tick at least one contig to build the scaffold.",
           type = "warning")
         req(FALSE)
       }
@@ -2213,7 +2177,7 @@ assembly_coverage_details_server <- function(id, rv) {
       o <- order(ord)
       if (anyDuplicated(ord)) {
         mp_toast(
-          "Duplicate scaffold order values; ties broken by the on-screen order.",
+          "Two contigs have the same order number; they were joined in the order shown on screen.",
           type = "warning")
       }
       layout <- data.frame(
@@ -2261,7 +2225,7 @@ assembly_coverage_details_server <- function(id, rv) {
         html = tagList(
           waiter::spin_fading_circles(),
           tags$h4(style = "color:white; margin-top:1em;",
-                  "Building joined assembly, hold tight...")
+                  "Building the scaffold, hold tight...")
         ),
         color = "rgba(40,40,40,0.85)"
       )
@@ -2274,9 +2238,8 @@ assembly_coverage_details_server <- function(id, rv) {
                                       circular = circular,
                                       ref_seq = NULL)
           if (count_ambiguities(res$seq) > 0) {
-            res$note <- paste0(res$note,
-                               " WARNING: contains ambiguous bases (IUPAC/N) - may cause ",
-                               "problems in annotation; MITOS does not handle them well.")
+            res$note <- paste0(res$note, "\nThe scaffold contains Ns or ambiguity codes, which ",
+                               "annotation tools such as MITOS handle poorly. Check the annotations near them.")
           }
           # Inherit the BLAST hit from the reference the layout was actually built from
           # (accession + species + lineage), but blank %ident / %cov / evalue: those
@@ -2288,8 +2251,8 @@ assembly_coverage_details_server <- function(id, rv) {
           unsized <- unsized_gaps(res$gap_intervals)
           if (nrow(unsized) > 0) {
             mp_alert(
-              title = "Cannot join: gap length unknown",
-              text = unsized_join_note(unsized),
+              title = "Cannot build the scaffold",
+              text = unsized_join_note(unsized, res$junction_info, app = TRUE),
               type = "error"
             )
             req(FALSE)
@@ -2297,9 +2260,14 @@ assembly_coverage_details_server <- function(id, rv) {
           join_acc <- rv$join_ref_accession
           if (is.null(join_acc)) join_acc <- input$join_reference
           blast_row <- join_reference_blast_row(join_acc, rows)
-          persist_path0(res$seq, res$depth, res$gc, res$errors, res$note,
+          short <- if (length(res$contigs_used) == 1) {
+            sprintf("Only contig %s was used, so nothing was joined.", res$contigs_used)
+          } else {
+            sprintf("Joined %d contigs into a scaffold.", length(res$contigs_used))
+          }
+          persist_path0(res$seq, res$depth, res$gc, res$errors, short,
                         blast_row, res$topology,
-                        gap_intervals = res$gap_intervals)
+                        gap_intervals = res$gap_intervals, join_note = res$note)
         }, finally = waiter::waiter_hide())
       })
     })
@@ -2308,26 +2276,31 @@ assembly_coverage_details_server <- function(id, rv) {
     output$consensus_admin <- renderUI({
       req(rv$focal_assembly)
       if (!any(rv$focal_assembly$path == 0, na.rm = TRUE)) return(NULL)
+      join <- isTRUE(rv$asmb_join_eligible)
       div(
         style = "margin: 8px 0;",
-        actionButton(ns("delete_consensus"), "Delete consensus (Path 0)",
+        actionButton(ns("delete_consensus"), if (join) "Delete scaffold" else "Delete consensus",
                      icon = icon("trash"), class = "btn-danger"),
         span(style = "font-size: 11px; color: #777; margin-left: 8px;",
-             paste("Removes the edited Path 0, restores all paths (un-ignored),",
-                   "unlocks the sample, and clears the edit note."))
+             if (join) "Removes the scaffold, brings back its contigs, unlocks the sample, and clears the join note."
+             else paste("Removes the consensus, restores all paths (un-ignored),",
+                        "unlocks the sample, and clears the edit note."))
       )
     })
 
     observeEvent(input$delete_consensus, {
+      join <- isTRUE(rv$asmb_join_eligible)
       mp_confirm(
         id = ns("delete_consensus_confirm"),
-        title = "Delete consensus (Path 0)",
-        text = paste(
-          "This deletes the edited consensus sequence (Path 0), brings back all the",
+        title = if (join) "Delete scaffold" else "Delete consensus",
+        text = if (join) {
+          "This deletes the scaffold, brings back the contigs it was built from, unlocks the sample, and removes the join note. The contigs themselves are not changed."
+        } else paste(
+          "This deletes the edited consensus sequence, brings back all the",
           "original assembly paths (un-ignored), unlocks the sample, and removes the",
           "edit note. The original paths themselves are not changed."
         ),
-        action_label = "Delete consensus",
+        action_label = if (join) "Delete scaffold" else "Delete consensus",
         danger = TRUE
       )
     })
@@ -2353,7 +2326,7 @@ assembly_coverage_details_server <- function(id, rv) {
       # Number of paths/scaffolds remaining (excludes the just-deleted Path 0).
       n_remaining <- sum(rv$focal_assembly$path != 0, na.rm = TRUE)
       new_notes <- (rv$updating$assemble_notes %|NA|% "") |>
-        stringr::str_remove_all("\\[Assembly edited:[^\\]]*\\]\\s*") |>
+        strip_edit_note() |>
         stringr::str_trim()
 
       # The consensus those intervals described is gone.
@@ -2363,19 +2336,21 @@ assembly_coverage_details_server <- function(id, rv) {
         ID = ID,
         paths = abs(rv$updating$paths),
         assemble_lock = 0L,
-        assemble_switch = if (n_remaining > 1L) 3L else 2L,
         length = summ$length, scaffolds = summ$scaffolds,
         assemble_notes = new_notes
       )
+      if (isTRUE(rv$asmb_join_eligible)) update$join_notes <- NA_character_
       rv$data <- rv$data |> dplyr::rows_update(update, by = "ID")
       dplyr::tbl(session$userData$con, "assemble") |>
         dplyr::rows_update(update, by = "ID", copy = T, in_place = T,
                            unmatched = "ignore")
       rv$updating <- rv$data |> dplyr::filter(ID == !!ID)
       trigger("coverage_modal")
-      mp_toast(paste0("Consensus deleted. The sample is unlocked and ",
-                      mp_n(n_remaining, "assembly path"), " restored."),
-               type = "message")
+      mp_toast(if (isTRUE(rv$asmb_join_eligible)) {
+        paste0("Scaffold deleted. The sample is unlocked and its ", mp_n(n_remaining, "contig"), " are back in use.")
+      } else {
+        paste0("Consensus deleted. The sample is unlocked and ", mp_n(n_remaining, "path"), " restored.")
+      }, type = "message")
     })
 
     # Build resolved assembly from per-block decisions ----
@@ -2468,7 +2443,7 @@ assembly_coverage_details_server <- function(id, rv) {
         text = paste(
           "This keeps ONLY the single longest region where all selected paths agree and",
           "discards everything outside it (including the conflicting ends), saving the",
-          "result as a new trimmed Path 0. The original paths are kept but ignored and the",
+          "result as a new trimmed consensus. The original paths are kept but ignored and the",
           "sample is locked. Best used only when the disagreements are at the edges."
         ),
         action_label = "Trim to consensus",
@@ -2592,7 +2567,7 @@ assembly_coverage_details_server <- function(id, rv) {
         dplyr::filter(ID == !!rv$updating$ID)
 
       trigger("coverage_modal")
-      mp_toast("Trimmed consensus saved as Path 0. The sample is now locked.",
+      mp_toast("Trimmed consensus saved. The sample is now locked.",
                type = "message")
       } # end finalize_trim
 

@@ -103,7 +103,7 @@ Reads are optional. With `data_path` and `R1`/`R2` columns, the Assemble module
 maps them to calculate coverage. Specify `no_raw_data = TRUE` if you do not have sequence
 reads for your samples.
 
-Mitogenome identification, circularization, and scaffold joining are not available for
+Mitogenome identification, circularization, and joining contigs into a scaffold are not available for
 this project type, since any of them would shift the coordinates of your
 annotation. Coverage trimming and start-gene rotation are off by default for
 the same reason.

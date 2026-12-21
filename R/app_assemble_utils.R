@@ -129,7 +129,8 @@ fetch_assemble_data <- function(session = getDefaultReactiveDomain()) {
     dplyr::relocate(blast_hits, .after = blast_accession) |>
     dplyr::relocate(paths_n, scaffolds_n, .after = scaffolds) |>
     dplyr::relocate(dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")), .after = Taxon) |>
-    auto_table_actions()
+    auto_table_actions() |>
+    assemble_shape_join(db)
 }
 
 #' Update the preprocessing options
@@ -393,7 +394,7 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
       div(
         style = "flex: 1",
         numericInput(
-          id("max_scaffolds"), "Max scaffolds:",
+          id("max_scaffolds"), "Max contigs:",
           width = "100%",
           min = 1,
           step = 1,
@@ -401,7 +402,7 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
         ) |> shinyjs::disabled()
       )
     ),
-    opts_help("Samples above the max paths or max scaffolds threshold are ",
+    opts_help("Samples above the max paths or max contigs threshold are ",
               "marked as failed."),
     div(
       id = id("min_len_row"),
@@ -418,19 +419,19 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
           ) |> shinyjs::disabled()
         )
       ),
-      opts_help("Scaffolds shorter than this threshold are stored, but left ",
+      opts_help("Contigs shorter than this threshold are stored, but left ",
                 "out of any further processing.")
     ),
     mp_check_help(
       mp_checkbox(
         id("join_scaffolds"),
-        label = "Automatically join multi-scaffold assemblies (Path 0)",
+        label = "Automatically join contigs into a scaffold",
         value = as.logical(current$join_scaffolds %||% 0)
       ) |> shinyjs::disabled(),
-      "On: an assembly split into several scaffolds on one path is ordered against the reference and joined into Path 0.",
-      "Only when the scaffolds share a BLAST hit.",
+      "On: an assembly split into several contigs on one path is ordered against the reference and joined into a scaffold.",
+      "Only when the contigs share a BLAST hit.",
       "The join editor in Assembly details works with this on or off.",
-      label = "Automatically join multi-scaffold assemblies"
+      label = "Automatically join contigs into a scaffold"
     ),
     if (!identical(methods, "MapToRef")) mp_check_help(
       mp_checkbox(
@@ -727,6 +728,27 @@ blast_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
   }
 }
 
+#' Text for a sample with no BLAST hits: settled once the search has run
+#' @noRd
+blast_hits_empty_text <- function(con, id) {
+  # Only contigs BLAST searches: assembled ones (not a scaffold or consensus) at or
+  # above the minimum assembly length; a searched contig keeps its result if ignored later
+  hits <- tryCatch(DBI::dbGetQuery(con, paste(
+    "SELECT a.blast_accession FROM assemblies a",
+    "LEFT JOIN assemble s ON s.ID = a.ID",
+    "LEFT JOIN assemble_opts o ON o.assemble_opts = s.assemble_opts",
+    "WHERE a.ID = ? AND a.path > 0 AND (a.blast_accession IS NOT NULL OR",
+    "COALESCE(a.length_raw, a.length) >= COALESCE(o.min_assembly_length, 500))"),
+    params = list(id))$blast_accession, error = function(e) NULL)
+  if (length(hits) && all(hits %in% "NO HIT")) {
+    "BLAST found no match in GenBank for this sample's contigs, so it has no GenBank reference."
+  } else if (any(hits %in% "NO HIT")) {
+    "No BLAST hits are available for this sample: the search did not finish for all of its contigs."
+  } else {
+    "No BLAST hits are available for this sample yet."
+  }
+}
+
 #' Modal listing all BLAST hits for one sample, kept separate per scaffold/path
 #'
 #' Opened from the "All BLAST Hits" table button. BLAST hits are stored per
@@ -777,12 +799,13 @@ blast_hits_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
   body <- if (nrow(cand) == 0) {
     div(
       style = "padding: 8px; color: #555;",
-      "No BLAST hits are available for this sample yet."
+      blast_hits_empty_text(con, id)
     )
   } else {
     combos <- unique(cand[, c("path", "scaffold")])
     combos <- combos[order(combos$path, combos$scaffold), , drop = FALSE]
     multi <- nrow(combos) > 1
+    shown <- if (length(unique(combos$path %/% 100)) > 1) combos$path else unit_path_shown(con, id, combos$path)
     lapply(seq_len(nrow(combos)), function(i) {
       p <- combos$path[i]; s <- combos$scaffold[i]
       sub <- cand[cand$path == p & cand$scaffold == s,
@@ -801,7 +824,7 @@ blast_hits_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
         style = "margin-top: 12px;",
         tags$summary(
           style = "cursor: pointer; font-weight: bold;",
-          stringr::str_glue("Path {p} / Scaffold {s} ({mp_n(nrow(sub), 'hit')})")
+          stringr::str_glue("Path {shown[i]} / Contig {s} ({mp_n(nrow(sub), 'hit')})")
         ),
         div(style = "margin-top: 8px;", tbl)
       )
@@ -1227,7 +1250,8 @@ auto_cross_controls <- function(ns, i, u, r, prefix = "auto_x") {
     mp_checkbox(id("show"), opts_shown(r$set, r$assembler), value = TRUE),
     if (length(paths) > 1) {
       div(class = "mp-cross-nest",
-          radioButtons(id("path"), "Path", paths, selected = r$path, inline = TRUE))
+          radioButtons(id("path"), "Path", choiceNames = as.character(paths %% 100), choiceValues = paths,
+                       selected = r$path, inline = TRUE))
     },
     if (auto_cross_multi_piece(u)) {
       div(class = "mp-cross-nest mp-cross-nest2",
@@ -1513,7 +1537,7 @@ assemble_state_titles <- function(module) {
 #' @param session current shiny session
 #'
 #' @noRd
-assemble_lock_begin <- function(rv, rows, unit = "assembly",
+assemble_lock_begin <- function(rv, rows, unit = "contig",
                                 session = getDefaultReactiveDomain()) {
   upd <- rv$data |>
     dplyr::select(ID, assemble_lock, join_switch) |>
@@ -1668,7 +1692,7 @@ apply_assemble_lock <- function(rv, upd, lock, session = getDefaultReactiveDomai
 #' @param carried,kept multi-method samples sent to Annotate unpicked, and their kept results
 #'
 #' @noRd
-assemble_lock_message <- function(n_samples, n_units, unit = "assembly",
+assemble_lock_message <- function(n_samples, n_units, unit = "contig",
                                   n_joins = 0, carried = 0L, kept = 0L) {
   msg <- paste0(mp_n(n_samples, "sample"), " locked")
   if (!is.na(n_units)) {
@@ -1677,7 +1701,7 @@ assemble_lock_message <- function(n_samples, n_units, unit = "assembly",
   }
   msg <- paste0(msg, ".")
   if (n_joins > 0) {
-    msg <- paste0(msg, " A queued scaffold join was cleared for ",
+    msg <- paste0(msg, " A queued join was cancelled for ",
                   mp_n(n_joins, "sample"), ".")
   }
   if (carried > 0) {

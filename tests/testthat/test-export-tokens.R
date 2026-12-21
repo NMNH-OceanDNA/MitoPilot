@@ -18,7 +18,7 @@ test_that("export_token_groups sorts columns into the seven groups", {
   expect_equal(names(g), c("Basics", "Your mapfile columns", "GEOME", "GBIF", "NCBI",
                            "Reference (BLAST)", "Assembly and annotation"))
   expect_equal(g$Basics$tokens$token,
-               c("seqid", "ID", "Taxon", "genetic_code", "topology", "completeness", "path", "scaffold"))
+               c("seqid", "ID", "Taxon", "genetic_code", "topology", "completeness", "path", "contig"))
   expect_equal(g$Basics$tokens$insert[3], "{Taxon}")
   expect_equal(g$`Your mapfile columns`$tokens$token, "site")
   expect_equal(g$GEOME$tokens$token, c("GEOME_BCID", "geome_lat_lon"))

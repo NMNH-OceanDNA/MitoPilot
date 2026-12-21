@@ -19,6 +19,11 @@ workflow.onComplete {
         log.warn "Old assembly results were not cleaned up: ${e.message}"
     }
     try {
+        BlastRefs.drop("${workflow.workDir}/stored_refs".toString())
+    } catch (Throwable e) {
+        log.warn "Stored reference copies in the work folder were not removed: ${e.message}"
+    }
+    try {
         def picked = AutoPick.run(db, out, params.ts as Long)
         if (picked) log.info "Identical multi-method results, one method selected automatically: ${picked.join(', ')}"
     } catch (Throwable e) {
@@ -96,10 +101,10 @@ workflow WF1 {
         .join(ASSEMBLE.out.join_expected.map { id -> tuple(id, true) })
         .map { row ->
             def missing = []
-            if (row[4] == null) missing << 'coverage statistics'
-            if (row[5] == null) missing << 'the BLAST reference sequence'
-            if (row[6] == null) missing << 'scaffold BLAST hits'
-            tuple(row[0], missing.join(', '))
+            if (row[4] == null) missing << 'the coverage statistics'
+            if (row[5] == null) missing << 'the GenBank reference sequence'
+            if (row[6] == null) missing << 'the BLAST hits for each contig'
+            tuple(row[0], missing.join(', '), row[4] == null)
         }
         .set { join_dropped }
 
@@ -252,10 +257,10 @@ workflow WF1_userAsmb {
         .join(cov.join_expected.map { id -> tuple(id, true) })
         .map { row ->
             def missing = []
-            if (row[4] == null) missing << 'coverage statistics'
-            if (row[5] == null) missing << 'the BLAST reference sequence'
-            if (row[6] == null) missing << 'scaffold BLAST hits'
-            tuple(row[0], missing.join(', '))
+            if (row[4] == null) missing << 'the coverage statistics'
+            if (row[5] == null) missing << 'the GenBank reference sequence'
+            if (row[6] == null) missing << 'the BLAST hits for each contig'
+            tuple(row[0], missing.join(', '), row[4] == null)
         }
         .set { join_dropped }
 

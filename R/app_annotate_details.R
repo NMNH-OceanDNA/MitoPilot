@@ -798,7 +798,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       keys <- unit_key(o); cur <- unit_key(u); i <- match(cur, keys)
       req(!is.na(i))
       multi <- any(duplicated(o$ID))
-      labels <- if (multi) paste0(o$ID, " (", o$path, ".", o$scaffold, ")") else o$ID
+      labels <- if (multi) paste0(o$ID, " (", unit_path_shown(session$userData$con, o$ID, as.numeric(o$path)), ".", o$scaffold, ")") else o$ID
       arrow <- function(id, dir, off, title) {
         b <- actionButton(ns(id), NULL, icon = icon(paste0("chevron-", dir)), class = "btn-sm", title = title)
         if (off) shinyjs::disabled(b) else b
@@ -4182,7 +4182,7 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
           length(unique(merge_anns$direction)) > 1) {
         mp_alert(
           title = "Cannot merge",
-          text = "All selected annotations must be on the same path, scaffold, and strand direction.",
+          text = "All selected annotations must be on the same path, contig, and strand direction.",
           type = "warning"
         )
         req(F)

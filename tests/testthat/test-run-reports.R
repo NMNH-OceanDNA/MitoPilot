@@ -419,3 +419,130 @@ test_that("the Hydra template asks for the medium queues", {
   expect_match(opts[grepl("himem", opts)], "-q mThM.q ", fixed = TRUE)
   expect_match(opts[!grepl("himem", opts)], "-q mThC.q ", fixed = TRUE)
 })
+
+join_db <- function(env = parent.frame()) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  withr::defer(DBI::dbDisconnect(con), envir = env)
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INTEGER, assemble_notes TEXT,
+    join_notes TEXT, time_stamp INTEGER)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INTEGER, scaffold INTEGER, ignore INTEGER)")
+  add <- function(id, state, jn, ts, paths, scaf, ign, an = NA_character_) {
+    DBI::dbExecute(con, "INSERT INTO assemble VALUES (?, ?, ?, ?, ?)", params = list(id, state, an, jn, ts))
+    if (length(paths)) DBI::dbWriteTable(con, "assemblies",
+      data.frame(ID = id, path = paths, scaffold = scaf, ignore = ign), append = TRUE)
+  }
+  add("JA", 2L, "Joined 3 contigs in this order: 1 (reversed), 2, 3.\nGaps: none.", 200,
+      c(0, 1, 1, 1), c(0, 1, 2, 3), c(0, 1, 1, 1))
+  add("JB", 2L, NA, 200, c(0, 1, 1), c(0, 1, 2), c(0, 1, 1))
+  add("DEC", 2L, "Not joined: the contigs match different GenBank references.", 200, c(1, 1), 1:2, 0L)
+  add("FAIL", 3L, "Scaffold join failed. The task produced no outcome file.", 200, c(1, 1), 1:2, 0L,
+      an = "Output contains disconnected contigs")
+  add("CONS", 2L, NA, 200, c(0, 1, 2), c(0, 1, 1), c(0, 1, 1))
+  add("OLD", 2L, "Joined 2 contigs in this order: 1, 2.", 50, c(0, 1, 1), c(0, 1, 2), c(0, 1, 1))
+  add("PLAIN", 2L, NA, 200, 1L, 1L, 0L)
+  con
+}
+
+test_that("run_join_samples lists joined samples with their note's first line and not-joined ones with the reason", {
+  con <- join_db()
+  j <- run_join_samples(con, 100, 500)
+  expect_equal(j$joined$ID, c("JA", "JB"))
+  expect_equal(j$joined$note[1], "Joined 3 contigs in this order: 1 (reversed), 2, 3.")
+  expect_match(j$joined$note[2], "contigs were joined into a scaffold")
+  expect_equal(j$left$ID, "DEC")
+  expect_match(j$left$note, "match different GenBank references")
+  expect_equal(nrow(run_join_samples(NULL, 100, 500)$joined), 0L)
+  expect_equal(nrow(run_join_samples(con, NA, 500)$joined), 0L)
+})
+
+test_that("a crashed join reads join_notes in the failed samples", {
+  con <- join_db()
+  expect_match(run_failed_samples(con, "assemble", 100, 500)$note, "no outcome file")
+})
+
+test_that("run report has Joined and Not joined sections only when needed", {
+  d <- local_runs_project(c(assemble_2026 = "clean"))
+  log <- file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log")
+  start <- as.numeric(nf_log_facts(log)$started)
+  expect_false(grepl("Joined", run_report(d, log)$text))
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(d, ".sqlite"))
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INT, assemble_notes TEXT,
+    join_notes TEXT, time_stamp INT)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INT, scaffold INT, ignore INT)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('JA', 2, NULL, 'Joined 2 contigs in this order: 1, 2.', ?)",
+    params = list(start + 2))
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('DEC', 2, NULL, 'Not joined: reason.', ?)",
+    params = list(start + 2))
+  DBI::dbExecute(con, "INSERT INTO assemblies VALUES ('JA', 0, 0, 0), ('JA', 1, 1, 1), ('JA', 1, 2, 1),
+    ('DEC', 1, 1, 0), ('DEC', 1, 2, 0)")
+  DBI::dbDisconnect(con)
+  r <- run_report(d, log)
+  expect_match(r$text, "Joined into a scaffold (sample | note):\nJA | Joined 2 contigs in this order: 1, 2.", fixed = TRUE)
+  expect_match(r$text, "Not joined (sample | reason):\nDEC | Not joined: reason.", fixed = TRUE)
+  expect_equal(r$meta$result, "finished")
+})
+
+test_that("run_noref_samples lists Successful samples of the run that have no GenBank reference", {
+  con <- join_db()
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES
+    ('NH', 2, 'Assembly is in 3 contigs.; [blast] No GenBank reference: BLAST found no match in GenBank for any of this sample''s contigs. Without a reference, more.', NULL, 200),
+    ('DL', 2, '[ref] No GenBank reference: BLAST matched MN123456.1, but its sequence could not be downloaded from NCBI. More.', NULL, 200),
+    ('CR', 3, '[blast] BLAST produced no output. More.', NULL, 200),
+    ('OLDNH', 2, '[blast] No GenBank reference: BLAST found no match. More.', NULL, 50)")
+  n <- run_noref_samples(con, 100, 500)
+  expect_equal(n$ID, c("DL", "NH"))
+  expect_equal(n$note, c("BLAST matched MN123456.1, but its sequence could not be downloaded from NCBI.",
+                         "BLAST found no match in GenBank for any of this sample's contigs."))
+  expect_equal(nrow(run_noref_samples(con, NA, 500)), 0L)
+  expect_equal(nrow(run_noref_samples(NULL, 100, 500)), 0L)
+})
+
+test_that("run report has a No GenBank reference section only when needed", {
+  d <- local_runs_project(c(assemble_2026 = "clean"))
+  log <- file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log")
+  start <- as.numeric(nf_log_facts(log)$started)
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(d, ".sqlite"))
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INT, assemble_notes TEXT,
+    join_notes TEXT, time_stamp INT)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INT, scaffold INT, ignore INT)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('OK', 2, 'Assembly is in 3 contigs.', NULL, ?)",
+    params = list(start + 2))
+  expect_false(grepl("No GenBank reference", run_report(d, log, con = con)$text))
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('NH', 2, '[blast] No GenBank reference: BLAST found no match in GenBank for any of this sample''s contigs. More.', NULL, ?)",
+    params = list(start + 2))
+  r <- run_report(d, log, con = con)
+  DBI::dbDisconnect(con)
+  expect_match(r$text, "\nNo GenBank reference (sample | reason):\nNH | BLAST found no match in GenBank for any of this sample's contigs.", fixed = TRUE)
+  expect_equal(r$meta$result, "finished")
+})
+
+nf_sql <- function(file, name) {
+  x <- paste(readLines(file.path(test_path("..", "..", "inst", "nextflow", "modules"), file)), collapse = "\n")
+  m <- regmatches(x, regexec(paste0("params\\.", name, "\\s*=\\s*((?:'[^'\n]*'\\s*\\+?\\s*\n?\\s*)+)"), x, perl = TRUE))[[1]][2]
+  paste(vapply(regmatches(m, gregexpr("'[^'\n]*'", m))[[1]], function(s) substr(s, 2, nchar(s) - 1), ""), collapse = "")
+}
+
+test_that("an assemble write clears a stale join note; a later join note stays", {
+  for (f in c("assemble_workflow.nf", "coverage_userAsmb_workflow.nf")) {
+    w <- nf_sql(f, "sqlWriteAssemble")
+    expect_match(w, "UPDATE assemble SET", fixed = TRUE)
+    con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+    DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, paths INT, scaffolds INT, length INT, topology TEXT,
+      assemble_switch INT, assemble_notes TEXT, time_stamp INT, poor_blast_ref TEXT, join_notes TEXT)")
+    DBI::dbExecute(con, "INSERT INTO assemble (ID, join_notes) VALUES ('A', 'Old join note.'), ('B', 'Old join note.')")
+    DBI::dbExecute(con, w, params = list(NA, NA, NA, NA, 3L, "Insufficient sequencing depth", 100L, "A"))
+    DBI::dbExecute(con, w, params = list(1L, 3L, 9000L, "linear", 4L, "", 100L, "B"))
+    r <- DBI::dbGetQuery(con, "SELECT * FROM assemble ORDER BY ID")
+    expect_true(all(is.na(r$join_notes)))
+    expect_equal(r$assemble_notes[1], "Insufficient sequencing depth")
+    DBI::dbExecute(con, "UPDATE assemble SET join_notes = 'New.' WHERE ID = 'B'")
+    expect_equal(DBI::dbGetQuery(con, "SELECT join_notes FROM assemble WHERE ID = 'B'")[[1]], "New.")
+    DBI::dbDisconnect(con)
+  }
+})
+
+test_that("a declined sample whose note starts with a blank line is still listed", {
+  con <- join_db()
+  DBI::dbExecute(con, "UPDATE assemble SET join_notes = '\nNot joined: reason' WHERE ID = 'DEC'")
+  expect_equal(run_join_samples(con, 100, 500)$left$note, "Not joined: reason")
+})

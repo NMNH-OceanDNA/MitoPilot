@@ -90,12 +90,12 @@
 #' @param max_paths Maximum number of assembly paths allowed for a sample to
 #'   continue past the Assemble step (default = 10). Samples exceeding this are
 #'   flagged as failed and skipped by downstream steps in WF1.
-#' @param max_scaffolds Maximum number of scaffolds (within a single path)
+#' @param max_scaffolds Maximum number of contigs (within a single path)
 #'   allowed for a sample to continue past the Assemble step (default = 10).
 #'   Samples exceeding this are flagged as failed and skipped by downstream
 #'   steps in WF1.
 #' @param min_assembly_length Minimum contig length (bp) to retain for
-#'   coverage calculations, BLAST, and annotation. Scaffolds shorter than this threshold are stored
+#'   coverage calculations, BLAST, and annotation. Contigs shorter than this threshold are stored
 #'   but flagged as ignored (default = 500).
 #' @export
 #'

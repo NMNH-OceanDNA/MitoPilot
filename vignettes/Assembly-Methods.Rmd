@@ -41,13 +41,13 @@ same whichever you pick.
 | **How it works** | Recruits mitochondrial reads with seed sequences, then assembles them | Assembles all reads, then identifies mitochondrial contigs against a reference database | Assembles all reads, then identifies mitochondrial contigs with built-in gene profiles and a taxonomy check | Aligns reads to one reference mitogenome, then calls a consensus from the pileup |
 | **Needs** | Seed and label databases for your group (fish defaults ship with MitoPilot) | A GenBank file of reference mitogenomes for your group (fish defaults ship with MitoPilot) | No database; you pick your animal group from MitoZ's list | One complete mitogenome per sample, from a close relative |
 | **Speed and memory** | Fast, low memory | Slowest, highest memory | Slow (an hour or more per sample on real genome skims) | Fast, low memory |
-| **Output** | One or more assembly paths, possibly split into scaffolds | One path, possibly several scaffolds | One path, possibly several scaffolds | Always one path, one sequence |
+| **Output** | One or more assembly paths, possibly split into several contigs | One path, possibly several contigs | One path, possibly several contigs | Always one path, one sequence |
 | **Best for** | Most projects, especially clean whole-genome shotgun data | Groups with few reference mitogenomes, or when GetOrganelle fails to recruit reads | Samples that GetOrganelle and MitoFinder both fail on, in a supported group | Low-coverage, short, or degraded reads; large batches of samples with a close reference |
 | **Watch out for** | Depends on good seeds; tangled graphs yield several competing paths | Runtime; can recover NUMTs or contaminants | Runtime; only nine animal groups are supported, and a wrong group loses the genome | Cannot detect rearrangements or novel sequence; a distant reference gives a gappy, reference-biased consensus |
 
 <div class="alert alert-tip">
 <strong>Tip.</strong> Start with GetOrganelle. Switch to MitoFinder when
-GetOrganelle returns nothing or fragments, and you have a decent reference
+GetOrganelle returns nothing or a fragmented assembly, and you have a decent reference
 database for your group. Try MitoZ when both fail and your group is one MitoZ
 supports. Use MapToRef when you already have a mitogenome from
 the same or a very closely related species and your reads are low coverage,
@@ -102,8 +102,8 @@ Two things to set:
   [MitoFinder documentation](https://github.com/RemiAllio/MitoFinder)).
 
 MitoFinder returns a single path. If it recovers more than one mitochondrial
-contig, they appear as separate **scaffolds** of that path. Inspect them in the
-assembly details window: fragments of one genome can be joined, while a
+contig, all of them are kept as **contigs** of that one path. Inspect them in the
+assembly details window: contigs from one genome can be joined into a scaffold, while a
 [NUMT](https://en.wikipedia.org/wiki/Nuclear_mitochondrial_DNA_segment) or
 contaminant should be marked ignored.
 
@@ -139,7 +139,7 @@ mitogenome, MitoPilot automatically repeats the search with `--slow_search`
 for what to try next.
 
 Like MitoFinder, MitoZ returns a single path; several mitochondrial contigs
-appear as separate scaffolds. Each keeps MitoZ's own circular or linear call.
+are all kept as contigs of that one path. Each keeps MitoZ's own circular or linear call.
 
 MitoZ is free software under the GPLv3 licence. If you use it, please cite
 Meng G, Li Y, Yang C, Liu S (2019) MitoZ: a toolkit for animal mitochondrial
@@ -204,88 +204,84 @@ after it has run, the window flags the change and the sample is re-queued.
 
 ## Multi-method sets
 
-A multi-method set is for samples where you are not sure which assembler suits
-your data. It runs two or more methods on the same reads at the same time, takes
-every result through read depth and the GenBank search, and lets you keep one.
-It is a way to compare methods from the start, not a rescue for failed samples.
+A multi-method set runs two or more of GetOrganelle, MitoFinder, and MitoZ on
+the same reads, gives every result read depth and a GenBank search, and lets you
+compare them side by side and keep one. You can pick right after assembly, or
+send several methods' results on to annotation and pick once you can see which
+one kept all its genes. It is a way to compare methods from the start, not a
+rescue for failed samples. Turn on two or more methods in the Assembly options
+window and name the set in the **Multi-method set name** box. MapToRef cannot be
+part of a multi-method set, and every method runs on every sample, so expect
+the time and disk of all of them.
 
-**The Assembly options window.** The window has one tab per method:
-GetOrganelle, MitoFinder, MitoZ, and MapToRef. In a tab, tick **Use** to
-include that method, then pick one of its saved parameter sets, or type a new
-name to create one from the project's default values. A saved set's fields are
-read-only until you tick that tab's **Edit** box. If other samples use that set,
-the window says how many, and saving your changes sets them to run again. Each
-tab shows a status: On, Needs attention (with the reason), or Off. Switching
-tabs keeps what you typed.
-
-**Setting it up.** Turn on two or more methods. The **Multi-method set name**
-box at the top of the window then comes into use: pick an existing multi-method
-set, or type a new name to create one. Its **Min assembly length** applies to
-every result, and everything else comes from each method's set. **Save** writes
-new and edited sets together with the multi-method set and assigns it to the
-selected samples. Save is blocked while a tab that is on needs attention. A
-multi-method set takes one set per method, and each needs a maximum number of
-assembly paths of 99 or less. MapToRef cannot be part of a multi-method set:
-turning it on turns the other methods off. Multi-method sets are not available
-in projects that start from your own assemblies. With only one method on, Save
-assigns that method's set to the samples directly.
-
-If you change the methods or the **Min assembly length** of a multi-method set
-that other samples use, Save says how many and asks first; those samples then
-run again with the new settings.
-
-**Set names.** Each method keeps its own list of set names, so `fast` can be
-both a GetOrganelle set and a MitoZ set. The Assemble table and the window's
-messages show a set with its method in front, such as `GetOrganelle-default`,
-`MitoZ-fast`, or `Multi-fish_trio`; inside a tab you see and type only the
-short name. Output folders use the stored name: a set made in this window is
-stored with its method in front (folder `MitoZ-fast`), and sets from older
-projects keep their original name and folder.
-
-**Picking a result.** When the run finishes, a multi-method sample's notes read
-"Multi: 2 results, pick one", and its row has a **Compare and pick** button in
-place of the usual buttons. The window lists each set's result: pieces, lengths,
-circular or linear, mean read depth, closest GenBank relative and identity, and
-notes. A set that failed is listed with the reason, and the other results stay
-usable. **Use this** keeps that result and removes the others from the sample's
-records; their files stay in their own folders. From then on the sample is an
-ordinary sample on the kept set: you can lock it, annotate it, and redo the
-scaffold join. Until you pick, the sample cannot be locked or annotated. The
-sample's reference is chosen across all results, so it can differ from a run of
-the kept set alone; change it with **Set as reference** if needed.
-
-**Changing the pick.** The assembly details window of a picked sample has a
-**Change the pick** button. It sets the sample back to Ready to run as
-multi-method; pick again after the next update. With resume on, the assembly steps come from
-the cache, so this is quick. Edits made to the earlier pick are lost. If the sample still shows "In progress"
-after the rerun, run the update again. Editing an
-option set that is part of a multi-method set also sends the samples using it
-back to Ready to run, after a warning. Opening the Assembly options of a picked
-sample shows which result was picked; saving with two or more methods on runs it
-as multi-method again, and saving with one method on makes it an ordinary sample
-on that method's set and runs it again.
-
-**Costs.**
-
-- Every chosen set runs on every multi-method sample, so expect the time and disk of
-  all of them. Each result keeps its own files, reads archive included, in
-  `out/<ID>/assemble/<set>/`. The GenBank search takes longer with more results.
-- No scaffold joining before a pick, so a fragmented result is compared
-  unjoined. Redo the join after picking if needed.
-- Path numbers show which set a result came from: each set in the multi-method
-  set gets its own hundred, so the first set's paths are 101, 102, and so on, the
-  second set's 201, and so on. A set added later gets the next free hundred.
-  Results keep these numbers after the pick.
-- Read depth for every multi-method result comes from all trimmed reads, so GetOrganelle
-  depth differs from an ordinary GetOrganelle run, which counts only the reads
-  GetOrganelle recruited.
+See [comparing assembly methods](Multi-Method.html) for the full walkthrough:
+setting it up, reading the **Compare and pick** window, picking in Assemble or
+in Annotate, changing the pick, and the costs and limits.
 
 ## Mixing methods in one project
 
 Options are saved as named sets, and each sample points at one, so a project can
 use GetOrganelle for most samples and MitoFinder, MitoZ, or MapToRef for the
 difficult ones. Select the samples that need another method, open their
-Assembly options, and in that method's tab tick **Use** and turn the other
+Assembly options, and in that method's tab tick its **Use** box (**Use
+GetOrganelle**, **Use MitoFinder**, and so on) and turn the other
 methods off. Pick one of its sets (tick **Edit** to change a saved one) or type a
 new **Parameter set name**, change what you need, and click **Save**. The
 MapToRef reference is still set per sample.
+
+## Keeping all contigs
+
+MitoPilot normally keeps only the contigs the assembler identified as
+mitochondrial. To keep the rest as well, for example to look for
+contamination, symbionts, or nuclear sequence, tick **Keep all contigs** in the
+Assembly options window. It is off by default, and each method's tab has its
+own tick box, except MapToRef's: the option is not offered for MapToRef. What
+it saves depends on the method:
+
+| Method | What is saved |
+|---|---|
+| MitoFinder | Its assembly of all reads, whichever assembler MitoFinder ran |
+| MitoZ | Its assembly of all reads (MEGAHIT's contigs, with the default assembler) |
+| GetOrganelle | Only the contigs it built from the reads it recruited as mitochondrial, since it assembles nothing else |
+
+Like any change to a parameter set, saving the set with this box changed sets
+every sample that uses the set back to Ready to run. MitoPilot refuses the save
+while a locked sample uses the set; unlock it first. On the next run, with
+**Resume previous run?** ticked (the default), a sample whose assembly already
+finished is not assembled again: the finished assembly is reused and only the
+step that saves the contigs runs. A sample whose finished assembly was made by
+a MitoPilot version from before this option existed has nothing to save until
+its assembly itself runs again, for example with **Resume previous run?**
+unticked.
+
+The files are written into the same folder as the sample's other assembly
+results, `out/<ID>/assemble/<set>/`:
+
+- `<ID>_all_contigs.fasta.gz`, every contig, compressed;
+- `<ID>_all_contigs_info.txt`, the settings that made it: method, parameter
+  set, options, databases, and the number of contigs.
+
+These files can be large, since MitoFinder and MitoZ assemble every read. At
+the end of a run, once any sample has kept contigs, MitoPilot writes
+`all_contigs_index.csv` in the project's `out` folder, and refreshes it at the
+end of every later run. It has one line per saved file for every sample: the sample, method,
+parameter set, whether that set is still the one the sample uses, number of
+contigs, file size, date, options, databases, and the file's path. When a
+sample's parameter set is assembled again, its folder keeps only the new run's
+files, so the kept contigs stay only if the option is still on.
+
+**Finding the files in the app.** Click the sample's **Details** button in the
+Assemble table and open the **Files on disk** section near the bottom of the
+window. It lists the files in each of the sample's parameter set folders
+(files inside further subfolders are not listed; use the open-folder button to
+reach them). The kept contigs show as "All contigs" and "All contigs: settings
+used". Tick files and click **Download selected** (several files
+download as one `.tar` archive). Beside each folder are buttons to copy its
+path and to open it on the machine running MitoPilot. The last line gives the
+path of `all_contigs_index.csv`, with a **Download list** button, once the list
+exists. The **Compare and pick** window of a multi-method sample has the same
+section.
+
+<!-- FIGURE PENDING: get-started/files-on-disk.png
+![Files on disk section of the Assembly details window, listing a sample's assembly files with the kept contigs ticked for download](figures/get-started/files-on-disk.png)
+-->

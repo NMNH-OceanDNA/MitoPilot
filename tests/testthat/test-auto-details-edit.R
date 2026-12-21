@@ -107,8 +107,8 @@ test_that("3 methods: ignoring 3 of 4 contigs of method 2 acts on method 2 only 
     expect_equal(de_row(s, "m2")$paths, 1L)
     expect_equal(de_row(s, "m2")$lengths, "1201")
     expect_equal(de_row(s, "m2")$length_note, "1,201 (-92.5%)")
-    expect_false(grepl("in 4 contigs", de_row(s, "m2")$notes))
-    expect_match(de_row(s, "m2")$notes, "Output contains disconnected contigs$")
+    expect_false(grepl("(^|; )in 4 contigs", de_row(s, "m2")$notes))
+    expect_match(de_row(s, "m2")$notes, "Assembly is in 4 contigs; only 1 is long enough to keep\\.$")
     expect_false(is.na(de_row(s, "m2")$rank))
     cols <- c("set", "pieces", "lengths", "length_note")
     expect_equal(as.list(s[s$set != "m2", cols]), as.list(s0[match(s$set[s$set != "m2"], s0$set), cols]))
@@ -153,6 +153,8 @@ test_that("choosing one of two paths in a method makes it keepable", {
   db <- de_db(list(P3 = c(1, 1, 1)), paths = list(P3 = c(1, 2, 1)))
   con <- db$con
   expect_equal(auto_can_keep(con, "P3")$reason[2], "2 paths, cannot be kept yet")
+  expect_match(de_row(auto_candidates_summary(con, "P3"), "m2")$notes,
+               "Assembler found 2 alternative versions of the genome (paths). Review and keep one.", fixed = TRUE)
   st <- new.env()
   de_mocks(st)
   shiny::testServer(de_server(con), args = list(id = "a"), session = de_session(db), {
@@ -165,7 +167,7 @@ test_that("choosing one of two paths in a method makes it keepable", {
   s <- auto_candidates_summary(con, "P3")
   expect_equal(de_row(s, "m2")$paths, 1L)
   expect_equal(de_row(s, "m2")$path, 201L)
-  expect_false(grepl("Unable to resolve", de_row(s, "m2")$notes))
+  expect_false(grepl("Assembler found", de_row(s, "m2")$notes, fixed = TRUE))
 })
 
 de_lock <- function(db, ids, env = parent.frame()) {
@@ -301,7 +303,7 @@ test_that("pick after ignore keeps the flags; undo restores every method's flags
   a <- DBI::dbGetQuery(con, "SELECT paths, length, assemble_notes FROM assemble WHERE ID = 'U3'")
   expect_equal(a$paths, 1L)
   expect_equal(a$length, "1201")
-  expect_equal(a$assemble_notes, "Output contains disconnected contigs")
+  expect_equal(a$assemble_notes, "Assembly is in 3 contigs; only 1 is long enough to keep.")
   auto_unpick(con, "U3")
   expect_equal(as.list(de_asm(con, "U3")[names(asm0)]), as.list(asm0))
 })

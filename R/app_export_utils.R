@@ -179,6 +179,7 @@ validate_fasta_header <- function(template, data = NULL, require_completeness = 
     return(err("Template is empty."))
   }
   template <- header_clean(template)
+  data <- template_data(data)
   # Braces must balance: every { needs a matching }. Point at the first
   # unmatched one so the user can find it.
   brace <- find_unmatched_brace(template)
@@ -299,7 +300,7 @@ duplicate_modifiers <- function(headers) {
 #' GenBank SeqID for an assembly unit
 #'
 #' Plain `ID` when the sample contributes exactly one exported record, otherwise
-#' `ID_p<path>_s<scaffold>`. `n_units` counts only exported (non-ignored) units, so
+#' `ID_p<path>_c<contig>` (`_s` in earlier versions). `n_units` counts only exported (non-ignored) units, so
 #' the suffix appears only where there is a sibling record to disambiguate from and
 #' single-scaffold projects keep their existing names.
 #'
@@ -314,9 +315,40 @@ export_seqid <- function(ID, path, scaffold, n_units) {
   n <- rep_len(as.integer(n_units), length(ID))
   ifelse(
     n > 1L,
-    paste0(ID, "_p", path, "_s", scaffold),
+    paste0(ID, "_p", path, "_c", scaffold),
     as.character(ID)
   )
+}
+
+#' Columns for a file MitoPilot writes: the database's "scaffold" names become
+#' "contig" (a same-named mapping-file column gives way), and `path` is the number
+#' users see. Apply only to the copy being written.
+#' @noRd
+mp_output_names <- function(df) {
+  if ("path_shown" %in% names(df)) df$path <- df$path_shown
+  df$path_shown <- NULL
+  new <- sub("^scaffold(s?)(_n|_ignored)?$", "contig\\1\\2", names(df))
+  keep <- !(new == names(df) & new %in% new[new != names(df)])
+  df <- df[keep]
+  names(df) <- new[keep]
+  df
+}
+
+#' Header-template data: `{contig}` is the contig number (an alias of
+#' `scaffold`, winning over a mapping-file column) and `{path}` the number users see
+#' @noRd
+template_data <- function(d) {
+  if (!is.null(d) && "scaffold" %in% names(d)) d$contig <- d$scaffold
+  if (!is.null(d) && "path_shown" %in% names(d)) d$path <- d$path_shown
+  d
+}
+
+#' Delete a sample's export files named with the old `_p<n>_s<n>` SeqID
+#' @noRd
+export_clear_old_seqids <- function(dir, ID) {
+  f <- list.files(dir)
+  old <- startsWith(f, ID) & grepl("^_p[0-9]+_s[0-9]+([._]|$)", substring(f, nchar(ID) + 1L))
+  unlink(file.path(dir, f[old]))
 }
 
 #' Populate export table
@@ -405,6 +437,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
 
   out <- .meta_join(out, db)
   out <- out[!out$ID %in% auto_unpicked(db, unique(out$ID)), , drop = FALSE]
+  out$path_shown <- unit_path_shown(db, out$ID, out$path)
 
   # these columns are absent on un-migrated DBs
   if (!"linear_complete" %in% names(out)) out$linear_complete <- NA_integer_
@@ -453,7 +486,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
     # one record to the same submission. Also what {seqid} resolves to when the
     # Export modal previews a header template.
     dplyr::group_by(ID, export_group) |>
-    dplyr::mutate(seqid = export_seqid(ID, path, scaffold, dplyr::n())) |>
+    dplyr::mutate(seqid = export_seqid(ID, path_shown, scaffold, dplyr::n())) |>
     dplyr::ungroup() |>
     dplyr::relocate(path, scaffold, seqid, .after = ID) |>
     dplyr::relocate(ORFCount, .after = rRNACount) |>

@@ -240,7 +240,7 @@ test_that("join_scaffolds merges a confirmed overlap without duplication", {
   # a(80) + b trimmed by the 30bp overlap (50) = 130, overlap not duplicated
   expect_equal(nchar(res$seq), 130)
   expect_equal(res$seq, paste0(strrep("A", 50), ov_seq, strrep("C", 50)))
-  expect_match(res$junctions[1], "confirmed")
+  expect_match(res$junctions[1], "^Between contigs a and b: 30 bp overlap \\(100% match\\), merged\\.$")
 })
 
 test_that("join_scaffolds flags an unconfirmed (divergent) overlap", {
@@ -253,7 +253,7 @@ test_that("join_scaffolds flags an unconfirmed (divergent) overlap", {
     ref_start = c(0L, 50L), ref_end = c(70L, 120L), stringsAsFactors = FALSE
   )
   res <- join_scaffolds(seqs, lay)
-  expect_match(res$junctions[1], "NOT confirmed")
+  expect_match(res$junctions[1], "do not match well enough to confirm it", fixed = TRUE)
   # still trimmed by the estimate (no duplication)
   expect_equal(nchar(res$seq), 70 + (70 - 20))
 })
@@ -311,7 +311,7 @@ test_that("join_scaffolds applies coverage consensus across a confirmed overlap"
   # overlap region is a's tail (positions 31..70 of the joined seq)
   joined_chars <- strsplit(res$seq, "")[[1]]
   expect_equal(joined_chars[30 + 10], ovb[10])   # took B's deeper SNP base
-  expect_match(res$junctions[1], "resolved by coverage")
+  expect_match(res$junctions[1], "the base with more reads was kept", fixed = TRUE)
 })
 
 test_that("collapse_scaffold_blocks unions colinear blocks per scaffold", {
@@ -362,7 +362,7 @@ test_that("join_scaffolds discovers an overlap the reference did not predict", {
   res <- join_scaffolds(seqs, lay)
   expect_equal(nchar(res$seq), 160)                 # 60 + 40 + 60, not 200
   expect_equal(res$junction_info$type[1], "overlap_confirmed")
-  expect_match(res$junctions[1], "confirmed")
+  expect_match(res$junctions[1], "40 bp overlap", fixed = TRUE)
 })
 
 test_that("join_scaffolds discovers an overlap under a positively-biased gap", {
@@ -453,9 +453,8 @@ test_that("compose_join_note uses spacer gap_bases, not raw N count", {
                     gap_before = c(NA, 5), mapped = TRUE, include = TRUE,
                     stringsAsFactors = FALSE)
   res <- join_scaffolds(seqs, lay)
-  note <- compose_join_note(lay, res$seq, 100L, res$junctions,
-                            gap_bases = sum(is.na(res$src_scaffold)))
-  expect_match(note, "5 N gap bases")          # spacer only; internal Ns excluded
+  note <- compose_join_note(lay, res, summarize_join_quality(res, lay))
+  expect_match(note, "holding 5 Ns", fixed = TRUE)   # spacer only; internal Ns excluded
 })
 
 test_that("circularize_sequence detects + trims a redundant end overlap", {
@@ -539,7 +538,7 @@ test_that("detect_subsumed flags a contained scaffold, keeps the container", {
   )
   r <- detect_subsumed(inc)
   expect_true(is.na(r[1]))
-  expect_match(r[2], "subsumed by scaffold A")
+  expect_equal(r[2], "contained in contig A")
 })
 
 test_that("detect_subsumed keeps disjoint and partially-overlapping scaffolds", {
@@ -572,7 +571,7 @@ test_that("derive_scaffold_layout excludes subsumed scaffold and recomputes gap 
   )
   lay <- derive_scaffold_layout(mappings, min_qcov = 0.5)
   expect_false(lay$include[lay$scaffold == "B"])
-  expect_match(lay$exclude_reason[lay$scaffold == "B"], "subsumed by scaffold A")
+  expect_equal(lay$exclude_reason[lay$scaffold == "B"], "contained in contig A")
   # gap A -> C computed across the removed B (2100 - 2000), not a huge negative
   expect_equal(lay$gap_before[lay$scaffold == "C"], 100)
 })
@@ -590,7 +589,8 @@ test_that("join_scaffolds drops a fully-overlapped scaffold without src_pos corr
   expect_equal(length(res$src_pos), nchar(res$seq))     # src_pos stays in lockstep
   expect_false(any(is.na(res$src_pos)))
   expect_false(any(res$src_pos < 1))
-  expect_true(any(grepl("dropped as redundant", res$junctions)))
+  expect_equal(res$dropped, "B")
+  expect_true("Contig B adds no new sequence: all of it overlaps contig A, so it was left out." %in% res$junctions)
 })
 
 test_that("join_scaffolds keeps src_pos aligned after a partial overlap trim", {
@@ -833,12 +833,12 @@ test_that("assemble_from_layout circularizes on the app path only when circular 
   expect_equal(nchar(lin$seq), n)
   # ...but the duplication must never be SILENT: the detection still runs and the
   # note has to say the origin region is present twice.
-  expect_match(lin$note, "redundant end overlap detected .* NOT")
+  expect_match(lin$note, "but Circular was not ticked, so that sequence appears twice", fixed = TRUE)
   # Same input, Circular checked -> redundant overlap trimmed, marked circular.
   cir <- assemble_from_layout(df, lay, gap_len = 100L, circular = TRUE, ref_seq = NULL)
   expect_equal(cir$topology, "circular")
   expect_equal(nchar(cir$seq), n - 60L)
-  expect_match(cir$note, "circular: trimmed 60 bp")
+  expect_match(cir$note, "two ends overlap by 60 bp (100% match), so it was closed into a circle", fixed = TRUE)
 })
 
 # --- F17 ---
@@ -883,7 +883,7 @@ test_that("assemble_from_layout passes min_overlap through at its call site", {
                     mapped = TRUE, include = TRUE, stringsAsFactors = FALSE)
   res <- assemble_from_layout(df, lay, gap_len = 100L, circular = TRUE, ref_seq = NULL)
   expect_equal(nchar(res$seq), n)
-  expect_false(grepl("trimmed 35 bp", res$note))
+  expect_false(grepl("overlap by 35 bp", res$note))
 })
 
 # --- F17/F18 ---
@@ -911,7 +911,7 @@ test_that("assemble_from_layout circularizes and rotates on the reference path",
                               ref_seq = paste0(core, ov))
   expect_equal(res$topology, "circular")
   expect_equal(nchar(res$seq), n - 60L)
-  expect_match(res$note, "rotated 100 bp to reference origin")
+  expect_match(res$note, "(shifted 100 bp)", fixed = TRUE)
 })
 
 # --- F18 ---
@@ -1036,7 +1036,7 @@ test_that("detect_subsumed keeps a contained scaffold that carries unaligned seq
   expect_true(is.na(detect_subsumed(inc)[2]))
   # ...and it IS dropped once essentially all of it is accounted for.
   inc$qcov[2] <- 0.98
-  expect_match(detect_subsumed(inc)[2], "subsumed by scaffold A")
+  expect_equal(detect_subsumed(inc)[2], "contained in contig A")
 })
 
 # --- review #18 ---
@@ -1047,7 +1047,7 @@ test_that("detect_subsumed names the largest container", {
     nmatch = c(480L, 1500L, 5500L),
     qcov = c(0.98, 0.98, 0.98), stringsAsFactors = FALSE
   )
-  expect_match(detect_subsumed(inc)[1], "subsumed by scaffold big")
+  expect_equal(detect_subsumed(inc)[1], "contained in contig big")
 })
 
 # --- review #10 ---
@@ -1121,7 +1121,7 @@ test_that("join_scaffolds skips the consensus when the overlap is not base-align
                         scaffold_depth = list(A = rep(10, nchar(a)), B = rep(50, nchar(b))))
   # No IUPAC codes manufactured across the junction.
   expect_false(grepl("[RYSWKMBDHVN]", res$seq))
-  expect_true(any(grepl("not base-alignable", res$junctions)))
+  expect_true(any(grepl("so the bases from contig A were kept there", res$junctions, fixed = TRUE)))
 })
 
 # --- review #12 ---
@@ -1161,7 +1161,7 @@ test_that("Eu20-2-1: contained scaffold is excluded and the gap spans it", {
   )
   lay <- derive_scaffold_layout(mappings, ref_len = 14251L)
   expect_false(lay$include[lay$scaffold == "4"])
-  expect_match(lay$exclude_reason[lay$scaffold == "4"], "subsumed by scaffold 2")
+  expect_equal(lay$exclude_reason[lay$scaffold == "4"], "contained in contig 2")
   # gap for scaffold 1 measured from scaffold 2 (12544 - 12470), not scaffold 4
   expect_equal(lay$gap_before[lay$scaffold == "1"], 74)
   expect_true(all(lay$include[lay$scaffold %in% c("3", "2", "1")]))
@@ -1193,7 +1193,7 @@ test_that("join_scaffolds measures a junction from the surviving predecessor", {
     stringsAsFactors = FALSE
   )
   res <- join_scaffolds(list(A = a, B = b, C = cc), lay)
-  expect_true(any(grepl("dropped as redundant", res$junctions)))
+  expect_true(any(grepl("^Contig B adds no new sequence", res$junctions)))
   n_run <- max(nchar(unlist(regmatches(res$seq, gregexpr("N+", res$seq)))), 0)
   expect_equal(n_run, 100L)
 })
@@ -1262,8 +1262,8 @@ mock_join_mapping <- function() {
         qstart = 0L,
         qend = 1500L,
         strand = "+",
-        ref_start = ifelse(nm == "X.1.1", 0L, 1500L),
-        ref_end = ifelse(nm == "X.1.1", 1500L, 3000L),
+        ref_start = ifelse(nm %in% c("X.1.1", "1"), 0L, 1500L),
+        ref_end = ifelse(nm %in% c("X.1.1", "1"), 1500L, 3000L),
         nmatch = 1500L,
         cigar = NA_character_,
         stringsAsFactors = FALSE
@@ -1308,6 +1308,21 @@ test_that("join reports 'skipped' with no note when the toggle is off", {
   expect_false(file.exists(file.path(dir, "X_joined_row.csv")))
 })
 
+test_that("the join writes contig_mappings.csv and removes the old-named file", {
+  mock_join_mapping()
+  dir <- withr::local_tempdir()
+  f <- join_fixture(dir, "X.1.1|NC_1|99;X.1.2|NC_1|99")
+  writeLines("old", file.path(dir, "X_scaffold_mappings.csv"))
+  res <- run_scaffold_join(f$asm, f$cov, f$ref, "X", dir, auto_join = FALSE,
+                           scaffold_hits = f$hits)
+  expect_false(file.exists(file.path(dir, "X_scaffold_mappings.csv")))
+  m <- utils::read.csv(file.path(dir, "X_contig_mappings.csv"))
+  expect_identical(names(m)[1:3], c("ID", "ref_accession", "contig"))
+  expect_equal(nrow(m), 2L)
+  expect_true("scaffold" %in% names(res$mappings))
+  expect_true(file.exists(file.path(dir, "X_scaffold_junctions.csv")))
+})
+
 test_that("join reports 'declined' when the scaffold hits disagree", {
   dir <- withr::local_tempdir()
   f <- join_fixture(dir, "X.1.1|NC_1|99;X.1.2|NC_2|99")
@@ -1315,25 +1330,37 @@ test_that("join reports 'declined' when the scaffold hits disagree", {
                            scaffold_hits = f$hits)
   out <- read_outcome(dir)
   expect_equal(out$status, "declined")
-  expect_match(out$note, "different reference mitogenomes")
-  expect_match(out$note, "NC_1")
+  expect_match(out$note, "^Not joined: the contigs match different GenBank references \\(NC_1 and NC_2\\)")
   expect_equal(res$outcome, "declined")
   expect_false(file.exists(file.path(dir, "X_joined_row.csv")))
 })
 
-test_that("a successful join reports 'joined' with no reason", {
+test_that("a successful join writes the same note the app would", {
   skip_if_not_installed("pwalign")
   mock_join_mapping()
   dir <- withr::local_tempdir()
   f <- join_fixture(dir, "X.1.1|NC_1|99;X.1.2|NC_1|99")
   res <- run_scaffold_join(f$asm, f$cov, f$ref, "X", dir, auto_join = TRUE,
                            scaffold_hits = f$hits)
-  out <- read_outcome(dir)
-  expect_equal(out$status, "joined")
-  expect_equal(out$note, "")
-  expect_equal(file.size(file.path(dir, "join_note.txt")), 0)
+  expect_equal(readLines(file.path(dir, "join_status.txt")), "joined")
+  stored <- paste(readLines(file.path(dir, "join_note.txt")), collapse = "\n")
+  expect_identical(stored, paste(
+    "Joined 2 contigs in this order: 1, 2.",
+    "Between contigs 1 and 2: no overlap and no gap; joined end to end.",
+    "The scaffold has no gaps.", sep = "\n"))
   expect_equal(res$outcome, "joined")
   expect_true(file.exists(file.path(dir, "X_joined_row.csv")))
+
+  # The app builds from the stored mappings with no reference sequence.
+  maps <- utils::read.csv(file.path(dir, "X_contig_mappings.csv"), stringsAsFactors = FALSE)
+  maps <- maps[maps$ref_accession == "NC_1", , drop = FALSE]
+  maps$scaffold <- as.character(maps$contig); maps$mapped <- as.logical(maps$mapped)
+  ref_len <- nchar(readLines(f$ref)[2])
+  lay <- derive_scaffold_layout(maps, ref_len)
+  asm <- readLines(f$asm)
+  df <- data.frame(scaffold = c("1", "2"), sequence = asm[c(2, 4)],
+                   depth = c("30", "30"), gc = c("0.4", "0.4"), errors = c("0.01", "0.01"))
+  expect_identical(assemble_from_layout(df, lay, ref_seq = NULL)$note, stored)
 })
 
 test_that("redo_join_plan refuses samples with no BLAST reference", {
@@ -1434,7 +1461,7 @@ test_that("join declines when a junction cannot be sized", {
   out <- read_outcome(dir)
 
   expect_equal(out$status, "declined")
-  expect_match(out$note, "could not be sized")
+  expect_match(out$note, "^Not joined: the gap between contigs 1 and 2 could not be estimated")
   expect_equal(res$outcome, "declined")
   expect_false(file.exists(file.path(dir, "X_joined_row.csv")))
   # and no stale intervals left describing a Path 0 that was never written
@@ -1460,4 +1487,57 @@ test_that("redo_join_status sees a recorded BLAST reference", {
   # dir_out does not exist, so the missing-output check is skipped.
   st <- redo_join_status(con, file.path(tempdir(), "no-such-out"), "s1")
   expect_equal(st$state, "ready")
+})
+
+# Names of the params statements in a module that can set assemble_switch to 3, and the module code
+nf_state3 <- function(module) {
+  nf <- readLines(app_sys("nextflow", "modules", module), warn = FALSE)
+  code <- paste(sub("//.*$", "", nf), collapse = "\n")
+  hits <- gregexpr("assemble_switch\\s*=\\s*'?3\\b|\\b(THEN|ELSE)\\s+'?3\\b", code, perl = TRUE)[[1]]
+  defs <- gregexpr("params\\.(\\w+)\\s*=", code, perl = TRUE)[[1]]
+  names <- regmatches(code, list(defs))[[1]]
+  owner <- vapply(hits[hits > 0], function(h) sub("^params\\.(\\w+).*$", "\\1", names[max(which(defs < h))]), "")
+  list(names = unique(owner), code = code)
+}
+
+test_that("pipeline join sets Failed only when the join task crashed or the coverage was missing", {
+  s3 <- nf_state3("scaffold_join_workflow.nf")
+  expect_identical(s3$names, "sqlWriteJoinFailed")
+  chains <- strsplit(s3$code, "\\.sqlInsert\\(")[[1]]
+  uses <- grep("^statement:\\s*params\\.sqlWriteJoinFailed\\b", chains[-1]) + 1L
+  expect_length(uses, 2L)
+  feeders <- chains[uses - 1L]
+  expect_true(any(grepl("params.joinCrashedMsg", feeders, fixed = TRUE)))
+  expect_true(any(grepl("dropped_by\\.failed\\s*\\.map", feeders) & grepl("Contigs were not joined: an earlier step failed", feeders, fixed = TRUE)))
+})
+
+test_that("a declined join or a redo with missing output keeps the state and records why", {
+  con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT PRIMARY KEY, assemble_switch INTEGER,
+                       join_notes TEXT, join_switch INTEGER)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('S0', 0, NULL, 1), ('S2', 2, NULL, 1), ('S3', 3, NULL, 1),
+                       ('S4', 4, NULL, NULL)")
+  DBI::dbExecute(con, nf_sql("scaffold_join_workflow.nf", "sqlWriteJoinRedoMissing"),
+                 params = list(c("gone 0", "gone 2", "gone 3"), c("S0", "S2", "S3")))
+  DBI::dbExecute(con, nf_sql("scaffold_join_workflow.nf", "sqlWriteJoinDone"),
+                 params = list("Not joined: gap could not be sized", "S4"))
+  r <- DBI::dbGetQuery(con, "SELECT * FROM assemble ORDER BY ID")
+  expect_equal(r$assemble_switch, c(0L, 2L, 3L, 2L))
+  expect_equal(r$join_notes, c("gone 0", "gone 2", "gone 3", "Not joined: gap could not be sized"))
+  expect_true(all(is.na(r$join_switch)))
+})
+
+test_that("a user-assembly sample with contigs is Failed only when every contig is below the minimum length, and Success with BLAST off", {
+  s3 <- nf_state3("coverage_userAsmb_workflow.nf")
+  expect_length(s3$names, 0L)
+  status3 <- regmatches(s3$code, gregexpr("if \\(([^\n]*)\\) \\{\\s*status\\s*=\\s*'3'", s3$code))[[1]]
+  expect_identical(sub("^if \\((.*)\\) \\{[\\s\\S]*$", "\\1", status3, perl = TRUE),
+                   "max_len < (min_assembly_length as Integer)")
+  expect_match(s3$code, "if (max_paths > 1) {\n                    notes  = \"Assembler found ${max_paths} alternative",
+               fixed = TRUE)
+  expect_match(s3$code, ".combine(run_blast_lookup, by: 0)\n            .map { id, paths_list, scaffolds_list, lengths_list, topos_list, min_assembly_length, run_blast ->",
+               fixed = TRUE)
+  expect_match(s3$code, "if (status == '4' && (run_blast as Integer) == 0) status = '2'\n                tuple(max_paths,",
+               fixed = TRUE)
 })

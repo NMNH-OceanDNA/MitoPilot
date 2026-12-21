@@ -171,14 +171,14 @@ pipeline_server <- function(id) {
       }
       if (session$userData$mode == "Annotate") {
         unit_label <- "assemblies"
-        unit_noun <- "assembly"
+        unit_noun <- "contig"
         samples <- annotate_queued_ids(session$userData$con)
       }
       if (length(samples) == 0) {
         why_txt <- if (session$userData$mode == "Assemble") {
           "No samples are queued. Locked or already-successful samples are skipped. Unlock a sample, or set its state to Ready to run, then press Update."
         } else {
-          "No assemblies are queued. An assembly needs its sample locked in Assemble and its own state set to Ready to run. Lock the sample, or set the assembly's state to Ready to run, then press Update."
+          "No contigs are queued. A contig needs its sample locked in Assemble and its own state set to Ready to run. Lock the sample, or set the contig's state to Ready to run, then press Update."
         }
         modalDialog(
           title = stringr::str_glue("{session$userData$mode}: nothing to update"),

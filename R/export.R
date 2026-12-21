@@ -435,7 +435,8 @@ export_files <- function(
     dplyr::group_by(ID) |>
     dplyr::mutate(n_units = dplyr::n()) |>
     dplyr::ungroup() |>
-    dplyr::mutate(seqid = export_seqid(ID, path, scaffold, n_units))
+    dplyr::mutate(path_shown = unit_path_shown(con, ID, path),
+                  seqid = export_seqid(ID, path_shown, scaffold, n_units))
   IDs <- unique(units$ID)
 
   if (nrow(units) == 0) {
@@ -466,6 +467,7 @@ export_files <- function(
     )
 
     dir.create(export_path, recursive = TRUE, showWarnings = F)
+    export_clear_old_seqids(export_path, .x)
 
     # debugging help
     message(paste0(.seqid, ":"))
@@ -521,6 +523,7 @@ export_files <- function(
     # SeqID for glue templates; the FASTA defline and the .tbl >Feature line must
     # agree exactly or table2asn rejects the submission.
     dat$seqid <- .seqid
+    dat$path_shown <- units$path_shown[.i]
     if (!is.null(nmnh)) {
       i <- match(.x, nmnh$ID)
       dat$nmnh_specimen_voucher <- nmnh$nmnh_specimen_voucher[i] %|NA|% ""
@@ -1408,7 +1411,7 @@ export_files <- function(
     } else {
       file.path(out_dir, paste0("sample_info_", Sys.Date(), ".csv"))
     }
-    utils::write.csv(summary_df, summary_fn, row.names = FALSE)
+    utils::write.csv(mp_output_names(summary_df), summary_fn, row.names = FALSE)
   }
 
   # Mark the exported units with the export time so the Annotate tab can flag /
@@ -1513,7 +1516,7 @@ get_export_PCG_annotations <- function(con, group) {
     dplyr::group_by(ID) |>
     dplyr::mutate(n_units = dplyr::n()) |>
     dplyr::ungroup() |>
-    dplyr::mutate(seqid = export_seqid(ID, path, scaffold, n_units))
+    dplyr::mutate(seqid = export_seqid(ID, unit_path_shown(con, ID, path), scaffold, n_units))
 
   # PCGs per unit. Keyed on (ID, path, scaffold), not ID: two scaffolds of one
   # sample can each carry a gene of the same name, and an ID-only join would make

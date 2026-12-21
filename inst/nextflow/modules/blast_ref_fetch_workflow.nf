@@ -2,24 +2,6 @@ import groovy.json.JsonSlurper
 
 include {blast_ref_fetch; blast_ref_stamp} from './blast_ref_fetch.nf'
 
-// SQL fragment: assemble_notes with any segment starting at `tag` stripped
-// (and a preceding '; ' if present). Mirrors the helper in
-// blast_genbank_workflow.nf; duplicated here so this module is self-contained.
-def stripTagSql(String tag) {
-    def lit = tag.replace("'", "''")
-    return "RTRIM(" +
-        "CASE WHEN INSTR(COALESCE(assemble_notes,''), '${lit}') > 0 " +
-            "THEN SUBSTR(COALESCE(assemble_notes,''), 1, INSTR(COALESCE(assemble_notes,''), '${lit}') - 1) " +
-            "ELSE COALESCE(assemble_notes,'') END" +
-    ", '; ')"
-}
-
-def appendTaggedNoteSql(String tag, String msg) {
-    def stripped = stripTagSql(tag)
-    def tagged = (tag + ' ' + msg).replace("'", "''")
-    return "CASE WHEN ${stripped} = '' THEN '${tagged}' ELSE ${stripped} || '; ${tagged}' END"
-}
-
 // Strip BOTH [blast] and [ref] tagged segments from assemble_notes. Used on
 // the success path so stale failure messages from prior -resume attempts are
 // removed when a sample reaches state=2.
@@ -36,7 +18,7 @@ def stripBlastAndRefTagsSql() {
     ", '; ')"
 }
 
-params.refFetchFailedMsg = "BLAST reference fetch failed. Common causes: an NCBI connection or rate-limit problem, or, on a cluster, the scheduler killing the task for exceeding a resource limit (exit 140 = SIGUSR2 from SGE, exit 137 = OOM kill; check .command.log in the task's work directory, which is empty except for a signal message in that case). To retry, set this sample back to 'Ready to Assemble' (State button) and re-run the pipeline."
+params.refFetchFailedMsg = "No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected."
 
 params.sqlWriteBlastLineage = 'UPDATE assemble SET blast_lineage = ? WHERE ID = ?'
 // Per-scaffold lineage: keyed on (ID, path, scaffold). The scaffold->accession
@@ -54,23 +36,21 @@ params.sqlWriteRefSeq = '''INSERT OR REPLACE INTO blast_ref_sequences
     (accession, sequence, ref_length, genetic_code, lineage, topology, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?)'''
 
-// Written when the top-hit ref fetch fails after all retries. Guarded WHERE
-// assemble_switch IN (3, 4): state 2 rows stay untouched as before, but a row
-// already at 3 still receives this diagnostic. That matters because the scaffold
-// join now also writes 3 for a sample dropped before the join, and the two
-// sqlInsert operators can commit in either order; the old '= 4' guard lost the
-// [ref] note and poor_blast_ref whenever the join won the race. Writing 3 onto a
-// row already at 3 cannot change the state machine.
-// Strips any prior [ref] note segment then appends the new one. (-resume retries.)
+// Written when the top-hit ref fetch fails after all retries: Success with the
+// [ref] note naming the accession (message, accession, ID bound), promoted from
+// 4 only. Guarded WHERE assemble_switch IN (3, 4) so a row the scaffold join
+// already set to 3 (coverage missing, either commit order) still gets the note.
+// blast_lineage is the previous run's: only a good fetch writes it.
 params.sqlWriteBlastRefFetchFailed = "UPDATE assemble SET " +
-    "assemble_switch = 3, " +
-    "assemble_notes = ${appendTaggedNoteSql('[ref]', params.refFetchFailedMsg)}, " +
-    "poor_blast_ref = 'failed' " +
+    "assemble_switch = CASE WHEN assemble_switch = 4 THEN 2 ELSE assemble_switch END, " +
+    "assemble_notes = COALESCE(NULLIF(RTRIM(SUBSTR(COALESCE(assemble_notes, ''), 1, " +
+    "INSTR(COALESCE(assemble_notes, '') || '[ref]', '[ref]') - 1), '; '), '') || '; ', '') || '[ref] ' || REPLACE(?, '<accession>', ?), " +
+    "poor_blast_ref = 'failed', blast_lineage = NULL " +
     "WHERE ID = ? AND assemble_switch IN (3, 4)"
 
 // Mark state=2 (WF1 complete), poor_blast_ref='good' on top-hit ref fetch success.
 // Strips stale [blast]/[ref] failure note segments but preserves assembly warnings
-// (e.g. 'Output contains disconnected contigs'). Guarded WHERE assemble_switch = 4.
+// (e.g. 'Assembly is in 3 contigs.'). Guarded WHERE assemble_switch = 4.
 params.sqlWriteBlastRefGood = "UPDATE assemble SET " +
     "assemble_switch = 2, " +
     "poor_blast_ref = 'good', " +
@@ -109,7 +89,7 @@ workflow BLAST_REF_FETCH {
         // Track top-hit IDs entering the workflow so failures can be detected below
         input
             .filter { id, accession, species, evalue, opts_id, is_top -> is_top }
-            .map    { id, accession, species, evalue, opts_id, is_top -> tuple(id, true) }
+            .map    { id, accession, species, evalue, opts_id, is_top -> tuple(id, accession) }
             .set { all_top_ids }
 
         // Per-sample reference fetch. ref_batches is (id, opts_id, [accessions]),
@@ -119,7 +99,16 @@ workflow BLAST_REF_FETCH {
         // once per sample (idempotent DB writes) - the trade for per-sample rerun.
         // Each task emits its per-accession ref_<accession>/ dirs, keyed by
         // (id, accession) so the stamp step fans back to the right sample.
-        blast_ref_fetch(ref_batches)
+        // A reference whose download fails falls back to the copy already stored
+        // in the project. Looked up here, when the sample's BLAST is done, not at
+        // the start of the run.
+        def db = "${workflow.launchDir}/.sqlite".toString()
+        def stored_base = "${workflow.workDir}/stored_refs".toString()
+        ref_batches
+            .map { id, opts_id, accs -> tuple(id, opts_id, accs, BlastRefs.stored(db, accs, stored_base)) }
+            .set { fetch_batches }
+
+        blast_ref_fetch(fetch_batches)
             .flatMap { id, opts_id, dirs ->
                 def list = (dirs == null) ? [] : ((dirs instanceof List) ? dirs : [dirs])
                 list.findAll { it != null }.collect { d ->
@@ -248,12 +237,10 @@ workflow BLAST_REF_FETCH {
             .map { id, success_flag, withhold_flag -> tuple(id) }
             .sqlInsert(statement: params.sqlWriteBlastRefGoodHeld, db: 'sqlite')
 
-        // Failure message is embedded in params.sqlWriteBlastRefFetchFailed (with [ref] tag)
-        // and the UPDATE is guarded WHERE assemble_switch = 4.
         all_top_ids
             .join(succeeded_top_ids, remainder: true)
-            .filter { id, all_flag, success_flag -> success_flag == null }
-            .map    { id, all_flag, success_flag -> tuple(id) }
+            .filter { id, accession, success_flag -> success_flag == null }
+            .map    { id, accession, success_flag -> tuple(params.refFetchFailedMsg, accession, id) }
             .sqlInsert(statement: params.sqlWriteBlastRefFetchFailed, db: 'sqlite')
 
     emit:

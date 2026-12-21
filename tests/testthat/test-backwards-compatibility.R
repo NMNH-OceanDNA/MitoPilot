@@ -989,18 +989,18 @@ test_that("export_seqid suffixes only samples with more than one exported unit",
   # More than one -> disambiguated by path and scaffold
   expect_identical(
     export_seqid(rep("S1", 3), c(1, 1, 1), c(1, 2, 3), rep(3, 3)),
-    c("S1_p1_s1", "S1_p1_s2", "S1_p1_s3")
+    c("S1_p1_c1", "S1_p1_c2", "S1_p1_c3")
   )
   # Vectorised across a mixed set
   expect_identical(
     export_seqid(c("A", "B", "B"), c(1, 1, 1), c(1, 1, 2), c(1, 2, 2)),
-    c("A", "B_p1_s1", "B_p1_s2")
+    c("A", "B_p1_c1", "B_p1_c2")
   )
   # Scalar n_units must recycle, not collapse every unit onto the first SeqID
   # (ifelse() returns a result the length of its test).
   expect_identical(
     export_seqid(rep("S1", 3), 1, c(1, 2, 3), 3L),
-    c("S1_p1_s1", "S1_p1_s2", "S1_p1_s3")
+    c("S1_p1_c1", "S1_p1_c2", "S1_p1_c3")
   )
   expect_identical(export_seqid("S1", 1, 1, 1L), "S1")
 })

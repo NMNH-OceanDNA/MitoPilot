@@ -11,6 +11,10 @@ process blast_ref_fetch {
 
     maxForks params.blast_gb.maxForks
 
+    // A batch where some downloads fail still exits 0, and stored copies are read
+    // anew each run; never replay it from the cache
+    cache false
+
     // One Rscript doing HTTP: network-bound, never CPU-bound. Deliberately NOT
     // tied to params.blast_gb.cpus, which now sizes the local blastn search;
     // inheriting that would give every fetch task the search's cores (times
@@ -55,7 +59,8 @@ process blast_ref_fetch {
     // Omitting the tag keeps a single, consistently-named progress line.
 
     input:
-        tuple val(id), val(opts_id), val(accessions)
+        // stored: ref_<accession> copies of references already in the project
+        tuple val(id), val(opts_id), val(accessions), path(stored, stageAs: 'stored/*')
 
     output:
         tuple val(id), val(opts_id), path("ref_*", type: 'dir', optional: true)
@@ -85,6 +90,15 @@ process blast_ref_fetch {
     # Accession-derived data only; per-sample blast_species/blast_evalue are stamped
     # later by blast_ref_stamp via MitoPilot::patch_blast_ref_meta.
     Rscript -e "MitoPilot::fetch_blast_refs(strsplit('!{acc_csv}', ',')[[1]], '.')"
+    # A reference the download missed is taken from the copy stored in the project
+    for d in stored/ref_*; do
+        [ -d "$d" ] || continue
+        a="${d#stored/}"
+        if [ ! -d "$a" ]; then
+            cp -rL "$d" "$a"
+            echo "[blast_ref_fetch] ${a#ref_}: download failed, using the copy stored in the project" >&2
+        fi
+    done
     '''
 }
 

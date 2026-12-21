@@ -62,6 +62,6 @@ by [new_test_project()].
 }
 \details{
 The project is created with the mitogenome search, the circularization
-attempt, and scaffold joining all switched on, since that is what these
+attempt, and joining contigs into a scaffold all switched on, since that is what these
 samples are for.
 }

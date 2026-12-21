@@ -322,6 +322,7 @@ fetch_annotate_data <- function(session = getDefaultReactiveDomain()) {
   units <- fetch_annotate_units(session)
   annotate_fold_unpicked(units, auto_unpicked(con, unique(units$ID))) |>
     annotate_row_actions(auto_undo_ids(con, locked = TRUE)) |>
+    dplyr::mutate(path_shown = unit_path_shown(con, ID, path)) |>
     dplyr::arrange(dplyr::desc(time_stamp), ID, path, scaffold) |>
     # reactable renders in data-frame order: keep main's layout with path/scaffold
     # inserted right after ID.

@@ -1,7 +1,8 @@
 #' Initialize a new user-annotation project database
 #'
-#' Builds the user-assembly schema with [new_db_userAsmb()] (mitogenome search,
-#' circularization, and scaffold joining off), then parses each sample's
+#' Builds the user-assembly schema with [new_db_userAsmb()], with the mitogenome
+#' search, circularization, and joining of contigs into a scaffold all switched
+#' off, then parses each sample's
 #' annotation file into the `user_annotations` table and the gene names found
 #' into `gene_name_map`. The annotation tools are switched off in the default
 #' `annotate_opts` set.

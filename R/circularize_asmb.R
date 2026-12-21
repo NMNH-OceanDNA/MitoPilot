@@ -169,8 +169,8 @@ circularize_contig <- function(seq,
 #' supplied) requires reads spanning the resulting junction before calling the
 #' assembly circular.
 #'
-#' Every contig of a fragmented assembly is attempted independently; a fragment
-#' can be a circular molecule reported linearly just as a whole assembly can.
+#' Every contig of a fragmented assembly is attempted independently; any one
+#' contig can be a circular molecule reported linearly just as a whole assembly can.
 #'
 #' The overlap detection follows the approach used by MitoHiFi's
 #' `circularizationCheck` (MIT licensed, Genome Research Ltd):

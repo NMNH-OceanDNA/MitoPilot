@@ -181,11 +181,11 @@ test_that("a fragmented user assembly is a note, not a failed sample", {
   }
   block <- paste(nf[i:j], collapse = " ")
   expect_false(grepl("status", block, fixed = TRUE))
-  expect_match(block, "disconnected contigs", fixed = TRUE)
-  # more than one path is still a failure: user assemblies only ever have path 1
+  expect_match(block, "long enough to keep", fixed = TRUE)
+  # more than one path only gets a note (user assemblies only ever have path 1)
   k <- grep("^\\s*if \\(max_paths > 1\\) \\{", nf)
   expect_length(k, 1L)
-  expect_match(paste(nf[k:(k + 2)], collapse = " "), "status\\s*=\\s*'3'")
+  expect_false(grepl("status", paste(nf[k:(k + 2)], collapse = " "), fixed = TRUE))
 })
 
 # A sample the mitogenome search fails keeps no contigs, so the annotate row

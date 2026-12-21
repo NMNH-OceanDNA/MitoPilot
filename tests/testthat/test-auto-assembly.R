@@ -260,8 +260,8 @@ test_that("auto_candidates_summary lists every member with its result", {
   expect_equal(s$mean_depth[1:2], c(100, 35))
   expect_equal(s$relative[1:2], c("Danio rerio", "Danio kyathit"))
   expect_equal(s$pident[1:2], c(99.5, 97.2))
-  expect_match(s$notes[1], "^checks not available; Unable to resolve single assembly from reads$")
-  expect_match(s$notes[2], "^in 2 contigs; checks not available; Output contains disconnected contigs \\(fragmented\\)$")
+  expect_match(s$notes[1], "^checks not available; Assembler found 2 alternative versions of the genome \\(paths\\)\\. Review and keep one\\.$")
+  expect_match(s$notes[2], "^in 2 contigs; checks not available; Assembly is in 2 contigs\\.$")
   expect_equal(s$notes[3], "failed assembly")
   expect_match(s$notes[4], "no result", ignore.case = TRUE)
   expect_equal(nrow(auto_candidates_summary(f$con, "S1")), 0L)
@@ -525,7 +525,7 @@ test_that("auto_pick_candidate keeps one block everywhere and points the sample 
                                       topology, assemble_notes FROM assemble WHERE ID = 'S2'")
   expect_equal(a, data.frame(assemble_opts = "mf", auto_set = "auto1", auto_pick = "mf", paths = 1L,
                              scaffolds = 2L, length = "12000;4000", topology = "linear",
-                             assemble_notes = "Output contains disconnected contigs (fragmented)"))
+                             assemble_notes = "Assembly is in 2 contigs."))
   mf <- file.path(f$out, "S2", "assemble", "mf")
   expect_true(all(file.exists(file.path(mf, c("blast_db_VERSION.txt", "blast_genbank_201.txt",
                                                "blast_ref_ACC2/remote_blast_ref.json",
@@ -536,6 +536,18 @@ test_that("auto_pick_candidate keeps one block everywhere and points the sample 
   expect_equal(nrow(stale_assemble_dirs(f$con, f$out, ids = "S2", pending_only = FALSE)), 0L)
   # picked: no second pick
   expect_error(auto_pick_candidate(f$con, f$out, "S2", "default"))
+})
+
+test_that("a pick keeps the note that the sample has no GenBank reference", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_notes = 'Multi note.; [blast] No GenBank reference: none.' WHERE ID = 'S2'")
+  auto_pick_candidate(f$con, f$out, "S2", "mf")
+  expect_equal(DBI::dbGetQuery(f$con, "SELECT assemble_notes FROM assemble WHERE ID = 'S2'")$assemble_notes,
+               "Assembly is in 2 contigs.; [blast] No GenBank reference: none.")
+  expect_equal(keep_ref_note("", "x; [ref] No GenBank reference: y"), "[ref] No GenBank reference: y")
+  expect_equal(keep_ref_note("Kept.", NA), "Kept.")
+  expect_equal(keep_ref_note("Kept.", "plain note"), "Kept.")
 })
 
 test_that("the pick drops the sample's early alignment rows and keeps the kept block's checks", {

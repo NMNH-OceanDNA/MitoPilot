@@ -61,13 +61,13 @@
 #'   called circular. Assemblies holding more than 100 contigs are left alone.
 #'   Settings are editable later in the app's circularization options modal.
 #'   See [circularize_asmb()].
-#' @param join_scaffolds (logical) Order a fragmented assembly against its BLAST
-#'   reference into one joined sequence during the Assemble module (default =
-#'   FALSE). Samples whose contigs match different reference mitogenomes are
+#' @param join_scaffolds (logical) Order the contigs of a fragmented assembly
+#'   against its BLAST reference and join them into a scaffold during the
+#'   Assemble module (default = FALSE). Samples whose contigs match different reference mitogenomes are
 #'   left alone. So is a sample with a junction the reference cannot size, since
 #'   NCBI expects the number of Ns to be the estimated gap length. Because
-#'   eligibility here is any multi-contig assembly rather than just mitogenome
-#'   scaffolds, use this alongside `find_mitogenome = TRUE` so the join sees
+#'   eligibility here is any multi-contig assembly rather than just
+#'   mitochondrial contigs, use this alongside `find_mitogenome = TRUE` so the join sees
 #'   only confirmed mitochondrial contigs.
 #' @param genetic_code Optional NCBI translation table override. Default `NULL`
 #'   auto-selects from each sample's curation ruleset; a number sets a

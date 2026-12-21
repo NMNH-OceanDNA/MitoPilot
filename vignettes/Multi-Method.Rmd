@@ -1,0 +1,505 @@
+---
+title: "Comparing assembly methods (multi-method)"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 3
+vignette: >
+  %\VignetteIndexEntry{Comparing Assembly Methods (Multi-Method)}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<style>
+.alert {
+  border-left: 5px solid;
+  padding: 10px;
+  margin: 10px 0;
+  border-radius: 5px;
+}
+.alert-tip { border-color: #28A745; background-color: #E9F7EF; }
+.alert-note { border-color: #007BFF; background-color: #EBF5FF; }
+.alert-warning { border-color: #FFC107; background-color: #FFF9E6; }
+.alert-danger { border-color: #DC3545; background-color: #F8D7DA; }
+strong { font-weight: bold; }
+img { max-width: 100%; border: 1px solid #ddd; border-radius: 4px; }
+.figure { margin: 1.2em 0; }
+.figure .caption, p.caption {
+  font-size: 0.82em;
+  line-height: 1.35;
+  color: #6c757d;
+  font-style: italic;
+  margin-top: 0.4em;
+}
+</style>
+
+
+Instead of choosing one assembler for a sample, you can run two or more of
+[GetOrganelle](https://github.com/Kinggerm/GetOrganelle),
+[MitoFinder](https://github.com/RemiAllio/MitoFinder), and
+[MitoZ](https://github.com/linzhi2013/MitoZ) on the same reads. Each method
+runs, every result gets read depth and a GenBank search, and MitoPilot shows
+the results side by side so you can keep the best one.
+
+This page walks through the whole route in the order you meet it in the app.
+For what each assembler does on its own, see
+[choosing an assembly method](Assembly-Methods.html).
+
+<div class="alert alert-note">
+<strong>Terms.</strong>
+<ul>
+<li>A <strong>contig</strong> is any assembled sequence.</li>
+<li>A <strong>path</strong> is one alternative assembly of a sample. In practice
+only GetOrganelle returns more than one.</li>
+<li>A <strong>scaffold</strong> is only what MitoPilot builds by joining a
+sample's fragmented contigs.</li>
+<li>A <strong>parameter set</strong> is a saved, named set of options for one
+method. The compare window calls it <strong>Option set</strong>; it is the same
+thing.</li>
+<li>A <strong>multi-method set</strong> is the saved set that lists which
+methods run, each with its own parameter set.</li>
+<li><strong>Ready to run</strong> means the next <strong>Update</strong> will
+process the sample. <strong>Locking</strong> a sample (select it and click
+<strong>Lock</strong> in the toolbar, or click the lock icon on its row) freezes
+it in Assemble and sends it on to Annotate; unlocking takes it back out of
+Annotate. See the sample states in
+<a href="MitoPilot.html#open-the-app">the test project introduction</a>.</li>
+</ul>
+</div>
+
+## When to use it
+
+Use a multi-method set when you do not know in advance which assembler suits
+your data: a new taxonomic group, a new kind of library, or a pilot batch
+before a large project. It is a way to compare methods from the start, not a
+rescue for samples that already failed. For samples that came out fragmented or
+in several paths, see [handling difficult assemblies](Difficult-Assemblies.html).
+
+After the run there are two routes:
+
+- **Pick after assembly.** Compare the results in Assemble and keep one. The
+  sample then carries on like any other.
+- **Annotate first, then pick.** Lock the sample without picking, with at least
+  two methods kept for annotation. Each kept result is annotated, and you pick
+  in Annotate once you can see which one kept all its genes. Only a method that
+  gave one contig in one path can be kept.
+
+Running several methods costs time and disk, and a few things are not possible
+before a pick; see [costs and limits](#costs-and-limits) before you start a
+large batch.
+
+## Turn it on
+
+Select the samples in the Assemble table and click their link in the
+**Assembly Opts.** column. All selected samples must share one parameter set,
+or the app stops with "Multiple assembly parameter sets selected"; open the
+window once per set. The Assembly options window has one tab per method:
+GetOrganelle, MitoFinder, MitoZ, and MapToRef.
+
+<!-- FIGURE PENDING: multi-method/assemble-opts-multi.png
+![Assembly options window with GetOrganelle, MitoFinder, and MitoZ turned on and a multi-method set name filled in](figures/multi-method/assemble-opts-multi.png)
+-->
+
+1. In each method you want, tick **Use GetOrganelle** (or **Use MitoFinder**,
+   **Use MitoZ**) at the top of its tab.
+2. In each of those tabs, pick one of that method's saved parameter sets, or
+   type a new name to create one from the project's default values. A saved
+   set's fields stay read-only until you tick that tab's **Edit** box.
+3. The **Multi-method set name** box at the top stays greyed out, with the hint
+   "Turn on two or more methods to use a multi-method set.", until two methods
+   are on. Then pick an existing multi-method set, or type a new name.
+4. Set **Min assembly length (bp)** beside it. It applies to every method's
+   result; everything else comes from each method's own parameter set.
+5. Click **Save**. New and edited sets are saved together with the
+   multi-method set, which is assigned to the selected samples.
+
+Each tab shows its status in the tab title: **On**, **Needs attention** (with
+the reason under the fields), or **Off**. Save is blocked while a tab that is
+on needs attention. Switching tabs keeps what you typed.
+
+A few rules the window enforces:
+
+- One parameter set per method, and each needs **Max assembly paths** of 99 or
+  less.
+- Turning on MapToRef turns the other methods off, and turning on another
+  method turns MapToRef off.
+- With only one method on, Save simply assigns that method's set to the
+  samples, as an ordinary single-method run.
+- **Shared sets.** If you edit a parameter set or change a multi-method set
+  (its methods or its **Min assembly length**) that other samples also use, the
+  window says how many and asks first; those samples go back to Ready to run.
+  If any of those samples is locked, the change is refused ("Locked samples
+  cannot be edited"); unlock them first.
+
+Then run Assemble with **Update** as usual. All chosen methods run for each
+sample in the same run.
+
+## After the run: the Assemble table
+
+A multi-method sample that finished reads "Multi: 3 results, pick one" in its
+notes (the number counts the methods that gave a usable result). In place of
+its **Details** button it has a **Compare and pick** button, a balance-scale
+icon. Under the **Assembly:** filter these samples count as **Other** until a
+result is picked.
+
+<!-- FIGURE PENDING: multi-method/assemble-table-multi.png
+![Assemble table with two multi-method samples waiting for a pick, each showing a Compare and pick button](figures/multi-method/assemble-table-multi.png)
+-->
+
+A method that failed for a sample does not hold up the others. It is listed in
+the compare window with the reason, and the other results stay usable.
+
+### Identical results are picked for you
+
+When every method in the set gave exactly one contig, with the same topology,
+and those contigs are the same sequence (read on either strand and, for a
+circular genome, from any start position), there is nothing to choose. At
+the end of the run MitoPilot keeps one of them and the sample becomes an
+ordinary sample, with the note "All methods gave identical results;
+GetOrganelle selected automatically". The method kept is GetOrganelle if it is
+in the set, then MitoFinder, then MitoZ. This only happens to samples that
+finished the run successfully and are not locked.
+
+## The Compare and pick window
+
+Click **Compare and pick** to open the window for one sample. It has, from top
+to bottom: the **Expected topology** switch, the results table, the
+**Compare results with each other** and **Alignment to GenBank reference**
+sections (click a title to open it), and a **Files on disk** section with each
+method's output folders.
+
+<!-- FIGURE PENDING: multi-method/compare-assemble.png
+![Compare and pick window in Assemble: one row per method, the Recommended result first, and the Keep for annotation tick boxes](figures/multi-method/compare-assemble.png)
+-->
+
+### Reading the results table
+
+Each row is one method's result. The recommended result is listed first.
+
+| Column | What it tells you |
+|---|---|
+| **Select this method** | Keeps this result for the sample (see [pick after assembly](#pick-after-assembly)). The recommended row's button is blue and marked **Recommended**. |
+| **Keep for annotation** | Whether this method's result can go on to annotation before you pick (see [annotate first](#annotate-first-then-pick)). |
+| **Option set**, **Assembler** | Which method and parameter set produced the result. |
+| **Topology** | Circular or linear, as the assembler reported it. |
+| **# Paths**, **# Contigs** | How many alternative paths the method returned, and how many contigs are in its path. One and one is the clean case. |
+| **Length (vs BLAST hit)** | Total length, and how much longer or shorter it is than this result's own top BLAST hit, which is linked. Different methods can have different top hits. |
+| **BLAST Species**, **BLAST % Identity**, **BLAST % Coverage**, **BLAST Lineage** | The result's top hit in the GenBank search. A hit to the wrong group can mean contamination or a NUMT. |
+| **Repeats** | The longest repeated stretch. A long one can mean part of the genome was assembled twice. |
+| **Depth** | A small plot of read depth along the result, and its mean. Spikes or dips can point to a problem. |
+| **Error** | Average read error rate against the result. |
+| **Compared with other results** | How this result differs from each other result: base pair differences, small gaps, and stretches it has extra or is missing. "same" means no difference; blank means no comparison is available. |
+| **Notes** | The concerns behind the ranking in plain words, such as "32% shorter than closest GenBank reference", "1.2 kb repeat block", "uneven coverage", or "in 2 contigs". |
+| **Details** | Opens this method's result on its own in the assembly details window (see [annotate first](#annotate-first-then-pick)). |
+
+**Recommended** is a hint, not a decision. It weighs, in order: circular if
+you expect circular, a length close to the GenBank reference, no large repeats,
+even coverage, and a low error rate. When the top two results tie on every
+check, the first one's notes add "similar to" the other. Agreement between
+methods is shown but does not change the ranking.
+
+**Expected topology** (Circular or Linear) tells the ranking which shape you
+expect. Changing it only reorders the results and their notes; nothing is
+rerun. It is saved with the multi-method set, so it covers every sample on that
+set.
+
+When a result has no GenBank reference to compare against, its notes say
+"no GenBank reference to compare", and length is then left out of the ranking
+for every result of the sample, not only that one.
+
+### Compare results with each other
+
+This section lines every result up against the first row, so base pair
+differences, small gaps, and large gaps show up in one view that zooms from the
+whole genome down to single bases. Results that start at a different position
+or run on the other strand are lined up automatically. Under the view, a list of
+the differences gives each one's type, size, which results have it, and where;
+click one to zoom to it.
+
+<!-- FIGURE PENDING: multi-method/compare-cross.png
+![Compare results with each other: three results lined up, with one large gap highlighted and the list of differences below](figures/multi-method/compare-cross.png)
+-->
+
+The buttons above the view:
+
+- **Results shown**: hide a result, switch a method to another of its paths, or
+  leave some of its contigs out of the view. This only changes the view.
+- **Whole view**, zoom in, and zoom out.
+- **Coverage**, **Repeats**, and **Hover details** switch the read depth above
+  each row, the repeat brackets under each row, and the box that follows the
+  pointer.
+
+The colour key under the buttons explains the marks. A difference next to a
+repeat is labelled as such in the list, since it is often a difference in how
+many copies of the repeat each method assembled.
+
+### Alignment to GenBank reference
+
+This section shows every result on one GenBank reference, with the reference's
+genes and each result's read depth. The **GenBank reference** list switches
+between the references the search found, and **View GenBank record** opens the
+one shown at NCBI. Use it to see which result covers the whole reference, and
+where a result is missing a stretch or carries extra sequence.
+
+<!-- FIGURE PENDING: multi-method/compare-ref.png
+![Alignment to GenBank reference: each result lined up on one reference with its genes and read depth](figures/multi-method/compare-ref.png)
+-->
+
+### What to look for
+
+- **One contig, the expected topology, and a length close to the reference.**
+  This is what a complete mitogenome looks like.
+- **Agreement.** When two methods give the same sequence, that is good evidence
+  for it. A stretch only one method has is worth a closer look in both viewers.
+- **Even depth.** A depth spike over a repeat often means the repeat was
+  collapsed or doubled.
+- **The right taxon.** Check **BLAST Species** and **BLAST Lineage** against
+  what the sample should be.
+- **Notes.** Any concern listed there is a reason to compare that result with
+  the others before picking it.
+
+When the evidence is not clear yet, annotating several results first often
+settles it: a weaker assembly tends to lose genes or break proteins.
+
+## Pick after assembly
+
+Click **Select this method** on the result you want and confirm. MitoPilot keeps
+that result and takes the others off the sample's records; their files stay in
+their own folders. From then on the sample is an ordinary sample on the kept
+parameter set: you can ignore contigs, settle paths, join contigs into a
+scaffold, lock it, and annotate it, as described in
+[handling difficult assemblies](Difficult-Assemblies.html).
+
+The sample's GenBank reference was chosen across all results, so it can differ
+from what a run of the kept method alone would have chosen. After annotation
+you can change it in the annotation details window: in **BLAST Reference
+Synteny**, view another hit and click **Set ... as best reference** (see
+[the reference is a poor match](Difficult-Annotations.html#the-reference-is-a-poor-match)).
+
+## Annotate first, then pick
+
+To compare the annotations before you choose, lock the sample in Assemble
+without picking. Each kept method's contig then goes through annotation and
+curation on its own, and you pick in the Annotate module.
+
+<div class="alert alert-tip">
+<strong>No choice needed.</strong> When every method gave one contig, skip the
+steps below: select the sample in the Assemble table and click
+<strong>Lock</strong>. All its methods go to annotation.
+</div>
+
+Otherwise, choose which methods to keep in the compare window first. Only a
+method that gave exactly **one contig in one path** can be kept. In the
+**Keep for annotation** column:
+
+- A method that gave one contig starts ticked.
+- A method that gave several contigs, several paths, or no result has its box
+  greyed out with the reason, for example "2 contigs, cannot be kept yet".
+
+To make such a method keepable, click its **Details** button. This opens that
+method's result on its own in the assembly details window. Ignore the contigs
+you do not want, including all contigs of any path you do not want, until one
+contig is left. Joining contigs into a scaffold is not available there yet
+("Joining contigs is not available for multi-method samples yet."). Closing the
+window brings you back to the compare window.
+
+<!-- FIGURE PENDING: multi-method/method-details.png
+![Assembly details window opened for one method of a multi-method sample, with one of its two contigs ignored](figures/multi-method/method-details.png)
+-->
+
+An edit in a method's Details window has two side effects:
+
+- If you had already saved a choice and the edit changes which methods can be
+  kept, the saved choice is cleared (a message says so). Choose and save again.
+- The edited method's comparisons with the other results are out of date until
+  the sample is run again. Its cells in **Compared with other results** are
+  blank, and in the **Compare results with each other** view its row reads
+  "comparison not available until the sample is run again".
+
+Then:
+
+1. Tick the methods you want (any number, at least two).
+2. Click **Keep ticked methods for annotation**. The line beside the button
+   then reads, for example, "Kept for annotation: 2 of 3 methods".
+3. Lock the sample in the Assemble table. The lock message says how many
+   results went to Annotate.
+
+Locking is refused, with the reason, when:
+
+- only one method gave a single contig ("Open Compare and pick and select it");
+- some method cannot be kept and no choice has been saved yet;
+- fewer than two methods are kept.
+
+Methods left out are not annotated and do not exist in Annotate: they are not
+counted in the sample's row, not shown in its compare window, and cannot be
+picked there. To use one, unlock the sample in Assemble and change the choice.
+Running the sample's assembly again also clears the saved choice.
+
+## In Annotate
+
+### The folded row
+
+Each kept method's contig is annotated on its own, but an unpicked multi-method
+sample shows as **one row** in the Annotate table, not one row per method.
+Values that belong to a single contig (length, gene counts, warnings, BLAST
+hit) are left blank on that row. The notes tell you where it stands:
+
+| Notes | Meaning |
+|---|---|
+| "Multi: 3 results, annotating" | Annotation is waiting or running. No button yet. |
+| "Multi: 3 results, pick one" | All kept results are annotated. Click **Compare and pick**. |
+| "Multi: 2 of 3 results annotated, pick one" | One method's annotation failed; you can still pick among the others, or rerun it. |
+| "Multi: none of 3 results annotated; unlock and pick in Assemble" | No annotation finished. |
+
+<!-- FIGURE PENDING: multi-method/annotate-table-multi.png
+![Annotate table with a multi-method sample folded into one row with a Compare and pick button](figures/multi-method/annotate-table-multi.png)
+-->
+
+Option sets and state changes you make on a folded row apply to every kept
+method's contig. Until you pick, the sample cannot be opened in the annotation
+details window, cannot be locked in Annotate, and is left out of export (the
+Export window says how many samples it skipped).
+
+### The compare window in Annotate
+
+**Compare and pick** opens the same window as in Assemble, without the
+**Keep for annotation** and **Details** columns, and with the annotation added:
+
+- **Annotation columns** right after the length: **PCGs**, **tRNAs**,
+  **rRNAs**, **Missing**, **Extra**, **Internal stops**, and **Warnings**.
+  Missing, Extra, and Internal stops name the genes when there are three or
+  fewer. A cell is tinted when that method does worse than the best method in
+  that column. **Internal stops** is blank, not 0, when no protein sequence was
+  saved for the contig.
+- **Gene tracks** in both viewers: each result gets a lane of genes coloured by
+  type (PCG, rRNA, tRNA), with genes that have an internal stop outlined in red.
+  The **Genes** button shows or hides them.
+- **Annotations side by side**, a new section described below.
+
+<!-- FIGURE PENDING: multi-method/compare-annotate.png
+![Compare and pick window in Annotate, with the annotation columns after Length and one tinted Warnings cell](figures/multi-method/compare-annotate.png)
+-->
+
+<!-- FIGURE PENDING: multi-method/compare-annotate-genes.png
+![Compare results with each other in Annotate, with a gene lane under each result](figures/multi-method/compare-annotate-genes.png)
+-->
+
+Here **Recommended** weighs, in order: circular if you expect circular, right
+length, fewest missing genes, fewest internal stops, then repeats, coverage, and
+error, and finally fewest extra genes and fewest warnings. A method whose
+annotation did not finish cannot be recommended or selected.
+
+Annotation can rotate, trim, or reverse a contig, and the checks and
+comparisons are run again afterwards. The lengths, repeats, and differences in
+this window therefore describe the sequences as annotated, and can differ
+slightly from what the Assemble window showed.
+
+### Annotations side by side
+
+One row per gene, one column per method. A cell gives the gene's length and a
+check mark, a short problem tag such as "internal stop", "not found", or, for
+several copies, "2 copies: 68, 69 bp". "2 parts" marks a gene with an intron,
+in groups whose curation rules allow introns; it counts as one copy.
+
+**Differences only** (the default) lists the genes where the methods disagree
+on presence, number of copies or parts, length, strand, start or stop codon, or
+checks; **All genes** lists every gene. The PCG, rRNA, and tRNA buttons filter by
+type. Start and end positions never count as a difference, since each assembler
+starts a circular contig at a different base.
+
+Click a gene to open it: a table lists each method's copies with start, end,
+length, strand, start and stop codons, and the full warning text. For
+protein-coding and rRNA genes, an alignment of the methods' sequences and
+their reference sequences follows. The line above it reads "Methods identical"
+or "Methods differ at N positions"; a **Differences** row at the top of the
+alignment marks each column where the methods disagree, and buttons beside the
+summary (such as `402: G / * / G`) scroll to each difference.
+
+<!-- FIGURE PENDING: multi-method/compare-side-by-side.png
+![Annotations side by side with atp6 opened: each method's copy, then the protein alignment with the Differences row](figures/multi-method/compare-side-by-side.png)
+-->
+
+### Evidence to weigh
+
+| What you see | What it suggests |
+|---|---|
+| A gene "not found" in one method | That assembly lost or broke the region. Check the Alignment to GenBank reference view for a missing stretch. |
+| An internal stop in one method only | Often a base error or a small insertion or deletion (a frameshift) in that assembly. The gene alignment shows where. |
+| "2 copies" of a gene in one method, one copy in the others | Either a duplicated stretch (check **Repeats** and the depth plot) or one gene annotated in two halves around a frameshift. Open the gene to see the copies. |
+| Different lengths for the same gene | One method has an insertion, a deletion, or a different end. Open the gene to see the alignment. |
+| All methods identical | The choice hardly matters; pick the one with the best coverage or the cleanest notes. |
+
+### Pick and undo
+
+Click **Select this method** and confirm. The other results and their
+annotations are removed, the kept result's annotation stays as it is (nothing is
+rerun), and the sample becomes an ordinary row in Annotate with editing on. It
+stays locked in Assemble.
+
+A sample picked in Annotate has an **Undo the pick** button (a rotate-left
+icon) beside its **Details** button. It brings back every result with its
+annotation, ready to compare and pick again. The confirm window always asks
+first; if you changed the sample after the pick, it also warns that those
+changes (assembly edits, annotation, curation, and export records) will be lost.
+Undo never changes the Assemble lock.
+
+## Changing the pick later
+
+A picked sample's assembly details window in Assemble has a **Change assembly
+method** button while the sample is unlocked. A sample that was locked and
+annotated must be unlocked first (this removes it from Annotate). What the
+button does depends on how the sample was picked:
+
+| How the sample was picked | What Change assembly method does |
+|---|---|
+| By you, with this version of MitoPilot | Brings back all the multi-method results at once, without running anything. Pick again. |
+| Automatically, because all results were identical | Sets the sample back to Ready to run as multi-method (confirm with **Run as multi-method again**). After the next **Update** it is picked automatically again if the results are still identical. |
+| By you, with an earlier version of MitoPilot | Sets the sample back to Ready to run as multi-method (confirm with **Run as multi-method again**). Pick again after the next **Update**. |
+
+In every case the confirm window asks first. Anything done to the sample since
+the pick (assembly edits, annotation, curation, and export records) is lost, and
+the confirm window says so when there is something to lose.
+
+Opening the Assembly options of a picked sample says which result was picked.
+Saving with two or more methods on runs it as multi-method again and the pick is
+lost; saving with one method on makes it an ordinary sample on that method's
+set and runs it again.
+
+## Set names and folders
+
+Each method keeps its own list of set names, so `fast` can be both a
+GetOrganelle set and a MitoZ set. The Assemble table and the window's messages
+show a set with its method in front, such as `GetOrganelle-default`,
+`MitoZ-fast`, or `Multi-fish_trio`; inside a tab you see and type only the
+short name.
+
+On disk, each method's result keeps its own files, reads archive included, in
+`out/<ID>/assemble/<set>/`, where `<set>` is the stored name of that method's
+parameter set. A set made in the Assembly options window is stored with its
+method in front (folder `MitoZ-fast`); sets from older projects keep their
+original name and folder. The multi-method set's own folder holds the GenBank
+search results and the downloaded references.
+
+<div class="alert alert-note">
+<strong>File names on disk.</strong> Inside a method's folder, file names carry
+an internal path number: each method counts in its own hundred, so the second
+method's first path is stored as 201 (<code>&lt;ID&gt;_assembly_201.fasta</code>).
+Every screen and every exported file shows the plain number (Path 1, and
+sequence IDs such as <code>&lt;ID&gt;_p1_c1</code>).
+</div>
+
+## Costs and limits
+
+- **Time and disk.** Every method runs on every multi-method sample, so expect
+  the run time and disk use of all of them added together, and each result keeps
+  its own files. MitoFinder and MitoZ assemble all reads, which is much slower
+  than GetOrganelle (see [choosing an assembly method](Assembly-Methods.html#at-a-glance)).
+- **Annotation runs once per kept method** when you annotate before picking.
+- **No joining before a pick.** A fragmented result is compared unjoined, and
+  the per-method Details window cannot join contigs. Pick first, then join.
+- **No MapToRef.** MapToRef cannot be part of a multi-method set.
+- **Not for your own assemblies.** Multi-method sets are not available in
+  projects that start from your own assemblies.
+- **Read depth from all trimmed reads.** Depth for every multi-method result is
+  computed from all trimmed reads, so GetOrganelle depth differs from an
+  ordinary GetOrganelle run, which counts only the reads GetOrganelle recruited.

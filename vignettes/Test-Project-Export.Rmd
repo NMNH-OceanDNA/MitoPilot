@@ -178,7 +178,7 @@ accessions in the GenBank submission files.
 There are two special parameters. First, `{completeness}` expands to "complete genome" or
 "partial genome" and belongs at the end of the header for GenBank to parse it
 correctly. Second, `{seqid}` takes the value in the ID column of the mapping file and 
-appends the scaffold/path number if that sample is exporting multiple sequences.
+appends the path and contig numbers (`ID_p<path>_c<contig>`) if that sample is exporting multiple sequences.
 
 Templates are validated as you type, and the **Preview** under each header box
 shows the header for the first record of the group. Click a column in the
@@ -208,8 +208,11 @@ Then click **Export**.
 
 <div class="alert alert-note">
 <strong>Note.</strong> If any sample in the group contributes more than one
-record, MitoPilot asks you to confirm before exporting. Each scaffold becomes its own
-GenBank record with a <code>ID_p&lt;path&gt;_s&lt;scaffold&gt;</code> SeqID.
+record, MitoPilot asks you to confirm before exporting. Each contig becomes its own
+GenBank record with a <code>ID_p&lt;path&gt;_c&lt;contig&gt;</code> SeqID.
+Earlier versions of MitoPilot wrote <code>_s&lt;n&gt;</code> in place of
+<code>_c&lt;n&gt;</code>, so a record already submitted under the old name will
+not match a new export by name.
 This allows you to submit samples that have truly fragmented mitogenomes.
 Samples that still have more than one assembly path cannot be exported at all,
 since different assembly paths usually represent multiple versions of the same molecule.
@@ -268,7 +271,7 @@ protein-coding gene across the group. Poor annotations tend to be obvious here.
 
 ### Sequences containing unknown bases
 
-Where MitoPilot joins a fragmented assembly, it inserts `N`s between the pieces
+Where MitoPilot joins a fragmented assembly into a scaffold, it inserts `N`s between the contigs
 to represent the gap. NCBI accepts gapped mitogenome submissions, on one
 condition: **the number of `N`s must be the estimated gap length**. MitoPilot
 therefore only joins across a junction whose size it can estimate from the

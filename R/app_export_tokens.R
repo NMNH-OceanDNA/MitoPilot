@@ -1,5 +1,5 @@
 EXPORT_TOKEN_BASICS <- c("seqid", "ID", "Taxon", "genetic_code", "topology", "completeness",
-                         "path", "scaffold")
+                         "path", "contig")
 EXPORT_TOKEN_REFERENCE <- c("blast_accession", "blast_ref_status", "blast_species", "blast_lineage")
 EXPORT_TOKEN_ASSEMBLY <- c("length", "structure", "PCGCount", "tRNACount", "rRNACount", "ORFCount",
                            "missing", "extra", "warnings", "partial", "curate_opts")
@@ -26,6 +26,7 @@ meta_export_token <- function(keys) {
 #'   `missing`, a JSON object of missing-value counts per export group
 #' @noRd
 export_token_groups <- function(data, sample_cols, ticked_keys) {
+  data <- template_data(data)
   ex <- function(col) {
     if (!nrow(data) || !col %in% names(data)) return("")
     v <- data[[col]][1]
@@ -153,7 +154,7 @@ hdr_preview_ui <- function(template, data) {
     return(span(class = "text-muted", "Empty header."))
   }
   if (is.null(data) || !nrow(data)) return(span(class = "text-muted", "No records in this group."))
-  row <- data[1, , drop = FALSE]
+  row <- template_data(data[1, , drop = FALSE])
   parts <- regmatches(template, gregexpr("\\{[^{}]*\\}", template), invert = NA)[[1]]
   # one string, since the box keeps whitespace and tag indentation would show
   body <- vapply(parts[nzchar(parts)], function(p) {

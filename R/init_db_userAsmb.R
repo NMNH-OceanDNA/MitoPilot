@@ -58,9 +58,10 @@
 #' @param orf_min_len Minimal ORF length in nucleotides (default = 300)
 #' @param orf_max_overlap Maximum overlap with existing annotations, as a fraction
 #'   of the ORF length, before an ORF is discarded (default = 0.1)
-#' @param min_assembly_length Minimum scaffold length to include in analysis (default = 500)
-#' @param join_scaffolds (logical) Order a fragmented assembly against its BLAST
-#'   reference into one joined sequence during WF1 (default = FALSE). Samples
+#' @param min_assembly_length Minimum contig length to include in analysis (default = 500)
+#' @param join_scaffolds (logical) Order the contigs of a fragmented assembly
+#'   against its BLAST reference and join them into a scaffold during WF1
+#'   (default = FALSE). Samples
 #'   whose contigs match different reference mitogenomes are left alone. So is a
 #'   sample with a junction the reference cannot size, since NCBI expects the
 #'   number of Ns to be the estimated gap length.

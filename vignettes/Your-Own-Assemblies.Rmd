@@ -212,12 +212,12 @@ locate the mitochondrial contigs before anything else runs:
 MitoPilot skips contigs shorter than 500 bp, then BLASTs the rest against a
 bundled metazoan mitogenome database. The best candidates are annotated with
 MitoFinder, and a contig is confirmed when at least three mitochondrial genes
-turn up on it. Only confirmed contigs continue through the pipeline, as
-scaffolds of the sample's assembly.
+turn up on it. Only confirmed contigs continue through the pipeline, as the
+contigs of the sample's assembly.
 
 A contig is only kept if its match covers at least half the contig's own length.
 That is the NUMT filter: a real mitochondrial contig is almost entirely
-mitochondrial, while a nuclear scaffold carrying a mitochondrial insertion
+mitochondrial, while a nuclear contig carrying a mitochondrial insertion
 matches only a sliver of itself. A short nuclear contig whose insertion covers
 most of it can still get through, so check the evidence before trusting a
 surprising result. A sample carrying two mitogenomes, its own and a
@@ -314,42 +314,33 @@ missing sequence.
 
 ## Joining fragmented assemblies
 
-Some assemblers leave the mitogenome split into more than one contig.
-Set `join_scaffolds = TRUE` and MitoPilot will order a sample's
-contigs against its BLAST reference and join them into a single sequence
-during the Assemble module:
+Some assemblers leave the mitogenome in more than one contig. MitoPilot can
+order a sample's contigs against its GenBank reference and join them into a
+scaffold, during the Assemble module or by hand in the sample's assembly
+details window. How that works, how to read the note it writes to **Scaffold
+notes**, and when to keep contigs separate are the same as for assemblies
+MitoPilot builds itself; see
+[joining contigs into a scaffold](Difficult-Assemblies.html#joining-contigs-into-a-scaffold).
+What is specific to your own assemblies:
+
+- **The automatic join is set when you create the project.** These projects
+  have no Assembly options window, so add `join_scaffolds = TRUE` to the
+  `new_project_userAsmb()` call above. **Redo join in pipeline** in the
+  assembly details window also needs it.
 
 ```r
 # add to the new_project_userAsmb() call above:
   join_scaffolds = TRUE,
 ```
 
-A sample is eligible when its assembly holds more than one contig. Where two
-contigs do not overlap, MitoPilot inserts a run of `N`s the length of the gap
-the reference predicts between them.
-
-If those contigs match different reference mitogenomes, MitoPilot leaves them
-separate for review rather than joining them, so a contaminated sample is never
-spliced into a chimera. It also leaves a sample fragmented when the reference
-cannot estimate the size of a junction: NCBI expects the number of `N`s to be
-the estimated gap length, so MitoPilot will not invent a spacer. Those contigs
-can still be submitted as several sequences under one BioSample. See
-[Sequences containing unknown bases](Test-Project-Export.html#sequences-containing-unknown-bases).
-
-The outcome for every sample appears in the **Scaffold Join Notes** column of
-the Assemble table, including how many junctions could not be sized.
-
-Any multi-contig assembly is eligible, not just mitochondrial contigs. On
-whole-genome assemblies, use `join_scaffolds` alongside `find_mitogenome = TRUE`
-so the join sees only confirmed mitochondrial contigs.
-
-You can review and adjust the joined result by hand in the sample's assembly
-details window. The same window has a **Redo join in pipeline** button, which
-hands the join back to the pipeline: the sample is queued, and the join re-runs
-on the next Assemble update using the reference and options on record rather
-than the layout you edited. The button then reads **Cancel queued pipeline
-join**, so a mis-click is easy to undo. If the sample cannot be queued, the
-button is greyed out and the reason is shown below it.
+- **BLAST must be on.** The join orders the contigs against the GenBank
+  reference that the BLAST search finds. With **Run BLAST reference search
+  using assembly as query** turned off in **BLAST Opts.**, a sample has no
+  GenBank reference and its contigs stay separate.
+- **Any multi-contig assembly is eligible**, not just mitochondrial contigs. On
+  whole-genome assemblies, use `join_scaffolds` alongside
+  `find_mitogenome = TRUE` so the join sees only confirmed mitochondrial
+  contigs.
 
 ## Importing your own annotations
 

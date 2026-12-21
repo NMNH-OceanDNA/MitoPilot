@@ -130,7 +130,7 @@ coverage <- function(
   if (length(seq_ids) > 1) {
     stats_long <- stats_long |>
       dplyr::mutate(
-        Scaffold = stringr::str_glue("Scaffold {stringr::str_extract(SeqId, '[0-9]+$')} ({dplyr::n()} bp)"),
+        Scaffold = stringr::str_glue("Contig {stringr::str_extract(SeqId, '[0-9]+$')} ({dplyr::n()} bp)"),
         .by = c(SeqId, Stat)
       )
   } else {

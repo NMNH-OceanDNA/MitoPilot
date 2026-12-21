@@ -193,10 +193,11 @@ test_that("unsized gaps are picked out of a join", {
 })
 
 test_that("the refusal note says why and what to do instead", {
-  note <- unsized_join_note(data.frame(start = 50L, end = 149L))
-  expect_match(note, "could not be sized")
-  expect_match(note, "estimated gap length")
-  expect_match(note, "multiple sequences")
+  note <- unsized_join_note(data.frame(junction = 1L, start = 50L, end = 149L),
+                            data.frame(from = "3", to = "4"))
+  expect_match(note, "^Not joined: the gap between contigs 3 and 4 could not be estimated")
+  expect_match(note, "match its estimated length", fixed = TRUE)
+  expect_match(note, "separate sequences under one BioSample", fixed = TRUE)
 })
 
 # --- the app writes its own provenance ---------------------------------------

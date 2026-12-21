@@ -41,11 +41,11 @@ params.sqlSyncAnnotateJoin = '''INSERT OR REPLACE INTO annotate
 // Sample state written by the join itself. Before this existed the reference
 // fetch promoted every sample to state 2 before the join had run, so a crashed
 // join was reported as a success.
-//   joined           -> state 2, no note (a stale note from an earlier run is
-//                       cleared, not left to mislead).
+//   joined           -> state 2, the join note describing the scaffold.
 //   declined         -> state 2, note explaining why nothing was joined.
 //   skipped          -> see sqlWriteJoinSkipped below.
-//   crashed / dropped-> state 3, note naming what went wrong.
+//   crashed / dropped without coverage -> state 3, note naming what went wrong.
+//   dropped for lack of a reference     -> see sqlWriteJoinNoRef below.
 // join_switch is cleared either way so a queued redo does not repeat forever.
 // No assemble_switch guard: joined and declined are real verdicts from a task
 // that ran, and a redo deliberately re-reports a sample at 2 or 3.
@@ -69,18 +69,30 @@ params.sqlWriteJoinSkipped = 'UPDATE assemble SET ' +
     'join_notes = CASE WHEN assemble_switch = 4 THEN NULL ELSE join_notes END, ' +
     'join_switch = NULL WHERE ID = ?'
 
-// A redo whose inputs are not on disk. Same shape as sqlWriteJoinSkipped: the
-// note is always recorded, but the state may not be demoted from 2. A
-// fragmented sample with BLAST switched off legitimately sits at 2 with no
-// reference accession, is join-eligible, and has published output, so a stale
-// or mistaken queued redo would otherwise turn a healthy sample into a failure.
-params.sqlWriteJoinRedoMissing = 'UPDATE assemble SET ' +
-    'assemble_switch = CASE WHEN assemble_switch = 2 THEN 2 ELSE 3 END, ' +
-    'join_notes = ?, join_switch = NULL WHERE ID = ?'
+// Never reached the join only for lack of a GenBank reference: the BLAST
+// no-hit, download-failed, or crash write owns the state, so this one records
+// the note alone and commutes with them. With joining off the note is cleared,
+// as for a skipped join.
+params.sqlWriteJoinNoRef = 'UPDATE assemble SET join_notes = CASE WHEN ' +
+    '(SELECT o.join_scaffolds FROM assemble_opts o WHERE o.assemble_opts = assemble.assemble_opts) = 1 ' +
+    'THEN ? ELSE NULL END, join_switch = NULL WHERE ID = ?'
+params.joinNoRefMsg = "Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.\n" +
+    "The reason is in the sample's Notes. The contigs can be locked and annotated as they are."
 
-params.joinRedoMissingMsg = "Scaffold join redo did not run: this sample's published assembly output is not on disk, so there was nothing to join from. Missing: "
+// A redo whose inputs are not on disk. Nothing ran, so the note is recorded
+// and the state is left as it was.
+params.sqlWriteJoinRedoMissing = 'UPDATE assemble SET join_notes = ?, join_switch = NULL WHERE ID = ?'
 
-params.joinCrashedMsg = "Scaffold join failed. The task produced no outcome file, so it died rather than declining to join. Check .command.log in the task's work directory (empty except for a signal message means the scheduler killed it: exit 137 = OOM, exit 140 = SGE runtime limit). To retry, re-run the scaffold join for this sample."
+params.joinCrashedMsg = "Joining the contigs failed: the join task stopped without reporting a result.\n" +
+    "Check .command.log in the task's work folder. If it holds only a signal message, the cluster stopped the task (exit 137 means out of memory, exit 140 means the SGE time limit).\n" +
+    "To retry, use Redo join in pipeline in the assembly details."
+
+// "a, b, and c" from the ', '-joined list of missing inputs
+def andList(String s) {
+    def x = s.split(', ') as List
+    if (x.size() < 3) return x.join(' and ')
+    return x[0..-2].join(', ') + ', and ' + x[-1]
+}
 
 // Nextflow's file() returns a single Path for one match and a List for many.
 // The redo path below always wants a list, empty when nothing matched.
@@ -136,6 +148,7 @@ process write_scaffold_mappings {
 
         def lines = new File(csv_fn.toString()).readLines()
         def hi = [:]; lines[0].split(',', -1).eachWithIndex { h, i -> hi[h.trim()] = i }
+        if (!hi.containsKey('scaffold')) hi['scaffold'] = hi['contig']
         def cols = ['ID', 'ref_accession', 'scaffold', 'ref_start', 'ref_end',
                     'strand', 'nmatch', 'qcov', 'qstart', 'mapped']
         def ins = conn.prepareStatement(
@@ -180,6 +193,9 @@ process write_scaffold_mappings {
         }
 
         conn.commit()
+        // the file's name before it became _contig_mappings.csv
+        def opts = new File(csv_fn.toString()).parentFile.name
+        new File("${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts}/${id}_scaffold_mappings.csv").delete()
     } catch (Exception e) {
         try { conn.rollback() } catch (Exception ignored) {}
         throw new RuntimeException("write_scaffold_mappings failed for ${id} (rolled back): ${e.message}", e)
@@ -192,8 +208,8 @@ workflow SCAFFOLD_JOIN {
     take:
         // tuple(id, assembly_fasta, opts_id, auto_join, cov_csvs, ref_seq_file, scaffold_hits)
         input
-        // tuple(id, missing_inputs) - join-eligible samples that never reached
-        // the join because an upstream step failed for them.
+        // tuple(id, missing_inputs, no_coverage) - join-eligible samples that
+        // never reached the join because an upstream step failed for them.
         dropped
         // tuple(id, assemble_opts, join_scaffolds, blast_accession[, paths]) - samples the
         // app queued for a join-only redo (assemble.join_switch = 1). paths: the
@@ -264,8 +280,8 @@ workflow SCAFFOLD_JOIN {
                 // sample simply never got a reference to join against.
                 if (!ref_fa) {
                     missing << (blast_accession
-                        ? 'the cached BLAST reference'
-                        : 'a BLAST reference (none was ever selected for this sample)')
+                        ? 'the saved GenBank reference'
+                        : 'a GenBank reference (none was ever chosen for this sample)')
                 }
                 // Empty scaffold_hits: run_scaffold_join() then reads the
                 // per-scaffold hits from the assemblies table, which a redo can
@@ -284,16 +300,16 @@ workflow SCAFFOLD_JOIN {
                 tuple(id, fasta, opts, join_scaffolds, covs, ref_fa, hits) }
             .set { redo_input }
 
-        // Missing published output is reported as a failure with a note, never
-        // dropped: a redo request that silently disappears is the same bug this
+        // Missing published output is reported with a note, never dropped: a
+        // redo request that silently disappears is the same bug this
         // workflow's state writes exist to fix. The write also clears
         // join_switch, so the request does not queue itself forever.
         redo_rows.missing
             .map { id, fasta, opts, join_scaffolds, covs, ref_fa, hits, missing, dir ->
-                tuple(params.joinRedoMissingMsg + missing + ' (expected under ' + dir +
-                      '). The assembly parameter set may have been renamed or ' +
-                      'reassigned, or the output directory moved. Re-run Assembly ' +
-                      'for this sample.', id)
+                tuple('Redo join did not run because it is missing ' + andList(missing) +
+                      ' (looked in ' + dir + ').\n' +
+                      'The assembly settings may have been renamed or reassigned, ' +
+                      'or the output folder moved.\nRun Assembly again for this sample.', id)
             }
             .sqlInsert(statement: params.sqlWriteJoinRedoMissing, db: 'sqlite')
 
@@ -347,8 +363,8 @@ workflow SCAFFOLD_JOIN {
             .map { id, status_file, note_file ->
                 def status = status_file.text.trim()
                 def note   = note_file.text.trim()
-                // Only a decline carries a reason; clear any stale note otherwise.
-                tuple(id, status, (status == 'declined' && note) ? note : null)
+                // joined and declined carry a note; an empty file clears any stale one.
+                tuple(id, status, note ?: null)
             }
             .set { join_outcome }
 
@@ -378,7 +394,7 @@ workflow SCAFFOLD_JOIN {
         // to be redone, it crashed, and whatever is on disk for the sample may
         // now be inconsistent with what the database says. Reporting it as
         // failed is honest. Do not add a CASE guard here; sqlWriteJoinRedoMissing
-        // is guarded for a different reason (nothing ran, so nothing changed).
+        // leaves the state alone for a different reason (nothing ran, so nothing changed).
         join_in
             .map { it -> tuple(it[0], true) }
             .join(join_outcome.map { id, status, note -> tuple(id, true) }, remainder: true)
@@ -388,12 +404,24 @@ workflow SCAFFOLD_JOIN {
 
         // Never reached the join at all: an upstream step failed for the sample.
         // Without this the sample simply vanished from the channel and kept the
-        // state 2 that the reference fetch had already written.
+        // state 2 that the reference fetch had already written. Missing coverage
+        // is Failed; a missing reference or hits only is noted.
         dropped
-            .map { id, missing ->
-                tuple('Scaffold join did not run. Missing input: ' + missing +
-                      '. An earlier step failed for this sample; check its ' +
-                      'assemble notes, then re-run.', id)
+            .branch { id, missing, no_cov ->
+                failed: no_cov
+                no_ref: true
+            }
+            .set { dropped_by }
+
+        dropped_by.no_ref
+            .map { id, missing, no_cov -> tuple(params.joinNoRefMsg, id) }
+            .sqlInsert(statement: params.sqlWriteJoinNoRef, db: 'sqlite')
+
+        dropped_by.failed
+            .map { id, missing, no_cov ->
+                tuple('Contigs were not joined: an earlier step failed, so the join was missing ' +
+                      andList(missing) + '.\n' +
+                      "Check this sample's assembly notes, then run the update again.", id)
             }
             .sqlInsert(statement: params.sqlWriteJoinFailed, db: 'sqlite')
 }

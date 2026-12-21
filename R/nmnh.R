@@ -61,6 +61,7 @@ nmnh_template_pref <- function(con, template) {
 # Glue a header template. A [modifier=] whose value comes out empty, NA, or
 # from a column the data lacks is left out, so no header carries a blank value.
 header_fill <- function(dat, template) {
+  dat <- template_data(dat)
   tok <- regmatches(template, gregexpr("\\{[A-Za-z.][A-Za-z0-9._]*\\}", template))[[1]]
   for (n in setdiff(substr(tok, 2L, nchar(tok) - 1L), names(dat))) dat[[n]] <- ""
   header_clean(header_strip_empty(stringr::str_glue_data(dat, template)))

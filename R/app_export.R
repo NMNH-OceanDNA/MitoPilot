@@ -203,7 +203,7 @@ export_server <- function(id) {
       # the Annotate table. Reactive on rv$data so they appear as soon as a
       # multi-unit sample is locked.
       d <- rv$data
-      hide_path     <- !is.null(d) && nrow(d) > 0 && all(d$path == 1, na.rm = TRUE)
+      hide_path     <- !is.null(d) && nrow(d) > 0 && all(d$path_shown == 1, na.rm = TRUE)
       hide_scaffold <- !is.null(d) && nrow(d) > 0 && all(d$scaffold == 1, na.rm = TRUE)
       # SeqID only carries information once it diverges from the ID
       hide_seqid    <- !is.null(d) && nrow(d) > 0 && all(d$seqid == d$ID, na.rm = TRUE)
@@ -299,7 +299,8 @@ export_server <- function(id) {
           # One row per assembly unit; the classes let col_css hide these when every
           # unit shares value 1.
           path = .cd("path", extra_class = "mp-col-path", width = 90,
-                     align = "center", filterable = FALSE),
+                     align = "center", filterable = FALSE,
+                     cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['path_shown']; }")),
           scaffold = .cd("scaffold", extra_class = "mp-col-scaffold", width = 90,
                          align = "center", filterable = FALSE),
           # The GenBank record name this unit exports under; hidden when it is just
@@ -416,6 +417,7 @@ export_server <- function(id) {
         rv$data |>
           dplyr::slice(selected()) |>
           dplyr::select(-dplyr::any_of(.export_cols_drop), -dplyr::starts_with("mv_map_")) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )
@@ -425,6 +427,7 @@ export_server <- function(id) {
       content = function(file) {
         rv$data |>
           dplyr::select(-dplyr::any_of(.export_cols_drop), -dplyr::starts_with("mv_map_")) |>
+          mp_output_names() |>
           write.csv(file, row.names = FALSE)
       }
     )
@@ -693,7 +696,7 @@ export_server <- function(id) {
           "Write a column name in braces to use its value, for example ",
           tags$code("{Taxon}"), ". ", tags$code("{seqid}"), " is the record ",
           "name MitoPilot gives this assembly: the sample ID, or ",
-          tags$code("ID_p<path>_s<scaffold>"), " when one sample exports more ",
+          tags$code("ID_p<path>_c<contig>"), " when one sample exports more ",
           "than one record. Columns from your mapping file work here even ",
           "when the table does not show them. Orange columns are empty for ",
           "some records in the chosen export group; hover one for the count."
@@ -704,7 +707,7 @@ export_server <- function(id) {
       )
       # The status line sits between the label and the box it describes, and
       # is bound to it (WCAG 3.3.1).
-      hdr_box <- function(id, label, value) {
+      hdr_box <- function(id, label, value, note = NULL) {
         htmltools::tagQuery(
           textAreaInput(ns(id), label, value, width = "100%")
         )$find("textarea")$addClass("mp-hl")$addAttrs(spellcheck = "false", autocomplete = "off",
@@ -712,7 +715,7 @@ export_server <- function(id) {
           `aria-describedby` = ns(paste0(id, "_status"))
         )$before(uiOutput(ns(paste0(id, "_status"))))$after(
           tags$details(class = "mp-hdr-preview", open = NA,
-                       tags$summary("Preview"), uiOutput(ns(paste0(id, "_preview"))))
+                       tags$summary("Preview"), uiOutput(ns(paste0(id, "_preview"))), note)
         )$allTags()
       }
       modalDialog(
@@ -808,7 +811,13 @@ export_server <- function(id) {
               tagList(tags$code("{completeness}"), ": \"complete genome\" for circular, \"partial genome\" for linear."),
               "The Partial flag forces partial; the curation \"linear complete\" setting forces complete.",
               tagList("For GenBank, put ", tags$code("{completeness}"), " at the end of the header.")
-            )), opts$fasta_header)),
+            )), opts$fasta_header, note = div(
+              class = "mp-card-note mp-seqid-note",
+              "A sample with more than one record is named ", tags$code("ID_p<path>_c<contig>", .noWS = "after"),
+              ". Earlier MitoPilot versions wrote ", tags$code("_s<n>"), " in place of ",
+              tags$code("_c<n>", .noWS = "after"),
+              ", so a record already sent to GenBank keeps its old name and will not match a new export by name."
+            ))),
         div(class = "mp-card mp-card-plain",
           div(class = "mp-card-title", mp_checkbox(
             ns("export_genes"),
@@ -965,7 +974,8 @@ export_server <- function(id) {
           div(
             class = "mp-fg-warning", icon("triangle-exclamation"), " ",
             sprintf("%s left out: %s.", mp_n(nrow(out), "assembly", "assemblies"), paste(
-              sprintf("%s p%s.s%s (%s)", out$ID, out$path, out$scaffold, out$why),
+              sprintf("%s path %s contig %s (%s)", out$ID, unit_path_shown(session$userData$con, out$ID, out$path),
+                      out$scaffold, out$why),
               collapse = ", "))
           )
         },
@@ -1918,13 +1928,13 @@ export_server <- function(id) {
           ns("fragmented_confirm"),
           title = "Some samples export as multiple records",
           text = stringr::str_glue(
-            "{mp_n(length(frag), 'sample')} have more than one assembly and will each ",
-            "produce a SEPARATE GenBank record: {shown}.\n\n",
-            "That is correct when the scaffolds really are different genomes. If a ",
-            "sample is instead ONE genome broken into fragments, each record will ",
-            "be submitted as an incomplete genome. Cancel and use consensus ",
-            "trimming / scaffold joining to combine them, or 'ignore' all but one ",
-            "scaffold."
+            "{mp_n(length(frag), 'sample')} {if (length(frag) == 1) 'is' else 'are'} ",
+            "in more than one contig, and each contig will be exported as a ",
+            "separate GenBank record: {shown}.\n\n",
+            "That is correct when the contigs really are different genomes. If a ",
+            "sample is instead one genome in several contigs, each record will ",
+            "be submitted as an incomplete genome. Cancel and join the contigs into a ",
+            "scaffold in Assemble, or 'ignore' all but one contig."
           ),
           action_label = "Export anyway",
           danger = TRUE
@@ -1949,11 +1959,11 @@ export_server <- function(id) {
         mp_alert(
           title = "Cannot export samples with multiple assembly paths",
           text = stringr::str_glue(
-            "{mp_n(length(mp), 'sample')} still have more than one assembly path: {shown}.\n\n",
+            "{mp_n(length(mp), 'sample')} still {if (length(mp) == 1) 'has' else 'have'} more than one assembly path: {shown}.\n\n",
             "Assembly paths are alternative resolutions of the same genome, so ",
             "exporting each would submit duplicate records for one specimen. In the ",
             "Assemble module, open the assembly details and 'ignore' all but the ",
-            "correct path (or build a consensus Path 0), then export again."
+            "correct path (or build a consensus), then export again."
           ),
           type = "error"
         )

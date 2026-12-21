@@ -24,7 +24,7 @@
 #'   FASTA header. Files are copied to `user_annotations/raw/` in the project.
 #' @param ... Additional arguments passed as default processing parameters to
 #'   [new_db_userAsmb()] through [new_db_userAnnot()]. Mitogenome search,
-#'   circularization, and scaffold joining are always off.
+#'   circularization, and joining contigs into a scaffold are always off.
 #'
 #' @export
 #'

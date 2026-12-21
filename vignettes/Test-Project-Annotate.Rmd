@@ -132,9 +132,10 @@ This module finds the genes, curates the gene models against reference sequences
 and validates the result against rules for your taxonomic group. It attempts to flag any issues
 that would cause a rejection during GenBank submission.
 
-Each row here is one **assembly**, not one sample. A sample that kept several
-scaffolds or paths will be represented by several rows, and each is annotated and validated on its
-own.
+Each row here is one **contig**, not one sample. A sample that kept several
+contigs or paths will be represented by several rows, and each is annotated and validated on its
+own. A [multi-method](Multi-Method.html) sample that has not been picked yet appears as a single
+row, and once its annotation has finished that row has a **Compare and pick** button.
 
 ## Set the options
 
@@ -214,7 +215,7 @@ A few assemblies stand out in the test project. For example, SRR21844202 has an 
 warnings. 
 
 SCAFFJOIN is missing `atp8`, `trnK`, and `trnL` and carries ten warnings.
-This is a real consequence of joining scaffolds across coverage gaps. The
+This is a real consequence of joining contigs across coverage gaps. The
 sequence in those gaps is set to "N", so the genes in those gaps cannot be annotated.
 
 <div class="alert alert-note">
@@ -308,7 +309,7 @@ with many "partial" gene models.
 
 Other useful editing tools:
 
-- **Merge PCGs/rRNAs** joins gene models that were split into separate pieces,
+- **Merge PCGs/rRNAs** joins gene models that were split into separate parts,
   which is how you handle spliced or fragmented genes.
 - **Auto-assign ORFs** renames open reading frames found by ORFfinder based
   on sequence similarity with the curation database of protein-coding genes.
@@ -359,7 +360,7 @@ Some limits to keep in mind:
   carries over. Check the strand against the neighboring genes in the synteny view.
 - Deleting a lifted-over gene removes it for good; there is no **Restore**. Lift it over again to
   bring it back.
-- Control regions and genes split into several pieces in the reference cannot be lifted over.
+- Control regions and genes split into several parts in the reference cannot be lifted over.
 
 You can record what you did in the **Notes** section; it saves automatically and is retained
 with the assembly.

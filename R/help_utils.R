@@ -136,6 +136,24 @@ auto_compare_help <- function() {
   )
 }
 
+#' Help for the Assemble "Assembly:" filter and hover text for the shape tags
+#' @noRd
+assemble_shape_help <- function() {
+  list(
+    filter = mp_help_bullets(
+      "Single contig or scaffold: one contig, a scaffold MitoPilot built by joining contigs, or a consensus built from several paths.",
+      "Fragmented: at least one path is in several contigs.",
+      "Multiple paths: the assembler gave more than one version of the genome.",
+      "Other: no assembly yet, failed, or a multi-method sample with no result picked.",
+      "Ignored contigs and paths are not counted. A sample that is both fragmented and has several paths shows under either choice."
+    ),
+    contigs = "The assembly is in several contigs. In Details, join them into a scaffold or ignore the ones you do not want, or keep them as separate records",
+    paths = "The assembler gave several versions of the genome (paths). Keep one in Details",
+    scaffold = "Scaffold built in MitoPilot by joining contigs",
+    consensus = "Consensus built in MitoPilot from several paths"
+  )
+}
+
 #' A field or column label with a help popover beside it
 #'
 #' @param label the visible label text.

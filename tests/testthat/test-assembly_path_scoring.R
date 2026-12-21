@@ -235,3 +235,30 @@ test_that("one path with a failed taxonomy fetch is not flagged as the odd one o
   res <- score_assembly_paths(df)
   expect_false(any(grepl("NUMT|contaminant", res$flags)))
 })
+
+test_that("alignment rows are named by path, and by contig when a path has several", {
+  expect_equal(align_row_labels(c(1, 2, 3), c(1, 1, 1)), c("Path 1", "Path 2", "Path 3"))
+  expect_equal(align_row_labels(c(0, 1), c(0, 1)), c("Consensus", "Path 1"))
+  expect_equal(align_row_labels(c(1, 1, 2), c(1, 2, 1)), c("Path 1, contig 1", "Path 1, contig 2", "Path 2"))
+  expect_equal(align_row_labels(c(201, 202), c(1, 1)), c("Path 201", "Path 202"))
+  expect_equal(align_row_labels(c(101, 102), c(1, 1), method = TRUE), c("Path 1", "Path 2"))
+  expect_equal(align_row_labels(c(101, 101), c(1, 2), method = TRUE), c("Path 1, contig 1", "Path 1, contig 2"))
+  expect_equal(align_row_labels(c(100, 101), c(0, 1), method = TRUE), c("Consensus", "Path 1"))
+  x <- align_row_labels(c(101, 101, 101), c(1, 1, 2), method = TRUE)
+  expect_equal(anyDuplicated(x), 0L)
+})
+
+test_that("conflict advice names the resolve choices as the window labels them", {
+  cases <- list(
+    classify_conflict_block(list(len = 100, n_snps = 5, n_indels = 0), blast_divergent = TRUE),
+    classify_conflict_block(list(len = 5, n_snps = 1, n_indels = 0), at_junction = TRUE),
+    classify_conflict_block(list(len = 1, n_snps = 1, n_indels = 0, min_depth = 50)),
+    classify_conflict_block(list(len = 1, n_snps = 1, n_indels = 0, min_depth = 4)),
+    classify_conflict_block(list(len = 3, n_snps = 0, n_indels = 3)),
+    classify_conflict_block(list(len = 0, n_snps = 0, n_indels = 0, min_depth = 4)),
+    classify_conflict_block(list(len = 0, n_snps = 0, n_indels = 0, min_depth = 50))
+  )
+  adv <- vapply(cases, function(x) x$advice, "")
+  expect_false(any(grepl("splic|N-mask|IUPAC option", adv, ignore.case = TRUE)), info = paste(adv, collapse = "\n"))
+  expect_equal(length(unique(vapply(cases, function(x) x$cause, ""))), 6L)
+})

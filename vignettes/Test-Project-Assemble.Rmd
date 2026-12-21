@@ -132,6 +132,20 @@ The Assemble module cleans the reads, builds mitogenome assemblies, maps the
 reads to the assembly to calculate coverage, and BLASTs each assembly against a
 database of metazoan mitogenomes to find its closest published relative.
 
+<div class="alert alert-note">
+<strong>Terms.</strong>
+<ul>
+<li>A <strong>contig</strong> is any assembled sequence.</li>
+<li>A <strong>path</strong> is one version of a sample's genome as the assembler
+returned it. Most samples have one, shown as Path 1; an assembler (in practice
+GetOrganelle) can return several alternative paths for the same sample.</li>
+<li>A <strong>scaffold</strong> is only what MitoPilot builds when it joins a
+sample's fragmented contigs into one sequence.</li>
+<li>A <strong>consensus</strong> is the single sequence made from several paths
+with <strong>Trim to consensus</strong> or <strong>Build resolved assembly</strong>.</li>
+</ul>
+</div>
+
 ## Set the options
 
 Every processing step has an options set, shown as a link in the sample table.
@@ -153,15 +167,20 @@ Nothing is editable until you tick **Edit**. The important controls:
 
 - **CPUs and Memory** per sample. Raise memory if samples fail with out-of-memory
   errors.
-- **Assembler.** [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) by
-  default, [MitoFinder](https://github.com/RemiAllio/MitoFinder),
-  [MitoZ](https://github.com/linzhi2013/MitoZ), or MapToRef.
+- **Assembler.** The window has one tab per method:
+  [GetOrganelle](https://github.com/Kinggerm/GetOrganelle) (on by default),
+  [MitoFinder](https://github.com/RemiAllio/MitoFinder),
+  [MitoZ](https://github.com/linzhi2013/MitoZ), and MapToRef. Tick **Use
+  GetOrganelle**, **Use MitoFinder**, and so on in a tab to run that method;
+  each tab has its own parameter set and **Edit** box.
+  Turning on two or more methods makes a
+  [multi-method set](Multi-Method.html).
   GetOrganelle only assembles reads it recognizes as mitochondrial, which makes
   it fast but dependent on good reference databases. MitoFinder assembles
   everything, which is much slower but can work better for groups with few
   reference mitogenomes. MitoZ also assembles everything and needs you to pick
   your animal group. MapToRef maps your reads to a reference mitogenome you
-  supply and calls the consensus from the reads. See
+  supply and builds a consensus called from the read alignment. See
   [choosing an assembly method](Assembly-Methods.html) for a comparison.
 - **GetOrganelle seed and label databases.** The reference sequences GetOrganelle uses to
   recruit and extend mitochondrial reads. The defaults are fish; for other
@@ -172,11 +191,17 @@ Nothing is editable until you tick **Edit**. The important controls:
   MitoFinder uses to identify mitochondrial contigs. The default is the zebrafish
   mitogenome (NC_002333.2), so for anything other than a fish, supply a reference
   from your own group. `custom_assembly_db()` can build this file too.
-- **Max assembly paths / Max scaffolds.** Samples are marked failed instead
-  of continuing in the pipeline if they exceed these thresholds.
-- **Automatically join multi-scaffold assemblies (Path 0).** Off by default, and worth
+- **Max assembly paths / Max contigs.** Samples are marked Failed instead
+  of continuing in the pipeline if they have more paths, or more contigs in a
+  path, than these thresholds.
+- **Automatically join contigs into a scaffold.** Off by default, and worth
   leaving off until you understand your data. See
   [handling difficult assemblies](Difficult-Assemblies.html).
+- **Keep all contigs.** Off by default. Saves every contig the assembler built
+  to the sample's folder, not only the mitochondrial ones. The files can be
+  large, and the option is not offered for MapToRef. Like any change, saving
+  it sets the samples that use the set back to Ready to run. See
+  [keeping all contigs](Assembly-Methods.html#keeping-all-contigs).
 
 Options are saved as named, reusable sets. To make one, tick **Edit**, change
 what you want, type a new name in the **Parameter set name** box, and click
@@ -309,17 +334,25 @@ try clicking the refresh button in the toolbar.
 ![MitoPilot sample table in the Assemble module](figures/get-started/assemble-table.png)
 
 Useful columns: **Reads** surviving pre-processing, **Topology** (circular or
-linear), **Assembly Length (bp)**, and **# Paths** / **# Scaffolds**, which tell you
+linear), **Assembly Length (bp)**, and **Contigs and Paths**, **# Paths**, and
+**# Contigs**, which tell you
 whether the sample came back as one clean sequence or something messier. The
-BLAST columns name the closest GenBank record. The **Output** button opens the sample's 
-results folder. 
+**Contigs and Paths** column tags a sample "3 contigs" when its assembly is in
+several contigs, "2 paths" when the assembler gave several versions of the
+genome, and adds "fragmented" beside the paths tag when a path is also in
+several contigs. Hover a tag for details. The **Assembly:** filter above the
+table limits the view to **Single contig or scaffold**, **Fragmented**,
+**Multiple paths**, or **Other** (no assembly yet, failed, or a multi-method
+sample with no result picked). The
+BLAST columns name the closest GenBank record. The **Output** button opens the sample's
+results folder.
 
 The **Details** button opens a new window for the assembly.
 
 ![Assembly details for a sample with one clean assembly](figures/get-started/assemble-details.png)
 
 For a sample that assembled cleanly there is one row here. Samples that produced more than one
-assembly get more rows and more tools, covered below.
+contig or path get more rows and more tools, covered below.
 
 Select the row and use the `Fasta`
 button to copy the sequence to your clipboard. 
@@ -371,8 +404,8 @@ nothing to fix here, so leave this sample behind when you lock the rest.
 
 ### Two competing assemblies
 
-SRR21844202 (*Fundulus majalis*) is flagged "Unable to resolve single assembly
-from reads": GetOrganelle found two valid paths through a tangled assembly graph.
+SRR21844202 (*Fundulus majalis*) is flagged "Assembler found 2 alternative
+versions of the genome (paths). Review and keep one.": GetOrganelle found two valid paths through a tangled assembly graph.
 Open **Details** and you see both, each 19,332 bp.
 
 Select both and click **Align**.
@@ -388,9 +421,11 @@ From here you can:
 
 - **Ignore the extras.** Click the ignore button on the paths you do not want.
   Only what remains goes to annotation. This is what we do for the test project.
-- **Build a resolved assembly.** Choose how to handle each conflict block and
-  MitoPilot writes a single reconciled sequence as **Path 0**, superseding the
-  alternatives.
+- **Build a consensus.** Choose how to handle each conflict block and click
+  **Build resolved assembly**, or click **Trim to consensus** to keep only the
+  region where the paths agree. MitoPilot saves a single sequence, a consensus,
+  that supersedes the alternatives (see
+  [handling difficult assemblies](Difficult-Assemblies.html)).
 
 ![Assembly details with the second path marked ignored](figures/get-started/multipath-ignored.png)
 
@@ -402,43 +437,48 @@ they occur in a protein-coding region.
 
 ### Fragmented assemblies
 
-Two samples come back in pieces, but they need different treatment.
+Two samples come back in several contigs, and the Assemble table tags them
+"3 contigs" and "2 contigs". They need different treatment.
 
 **SCAFFJOIN** (*Conger oceanicus*) is one mitogenome broken into three
-scaffolds. Open its details and MitoPilot shows the scaffold join editor.
+contigs. Open its details and MitoPilot shows the **Join contigs into a
+scaffold** panel.
 
-![Scaffold join editor showing three scaffolds mapped to one reference](figures/get-started/scaffjoin-join-editor.png)
+![Join panel showing three contigs mapped to one reference](figures/get-started/scaffjoin-join-editor.png)
 
-All three scaffolds map to the same reference (NC_083079.1) at 100% coverage,
-and the plot shows their mapping positions against the reference. That is the 
-signature of a mitogenome that the assembler could not connect into a single contig. 
+All three contigs map to the same reference (NC_083079.1) at 100% coverage,
+and the plot shows their mapping positions against the reference. That is the
+signature of a mitogenome that the assembler could not connect into a single contig.
 You can override the order or orientation, tick
-**Circular** if appropriate, and then click **Build joined assembly (Path 0)**.
+**Circular** if appropriate, and then click **Build scaffold**.
 
-![Assembly details after building the joined Path 0](figures/get-started/scaffjoin-joined.png)
+![Assembly details after building the scaffold](figures/get-started/scaffjoin-joined.png)
 
-The joined Path 0 is 16,950 bp, the three original scaffolds are marked ignored,
-and the sample is locked automatically. The note records how it was built,
-including how many N bases fill the gaps. Those Ns are real missing sequence, and
+The scaffold is 16,950 bp, the three original contigs are marked ignored,
+the sample is locked automatically, and its tag now reads "scaffold of 3
+contigs". The **Scaffold notes** column records how it was built, one line
+per junction, including how many N bases fill the gaps; **Notes** gets the
+short line "[Assembly edited: Joined 3 contigs into a scaffold.]". Those Ns are real missing sequence, and
 MitoPilot warns you about them because MITOS2 does not handle ambiguous bases
 well.
 
-**MULTISCAFF** looks superficially similar, two scaffolds in one path, but it is
+**MULTISCAFF** looks superficially similar, two contigs in one path, but it is
 the opposite case.
 
-![Warning that scaffolds map to different references](figures/get-started/multiscaff-details.png)
+![Warning that contigs map to different references](figures/get-started/multiscaff-details.png)
 
-These scaffolds carry *different* BLAST hits,
+These contigs carry *different* BLAST hits,
 and the mapping plot shows the second one only sparsely aligned (hatched shading) to the
 reference. This likely represents contamination or a mixed sample.
 Joining them would fabricate a chimeric mitogenome. Leave them separate, and each is
-annotated, validated, and exported as its own record.
+annotated, validated, and exported as its own record. The sample stays a
+**Success**, so you can lock it as it is.
 
 <div class="alert alert-tip">
 <strong>Tip.</strong> Fragmented does not automatically mean joinable. Check that
-the pieces map to the same reference in a sensible order before 
+the contigs map to the same reference in a sensible order before
 you join anything. Contamination, NUMTs, and naturally
-multipartite mitogenomes all look like "extra scaffolds" at first glance.
+multipartite mitogenomes all look like "extra contigs" at first glance.
 </div>
 
 ## Lock and move on

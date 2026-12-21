@@ -36,7 +36,7 @@ bp, then splits the rest of the FASTA into chunks and searches them in parallel.
 The largest assembly tested held 1.4 million contigs.
 
 MitoPilot filters out nuclear mitochondrial insertions (NUMTs) by requiring the
-BLAST hit to cover at least half the contig's own length. A nuclear scaffold
+BLAST hit to cover at least half the contig's own length. A nuclear contig
 carrying a mitochondrial insertion matches only a sliver of itself, so it is
 rejected.
 
@@ -68,24 +68,26 @@ for details.
 
 ## Can MitoPilot join a fragmented assembly into one sequence?
 
-Yes, if the contigs match the same reference mitogenome and that reference can
-estimate the size of every gap between them.
+Yes, when the contigs can be placed on the sample's GenBank reference, so that
+every gap between them can be estimated. Tick **Automatically join contigs into
+a scaffold** in the Assembly options to join them during assembly, or build the
+scaffold by hand in the sample's assembly details window. The **Scaffold
+notes** column of the Assemble table says what was done, or why the contigs
+were left separate. See
+["Joining contigs into a scaffold"](Difficult-Assemblies.html#joining-contigs-into-a-scaffold).
+For your own assemblies, the automatic join is set with
+`new_project_userAsmb(join_scaffolds = TRUE)`; see
+["Joining fragmented assemblies"](Your-Own-Assemblies.html#joining-fragmented-assemblies).
 
-Create the project with `new_project_userAsmb(join_scaffolds = TRUE)`. During
-the Assemble module MitoPilot orders the sample's contigs against its BLAST
-reference and joins them into one sequence. If the contigs instead match
-different reference mitogenomes, MitoPilot leaves them separate for review
-rather than joining them, so a contaminated sample is never spliced into a
-chimera. It also leaves a sample fragmented when the reference cannot size a
-junction between two contigs, rather than padding it with a made-up number of
-`N`s. Either way it says why in the **Scaffold Join Notes** column.
+## Can I get the non-mitochondrial contigs?
 
-On whole-genome assemblies, pair it with `find_mitogenome = TRUE`. Otherwise any
-multi-contig assembly is eligible, not just mitochondrial contigs. You can
-review and adjust the join in the sample's assembly details window, where
-**Redo join in pipeline** queues a fresh join for the next pipeline update. See
-["Joining fragmented assemblies"](Your-Own-Assemblies.html#joining-fragmented-assemblies)
-for details.
+Yes, for MitoFinder and MitoZ. Tick **Keep all contigs** in the sample's
+Assembly options and save; the samples using that set go back to Ready to run,
+and on the next run every contig the assembler built is saved in the sample's
+folder, not only the mitochondrial ones. GetOrganelle only
+assembles reads that look mitochondrial, so its file holds only those contigs.
+The option is not offered for MapToRef. See
+["Keeping all contigs"](Assembly-Methods.html#keeping-all-contigs).
 
 ## What happens if my assembly contains ambiguous bases?
 

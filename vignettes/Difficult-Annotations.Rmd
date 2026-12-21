@@ -114,7 +114,7 @@ curation database. Delete ORFs that are not real genes before export.
 When a reference mitogenome contains a gene that is missing from your annotation, you can
 attempt to copy (liftover) the reference annotation. Liftover only copies 
 annotations when the reference gene sequence is highly similar to an unannotated 
-region of your sample's assembly. Control regions and genes split into several pieces in the reference
+region of your sample's assembly. Control regions and genes split into several parts in the reference
 cannot be lifted over. See
 [add a missing gene from the reference](Test-Project-Annotate.html#add-a-missing-gene-from-the-reference)
 for the full walkthrough.
@@ -178,7 +178,7 @@ covers each tool in more detail. Briefly:
 - **Mark a gene partial.** The Partial `5'` and `3'` buttons record an
   undetermined start or stop. Use them sparingly; GenBank may question a record
   with many partial genes.
-- **Join a split gene.** **Merge PCGs/rRNAs** joins pieces of one gene that were
+- **Join a split gene.** **Merge PCGs/rRNAs** joins parts of one gene that were
   annotated separately.
 - **Remove a false gene.** **Delete** removes an annotation; **Restore** brings
   it back.
