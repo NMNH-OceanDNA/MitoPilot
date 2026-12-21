@@ -90,9 +90,31 @@ assemble_server <- function(id) {
       data = fetch_data(),
       updating = NULL
     )
-    mp_pset_name_check("pre_opts", input, output, rv)
-    mp_pset_name_check("assemble_opts", input, output, rv, strict = TRUE)
-    mp_pset_name_check("blast_opts", input, output, rv)
+    mp_pset_name_check("pre_opts", input, output, rv, checks = list(
+      pre_opts_cpus = opts_chk_num(), pre_opts_memory = opts_chk_num(),
+      fastp = opts_chk_shell()
+    ))
+    local({
+      is_asm <- function(a) function(input) identical(input$assembler, a)
+      mp_pset_name_check("assemble_opts", input, output, rv, strict = TRUE, checks = list(
+        assemble_opts_cpus = opts_chk_num(), assemble_opts_memory = opts_chk_num(),
+        getOrganelle = opts_chk_shell(is_asm("GetOrganelle")),
+        seeds_db = opts_chk_path(is_asm("GetOrganelle")),
+        labels_db = opts_chk_path(is_asm("GetOrganelle")),
+        mitofinder = opts_chk_shell(is_asm("MitoFinder")),
+        mf_db = opts_chk_path(is_asm("MitoFinder")),
+        maptoref = opts_chk_quoted(is_asm("MapToRef")),
+        maptoref_consensus = opts_chk_quoted(is_asm("MapToRef")),
+        maptoref_iter = opts_chk_num(when = is_asm("MapToRef")),
+        max_paths = opts_chk_num(),
+        max_scaffolds = opts_chk_num(),
+        min_assembly_length = opts_chk_num()
+      ))
+    })
+    mp_pset_name_check("blast_opts", input, output, rv, checks = list(
+      max_target_seqs = opts_chk_num(max = 50),
+      extra_opts = opts_chk_shell()
+    ))
 
     # Date-range filter on "Last Updated" (time_stamp is epoch seconds). Empty
     # picker = no filter; end day is inclusive. Unlike the lock/state CSS filters
