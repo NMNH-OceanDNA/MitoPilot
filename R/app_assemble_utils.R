@@ -150,7 +150,7 @@ pre_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("pre_opts"),
-            label = mp_pset_label(),
+            label = mp_pset_label(status_id = ns("pre_opts_status")),
             choices = rv$pre_opts$pre_opts,
             selected = current$pre_opts,
             options = list(
@@ -240,7 +240,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("assemble_opts"),
-            label = mp_pset_label(),
+            label = mp_pset_label(status_id = ns("assemble_opts_status")),
             choices = rv$assemble_opts$assemble_opts,
             selected = current$assemble_opts,
             options = list(
@@ -521,7 +521,7 @@ blast_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("blast_opts"),
-            label = mp_pset_label(),
+            label = mp_pset_label(status_id = ns("blast_opts_status")),
             choices = rv$blast_opts$blast_opts,
             selected = current$blast_opts,
             options = list(

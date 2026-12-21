@@ -90,6 +90,9 @@ assemble_server <- function(id) {
       data = fetch_data(),
       updating = NULL
     )
+    mp_pset_name_check("pre_opts", input, output, rv)
+    mp_pset_name_check("assemble_opts", input, output, rv, strict = TRUE)
+    mp_pset_name_check("blast_opts", input, output, rv)
 
     # Date-range filter on "Last Updated" (time_stamp is epoch seconds). Empty
     # picker = no filter; end day is inclusive. Unlike the lock/state CSS filters
@@ -1035,6 +1038,12 @@ assemble_server <- function(id) {
     })
     ## Save Changes ----
     observeEvent(input$update_assemble_opts, ignoreInit = T, {
+      # the set name is used as a folder name
+      bad_name <- opts_name_problem(req(input$assemble_opts))
+      if (!is.null(bad_name)) {
+        mp_alert(title = "Invalid parameter set name", text = bad_name, type = "error")
+        return()
+      }
       ## Add to params table if new or editing ----
       if (input$edit_assemble_opts) {
         if (identical(input$assembler, "MapToRef") &&
