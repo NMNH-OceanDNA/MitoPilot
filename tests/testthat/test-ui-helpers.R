@@ -132,3 +132,26 @@ test_that("rt_link renders locked cells as text", {
   expect_false(grepl("mp-locked-cell", as.character(rt_link("x"))))
 })
 
+
+test_that("opts_name_problem flags characters unsafe in a set name", {
+  expect_null(opts_name_problem("GO_downsample-v1.2"))
+  expect_null(opts_name_problem(""))
+  expect_null(opts_name_problem(NULL))
+  expect_match(opts_name_problem("GO downsample"), "space")
+  expect_match(opts_name_problem("a/b$"), "/ \\$", fixed = FALSE)
+})
+
+test_that("mp_pset_name_check blocks new bad names, warns on saved ones", {
+  server <- function(input, output, session) {
+    rv <- shiny::reactiveValues(x_opts = data.frame(x_opts = c("default", "old set")))
+    res <- mp_pset_name_check("x_opts", input, output, rv)
+  }
+  shiny::testServer(server, {
+    session$setInputs(x_opts = "default")
+    expect_null(output$x_opts_status)
+    session$setInputs(x_opts = "new set")
+    expect_match(output$x_opts_status$html, "mp-fg-danger")
+    session$setInputs(x_opts = "old set")
+    expect_match(output$x_opts_status$html, "mp-fg-warning")
+  })
+})

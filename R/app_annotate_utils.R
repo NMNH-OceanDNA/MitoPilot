@@ -278,7 +278,7 @@ annotate_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("annotate_opts"),
-            label = mp_pset_label("assemblies"),
+            label = mp_pset_label("assemblies", status_id = ns("annotate_opts_status")),
             choices = rv$annotate_opts$annotate_opts,
             selected = current$annotate_opts,
             options = list(
@@ -607,7 +607,7 @@ curate_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("curate_opts"),
-            label = mp_pset_label("assemblies"),
+            label = mp_pset_label("assemblies", status_id = ns("curate_opts_status")),
             choices = rv$curate_opts$curate_opts,
             selected = current$curate_opts,
             options = list(
@@ -847,7 +847,7 @@ orf_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
           style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
           selectizeInput(
             ns("orf_opts"),
-            label = mp_pset_label("assemblies"),
+            label = mp_pset_label("assemblies", status_id = ns("orf_opts_status")),
             choices = rv$orf_opts$orf_opts,
             selected = current$orf_opts,
             options = list(

@@ -106,6 +106,9 @@ annotate_server <- function(id) {
       data = fetch_data(),
       updating = NULL
     )
+    mp_pset_name_check("annotate_opts", input, output, rv)
+    mp_pset_name_check("curate_opts", input, output, rv)
+    mp_pset_name_check("orf_opts", input, output, rv)
 
     # Refresh ----
     init("refresh_annotate")

@@ -79,13 +79,74 @@ mp_check_help <- function(box, ..., label = NULL) {
 
 #' "Parameter set name:" label with its help popover
 #' @param noun what the set applies to ("samples" or "assemblies").
+#' @param status_id namespaced output id for the live name check, see
+#'   `mp_pset_name_check()`.
 #' @noRd
-mp_pset_label <- function(noun = "samples") {
-  mp_help_label("Parameter set name:", mp_help_bullets(
-    paste0("A named, reusable set of options for the selected ", noun, "."),
-    "Tick Edit to change values. Type a new name to make a new set.",
-    paste0("Saving sets the selected ", noun, " to Ready to run.")
-  ))
+mp_pset_label <- function(noun = "samples", status_id = NULL) {
+  shiny::tagList(
+    mp_help_label("Parameter set name:", mp_help_bullets(
+      paste0("A named, reusable set of options for the selected ", noun, "."),
+      "Tick Edit to change values. Type a new name to make a new set.",
+      "Names use letters, numbers, dots, underscores, and hyphens only.",
+      paste0("Saving sets the selected ", noun, " to Ready to run.")
+    )),
+    if (!is.null(status_id)) shiny::uiOutput(status_id)
+  )
+}
+
+#' Check a parameter set name
+#' @return NULL when the name is fine, otherwise a message naming the
+#'   characters that are not allowed.
+#' @noRd
+opts_name_problem <- function(name) {
+  if (length(name) != 1 || is.na(name) || !nzchar(name)) return(NULL)
+  bad <- unique(strsplit(gsub("[A-Za-z0-9._-]", "", name), "")[[1]])
+  if (!length(bad)) return(NULL)
+  bad[grepl("\\s", bad)] <- "space"
+  paste0(
+    "Invalid character in name: ", paste(unique(bad), collapse = " "),
+    ". Use only letters, numbers, dots, underscores, and hyphens."
+  )
+}
+
+#' Green/amber/red status line shown beside an input
+#' @param res list with `message` and `level` ("ok", "warn", "error"), or `ok`.
+#' @noRd
+render_hdr_status <- function(res) {
+  style_for <- switch(
+    res$level %||% if (isTRUE(res$ok)) "ok" else "error",
+    ok    = list(cls = "mp-fg-success", ic = "circle-check"),
+    warn  = list(cls = "mp-fg-warning", ic = "triangle-exclamation"),
+    error = list(cls = "mp-fg-danger", ic = "circle-xmark")
+  )
+  shiny::span(
+    class = style_for$cls,
+    style = "font-size: var(--mp-fs-meta);",
+    shiny::icon(style_for$ic), " ", res$message
+  )
+}
+
+#' Live check of a parameter set name, call once per set in a module server
+#'
+#' Shows a status line under the name box and disables Save for a bad name.
+#' A bad name already saved in the project only warns, unless `strict`.
+#' @param key the set, e.g. "assemble_opts"; also its input id and `rv` table.
+#' @param strict block bad names even when already saved (name is a folder).
+#' @noRd
+mp_pset_name_check <- function(key, input, output, rv, strict = FALSE) {
+  res <- shiny::reactive({
+    msg <- opts_name_problem(input[[key]])
+    if (is.null(msg)) return(NULL)
+    saved <- !strict && input[[key]] %in% rv[[key]][[key]]
+    list(level = if (saved) "warn" else "error", message = msg)
+  })
+  output[[paste0(key, "_status")]] <- shiny::renderUI({
+    if (!is.null(res())) render_hdr_status(res())
+  })
+  shiny::observe({
+    shinyjs::toggleState(paste0("update_", key),
+                         condition = !identical(res()$level, "error"))
+  })
 }
 
 #' A field or column label with a help popover beside it

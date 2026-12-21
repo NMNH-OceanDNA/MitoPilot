@@ -898,22 +898,6 @@ export_server <- function(id) {
     hdr_main <- shiny::debounce(reactive(input$fasta_header), 400)
     hdr_gene <- shiny::debounce(reactive(input$fasta_header_gene), 400)
 
-    # Render a green/amber/red status line beneath a header textarea.
-    # level: "ok" (green), "warn" (amber, non-blocking), "error" (red, blocks).
-    render_hdr_status <- function(res) {
-      style_for <- switch(
-        res$level %||% if (isTRUE(res$ok)) "ok" else "error",
-        ok    = list(cls = "mp-fg-success", ic = "circle-check"),
-        warn  = list(cls = "mp-fg-warning", ic = "triangle-exclamation"),
-        error = list(cls = "mp-fg-danger", ic = "circle-xmark")
-      )
-      span(
-        class = style_for$cls,
-        style = "font-size: var(--mp-fs-meta);",
-        shiny::icon(style_for$ic), " ", res$message
-      )
-    }
-
     # NMNH values per sample of the chosen group, from nmnh_resolve()
     nmnh_res <- reactiveVal(NULL)
     with_nmnh <- function(d) {
