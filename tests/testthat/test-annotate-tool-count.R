@@ -73,4 +73,5 @@ test_that("Annotate CSV drops toolGenes always and toolCount outside user-annota
   expect_true(all(c("toolGenes", "toolCount") %in% annotate_csv_drop(FALSE)))
   expect_true("toolGenes" %in% annotate_csv_drop(TRUE))
   expect_false("toolCount" %in% annotate_csv_drop(TRUE))
+  expect_true("auto_n" %in% annotate_csv_drop(FALSE))
 })

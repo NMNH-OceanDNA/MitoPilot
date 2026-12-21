@@ -21,7 +21,7 @@ test_that("new databases carry the auto columns and table", {
   expect_true(all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")))
   expect_true("auto_candidates" %in% DBI::dbListTables(con))
   expect_equal(DBI::dbListFields(con, "auto_candidates"),
-               c("ID", "assemble_opts", "block", "status", "notes", "time_stamp"))
+               c("ID", "assemble_opts", "block", "status", "notes", "time_stamp", "keep"))
   expect_true("auto_shape" %in% DBI::dbListFields(con, "assemble_opts"))
   expect_true("auto_checks" %in% DBI::dbListTables(con))
   expect_length(schema_gaps(con), 0L)
@@ -397,18 +397,19 @@ test_that("the GenBank panel has its own picker and follows the chosen reference
   suppressWarnings(shiny::testServer(assemble_server, args = list(id = "a"), session = ms, {
     session$flushReact()
     session$setInputs(compare_pick = which(filtered_data()$ID == "S2"))
+    cmp <- environment(auto_compare_open)
     html <- as.character(output$auto_cmp_detail$html)
     expect_match(html, "a-auto_r_show_1")
     expect_match(html, "a-auto_ref_canvas")
-    expect_equal(unname(auto_r_refs()), c("ACCS", "ACCX"))
-    expect_match(names(auto_r_refs())[1], "2 of 3 contigs aligned")
-    expect_equal(auto_r_acc(), "ACCS")
+    expect_equal(unname(cmp$auto_r_refs()), c("ACCS", "ACCX"))
+    expect_match(names(cmp$auto_r_refs())[1], "2 of 3 contigs aligned")
+    expect_equal(cmp$auto_r_acc(), "ACCS")
     session$setInputs(auto_ref = "ACCX")
-    expect_equal(auto_r_acc(), "ACCX")
+    expect_equal(cmp$auto_r_acc(), "ACCX")
     session$setInputs(auto_r_show_1 = FALSE)
-    expect_equal(unique(auto_r_shown()$set), "mf")
-    expect_equal(auto_r_acc(), "ACCS")
-    expect_equal(sort(unique(auto_x_shown()$set)), c("default", "mf"))
+    expect_equal(unique(cmp$auto_r_shown()$set), "mf")
+    expect_equal(cmp$auto_r_acc(), "ACCS")
+    expect_equal(sort(unique(cmp$auto_x_shown()$set)), c("default", "mf"))
   }))
 })
 
@@ -471,7 +472,7 @@ test_that("compare window builds from a summary", {
   expect_match(html, "Expected topology")
   expect_match(html, "x-auto_cmp_tbl")
   expect_match(html, "x-auto_cmp_detail")
-  tbl <- as.character(htmltools::as.tags(auto_compare_table(s, ses)))
+  tbl <- as.character(htmltools::as.tags(auto_compare_table(s, session = ses)))
   expect_match(tbl, "Recommended")
   expect_match(tbl, "polyline")
   expect_match(tbl, "Length (vs BLAST hit)", fixed = TRUE)
@@ -605,17 +606,6 @@ test_that("auto_table_actions swaps the row buttons only for finished unpicked A
   expect_equal(out$assemble_notes, c("note", "Multi: 2 results, pick one", "", "failed"))
 })
 
-# The SQL text of a Groovy `params.<name> = '...' + "..." + ...` assignment
-nf_sql <- function(module, name) {
-  nf <- readLines(app_sys("nextflow", "modules", module), warn = FALSE)
-  i <- grep(paste0("^params\\.", name, "\\s*="), nf)
-  j <- i
-  while (grepl("\\+\\s*$", nf[j]) || grepl("^\\s*//", nf[j])) j <- j + 1
-  body <- nf[i:j][!grepl("^\\s*//", nf[i:j])]
-  lit <- unlist(regmatches(body, gregexpr("'[^']*'|\"[^\"]*\"", body)))
-  paste(substr(lit, 2, nchar(lit) - 1), collapse = "")
-}
-
 test_that("the Auto member query is built from the start of sqlRead", {
   rd <- nf_sql("assemble_workflow.nf", "sqlRead")
   expect_true(startsWith(rd, "SELECT a.ID, a.assemble_opts,"))
@@ -623,14 +613,11 @@ test_that("the Auto member query is built from the start of sqlRead", {
   expect_match(src, ".replace('SELECT a.ID, a.assemble_opts,', 'SELECT a.ID, opts.assemble_opts,')", fixed = TRUE)
 })
 
-test_that("annotation never admits an unpicked Auto sample, with or without the Auto columns", {
+test_that("annotation admits locked samples, picked or not, with or without the Auto columns", {
   q <- nf_sql("annotate_workflow.nf", "sqlRead")
-  expect_match(q, "auto_set IS NOT NULL AND auto_pick IS NULL", fixed = TRUE)
   f <- auto_pick_db(withr::local_tempdir())
   on.exit(DBI::dbDisconnect(f$con))
   DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1")
-  expect_setequal(unique(DBI::dbGetQuery(f$con, q)$ID), "S1")
-  DBI::dbExecute(f$con, "UPDATE assemble SET auto_pick = 'default' WHERE ID = 'S2'")
   expect_setequal(unique(DBI::dbGetQuery(f$con, q)$ID), c("S1", "S2"))
   # user-assembly projects carry no Auto columns
   DBI::dbExecute(f$con, "UPDATE assemble SET auto_pick = NULL")
@@ -1029,4 +1016,17 @@ test_that("assembly_files lists a sample's output files by parameter set, named 
   expect_false("ref.json" %in% f$file)
   expect_true(all(file.exists(f$path)))
   expect_equal(nrow(assembly_files(d, "nope")), 0L)
+})
+
+test_that("stale_assemble_dirs reads an unpicked sample's files from each method's folder", {
+  f <- auto_pick_db(withr::local_tempdir())
+  on.exit(DBI::dbDisconnect(f$con))
+  DBI::dbExecute(f$con, "UPDATE assemble SET assemble_lock = 1")
+  expect_equal(nrow(stale_assemble_dirs(f$con, f$out, pending_only = FALSE)), 0L)
+  expect_equal(nrow(stale_assemble_dirs(f$con, f$out)), 0L)
+  file.remove(file.path(f$out, "S2", "assemble", "mf", "S2_assembly_201.fasta"))
+  s <- stale_assemble_dirs(f$con, f$out, pending_only = FALSE)
+  expect_equal(s$ID, "S2")
+  expect_equal(s$assemble_opts, "mf")
+  expect_equal(s$expected, file.path(f$out, "S2", "assemble", "mf"))
 })

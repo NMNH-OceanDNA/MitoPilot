@@ -123,8 +123,57 @@ auto_cross_blocks <- function(con, id) {
   la <- n[paste(x$path_a, x$scaffold_a)]
   lb <- n[paste(x$path_b, x$scaffold_b)]
   x <- x[!is.na(la) & !is.na(lb) & la == x$len_a & lb == x$len_b, , drop = FALSE]
+  f <- auto_rows_fresh(con, id, "auto_cross")
+  stale <- paste(f$path, f$scaffold)[!f$fresh]
+  x <- x[!paste(x$path_a, x$scaffold_a) %in% stale & !paste(x$path_b, x$scaffold_b) %in% stale, , drop = FALSE]
   rownames(x) <- NULL
+  attr(x, "stale") <- stale
   x
+}
+
+# Per contig: whether its saved rows in `tab` (auto_checks or auto_cross) are at least
+# as new as its sequence. No rows or no stamp counts as fresh.
+auto_rows_fresh <- function(con, id, tab = "auto_checks") {
+  a <- DBI::dbGetQuery(con, "SELECT path, scaffold, time_stamp FROM assemblies WHERE ID = ? AND path > 0
+                             ORDER BY path, scaffold", params = list(id))
+  r <- if (!DBI::dbExistsTable(con, tab)) {
+    data.frame(path = integer(0), scaffold = integer(0), ts = numeric(0))
+  } else if (tab == "auto_cross") {
+    DBI::dbGetQuery(con, "SELECT path, scaffold, MIN(time_stamp) AS ts FROM (
+                            SELECT path_a AS path, scaffold_a AS scaffold, time_stamp FROM auto_cross WHERE ID = ?
+                            UNION ALL SELECT path_b, scaffold_b, time_stamp FROM auto_cross WHERE ID = ?)
+                          GROUP BY path, scaffold", params = list(id, id))
+  } else {
+    DBI::dbGetQuery(con, "SELECT path, scaffold, time_stamp AS ts FROM auto_checks WHERE ID = ?", params = list(id))
+  }
+  k <- match(paste(a$path, a$scaffold), paste(r$path, r$scaffold))
+  ts <- r$ts[k]
+  fresh <- is.na(ts) | is.na(a$time_stamp) | ts >= a$time_stamp
+  if (tab == "auto_cross" && DBI::dbExistsTable(con, tab)) {
+    # A contig with no comparison rows was left out of the last comparison unless its
+    # sequence dates from that same run (newest row stamp, or newest sequence if no rows)
+    ref <- suppressWarnings(max(if (nrow(r)) r$ts else a$time_stamp, na.rm = TRUE))
+    fresh[is.na(k) & !is.na(a$time_stamp) & is.finite(ref) & a$time_stamp != ref] <- FALSE
+  }
+  data.frame(path = a$path, scaffold = a$scaffold, fresh = fresh)
+}
+
+# After an ignore edit in one method: its saved comparisons go stale. Its contigs' checks
+# depend only on their own sequence, depth and reference, which the edit leaves alone, so
+# checks that were current stay current.
+auto_method_edited <- function(con, id, block) {
+  now <- as.integer(Sys.time())
+  f <- auto_rows_fresh(con, id)
+  keep <- f[f$fresh & f$path %/% 100 == block, , drop = FALSE]
+  DBI::dbExecute(con, "UPDATE assemblies SET time_stamp = ? WHERE ID = ? AND path > 0 AND path / 100 = ?",
+                 params = list(now, id, as.integer(block)))
+  if (DBI::dbExistsTable(con, "auto_checks")) {
+    for (i in seq_len(nrow(keep))) {
+      DBI::dbExecute(con, "UPDATE auto_checks SET time_stamp = ? WHERE ID = ? AND path = ? AND scaffold = ?",
+                     params = list(now, id, keep$path[i], keep$scaffold[i]))
+    }
+  }
+  invisible()
 }
 
 auto_cross_pairs <- function(blk) {
@@ -453,6 +502,8 @@ auto_cross_repeats <- function(con, id, path, scaffold, seq, circular) {
   if (!DBI::dbExistsTable(con, "auto_checks")) return(rep(list(list()), length(path)))
   chk <- DBI::dbGetQuery(con, "SELECT path, scaffold, repeat_blocks FROM auto_checks WHERE ID = ?", params = list(id))
   s <- chk$repeat_blocks[match(paste(path, scaffold), paste(chk$path, chk$scaffold))]
+  f <- auto_rows_fresh(con, id)
+  s[paste(path, scaffold) %in% paste(f$path, f$scaffold)[!f$fresh]] <- NA
   lapply(seq_along(s), function(i) {
     if (is.na(s[i]) || !nzchar(s[i])) return(list())
     b <- lapply(strsplit(strsplit(s[i], ";", fixed = TRUE)[[1]], "-", fixed = TRUE), as.integer)
@@ -490,6 +541,8 @@ auto_cross_notes <- function(con, id, s) {
   asm <- auto_cross_asm(con, id)
   asm <- asm[asm$ignore %in% 0, , drop = FALSE]
   use <- auto_cross_use(s)
+  old <- paste(asm$path, asm$scaffold) %in% attr(blocks, "stale")
+  use <- use[!s$path[use] %in% asm$path[old]]
   shown <- opts_shown(s$set, s$assembler)
   res_pieces <- function(i) auto_cross_pieces(asm[asm$path == s$path[i], , drop = FALSE], s$set[i])
   for (i in use) {
@@ -514,21 +567,27 @@ auto_cross_notes <- function(con, id, s) {
   out
 }
 
-auto_cross_payload <- function(con, id, shown, guide = NULL, version = 0L) {
+auto_cross_payload <- function(con, id, shown, guide = NULL, version = 0L, annotated = FALSE) {
   blocks <- auto_cross_blocks(con, id)
-  if (!nrow(blocks)) return(NULL)
+  stale <- attr(blocks, "stale")
+  if (!nrow(blocks) && !length(stale)) return(NULL)
   asm <- auto_cross_asm(con, id)
   a <- asm[match(paste(shown$path, shown$scaffold), paste(asm$path, asm$scaffold)), , drop = FALSE]
   p <- auto_cross_pieces(a, shown$set)
   keys <- p$key
-  if (!length(guide) || !guide %in% keys) guide <- keys[1]
+  old <- paste(p$path, p$scaffold) %in% stale
+  if (!length(guide) || !guide %in% keys) guide <- c(keys[!old], keys)[1]
+  d <- data.frame(kind = character(0), col1 = integer(0), col2 = integer(0), size = integer(0),
+                  has = character(0), lacks = character(0))
   if (!nrow(p)) {
-    d <- data.frame(kind = character(0), col1 = integer(0), col2 = integer(0), size = integer(0),
-                    has = character(0), lacks = character(0))
     return(list(version = version, ncol = 0L, cls = "", guide = guide, rows = list(), ribbons = list(), diffs = d))
   }
   lay <- auto_cross_layout(blocks, p, match(guide, keys))
-  d <- auto_cross_diffs(lay, p)
+  if (any(!old)) {
+    d <- auto_cross_diffs(list(rows = lay$rows[!old, , drop = FALSE], ncol = lay$ncol), p[!old, , drop = FALSE])
+  } else {
+    attr(d, "cls") <- strrep("0", lay$ncol)
+  }
   meth <- unique(p$method)
   o <- DBI::dbGetQuery(con, "SELECT assemble_opts, assembler FROM assemble_opts")
   nm <- stats::setNames(opts_shown(meth, o$assembler[match(meth, o$assemble_opts)]), meth)
@@ -558,10 +617,12 @@ auto_cross_payload <- function(con, id, shown, guide = NULL, version = 0L) {
   r <- lay$rows
   rows <- lapply(seq_len(nrow(p)), function(j) {
     dp <- auto_cross_depth(a$depth[j])
-    list(key = keys[j], label = lab[j], method = match(p$method[j], meth) - 1L, length = nchar(p$sequence[j]),
-         circular = p$circular[j], aligned = r$aligned[j], start = r$start[j], dir = r$dir[j],
-         placed = r$placed[j], repeats = reps[[j]], depth = dp$depth, depthBin = dp$bin)
+    c(list(key = keys[j], label = lab[j], method = match(p$method[j], meth) - 1L, length = nchar(p$sequence[j]),
+           circular = p$circular[j], aligned = r$aligned[j], start = r$start[j], dir = r$dir[j],
+           placed = r$placed[j] && !old[j], repeats = reps[[j]], depth = dp$depth, depthBin = dp$bin),
+      if (old[j]) list(note = "comparison not available until the sample is run again"))
   })
+  if (annotated) rows <- auto_rows_genes(con, id, rows)
   rb <- lay$ribbons
   ribbons <- lapply(seq_len(nrow(rb)), function(k) {
     list(a = match(rb$key_a[k], keys) - 1L, c1a = rb$col1_a[k], c2a = rb$col2_a[k],

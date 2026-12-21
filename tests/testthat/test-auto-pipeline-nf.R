@@ -123,7 +123,8 @@ test_that("multi-method checks run per unit and are written in one transaction",
   expect_length(gregexpr("conn.commit()", w, fixed = TRUE)[[1]], 1L)
   expect_match(nf, "params.sqlDeleteAutoAlignment = 'DELETE FROM blast_ref_alignment WHERE ID = ? AND path = ? AND scaffold = ?'",
                fixed = TRUE)
-  expect_match(w, "([[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row]] +", fixed = TRUE)
+  expect_match(w, "((own_aln ? [[params.sqlDeleteAutoAlignment, key[0..2]]] : []) + [[params.sqlWriteAutoChecks, check_row]] +",
+               fixed = TRUE)
   expect_false(grepl("assemble_switch", nf, fixed = TRUE))
 })
 
@@ -225,6 +226,14 @@ test_that("main.nf compares the multi-method results without waiting on GenBank 
 test_that("the comparison steps sort after the checks on the progress board", {
   o <- MITOPILOT_PROCESS_ORDER
   expect_identical(o[match("write_auto_checks", o) + 1:2], c("auto_cross", "write_auto_cross"))
+})
+
+test_that("the Annotate run's checks, comparison, and failed-marking steps sort last on the progress board", {
+  new <- c("auto_checks_annotated", "write_auto_checks_annotated", "auto_cross_annotated",
+           "write_auto_cross_annotated", "write_failed_units")
+  o <- MITOPILOT_PROCESS_ORDER
+  expect_identical(o[match("blast_ref_align", o) + 1:5], new)
+  for (n in new) expect_identical(resolve_process_name(paste0("WF2:", n)), n)
 })
 
 test_that("the run's end picks identical single-contig results, and only those", {

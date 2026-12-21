@@ -952,24 +952,120 @@ refresh_assemble_summary <- function(con, id) {
 #'
 #' @param s [auto_candidates_summary()] of the sample
 #' @param id sample ID
+#' @param annotated TRUE in Annotate: the results are annotated
 #' @param session current shiny session
 #'
 #' @noRd
-auto_compare_modal <- function(s, id, shape = "circular", taxon = "NA", session = getDefaultReactiveDomain()) {
+auto_compare_modal <- function(s, id, shape = "circular", taxon = "NA", annotated = FALSE,
+                               session = getDefaultReactiveDomain()) {
   ns <- session$ns
   h <- auto_compare_help()
   showModal(modalDialog(
     title = mp_modal_title(paste("Compare and pick:", id), subtitle = paste("Taxon:", taxon)),
     size = "xl",
-    p("Review results of different assembly methods, select one to use for annotation and export."),
+    p(if (annotated) "Review each method's assembly and annotation, then select one to keep for editing and export."
+      else "Review results of different assembly methods, select one to use for annotation and export.",
+      if (annotated) mp_help_tip(h$annot_cols, label = "the annotation columns")),
     radioButtons(ns("auto_shape"), mp_help_label("Expected topology:", h$shape),
                  c(Circular = "circular", Linear = "linear"), selected = shape, inline = TRUE),
     reactable::reactableOutput(ns("auto_cmp_tbl")),
+    if (!annotated) uiOutput(ns("auto_keep_ui")),
+    if (annotated) auto_gene_panel_ui(ns),
     uiOutput(ns("auto_cross")),
     uiOutput(ns("auto_cmp_detail")),
     files_on_disk_ui(ns("auto_files")),
     footer = mp_footer(dismiss = "Close")
   ))
+}
+
+# "Annotations side by side" section of the Annotate compare window
+auto_gene_panel_ui <- function(ns) {
+  tags$details(
+    `data-mp-panel` = "auto-genes", class = "mp-cross",
+    tags$summary("Annotations side by side"),
+    uiOutput(ns("auto_gt_ctrl")),
+    reactable::reactableOutput(ns("auto_gt_tbl"))
+  )
+}
+
+auto_gene_controls <- function(ns, n) {
+  div(class = "mp-seqview-controls",
+      shinyWidgets::radioGroupButtons(ns("auto_gt_mode"), NULL, size = "sm", selected = "diff",
+                                      choices = stats::setNames(c("diff", "all"),
+                                                                c("Differences only", paste0("All genes (", n, ")")))),
+      shinyWidgets::checkboxGroupButtons(ns("auto_gt_types"), NULL, size = "sm", choices = c("PCG", "rRNA", "tRNA"),
+                                         selected = c("PCG", "rRNA", "tRNA"), checkIcon = list(yes = icon("check"))),
+      mp_help_tip(auto_compare_help()$side_by_side, label = "Annotations side by side"))
+}
+
+# Side-by-side gene table ([auto_gene_table()] rows); shown: display names, named by set
+auto_gene_reactable <- function(t, shown, empty = "No differences between the methods.", ns = NULL) {
+  sets <- names(shown)
+  set_col <- function(s) {
+    cls <- t[[paste0(s, "__cls")]]
+    colDef(
+      name = shown[[s]], minWidth = 150, align = "center", headerClass = "mp-gt-col",
+      class = function(value, index) paste("mp-gt-col", if (nzchar(cls[index])) paste0("mp-gt-", cls[index])),
+      cell = function(value, index) {
+        x <- strsplit(value, "; ", fixed = TRUE)[[1]]
+        if (x[1] %in% c("not found", "not annotated", "annotation failed")) return(tags$em(x[1]))
+        tagList(x[1], if (length(x) > 1) tags$span(class = "mp-gt-tag", paste(x[-1], collapse = "; "))
+                else if (!cls[index] %in% "bad") tags$i(class = "fas fa-check mp-gt-ok", `aria-hidden` = "true"))
+      }
+    )
+  }
+  d <- t[c("gene", "type", sets)]
+  cols <- c(list(gene = colDef(name = "Gene", minWidth = 90, style = list(fontWeight = 600)),
+                 type = colDef(name = "Type", width = 70)),
+            stats::setNames(lapply(sets, set_col), sets))
+  reactable::reactable(
+    d, columns = cols, compact = TRUE, sortable = FALSE, pagination = FALSE, onClick = "expand",
+    rowStyle = list(cursor = "pointer"), language = reactable::reactableLang(noData = empty),
+    details = function(index) auto_gene_detail(t$detail[[index]], shown, t$gene[index], t$type[index], ns, t$oid[index])
+  )
+}
+
+# Opened gene row: one line per method per copy or part, then the gene alignment (PCG, rRNA)
+auto_gene_detail <- function(d, shown, gene, type = NULL, ns = NULL, oid = NULL) {
+  parts <- stats::ave(d$part, d$set, d$copy, FUN = max)
+  copy <- paste0(d$copy, ifelse(parts > 1, paste0(", part ", d$part), ""))
+  num <- function(x) format(x, big.mark = ",", trim = TRUE)
+  head <- c("Method", "Copy", "Start", "End", "Length", "Strand", "Start codon", "Stop codon", "Warnings")
+  div(class = "mp-gt-open",
+      tags$table(class = "mp-gt-detail",
+                 tags$thead(tags$tr(lapply(head, tags$th))),
+                 tags$tbody(lapply(seq_len(nrow(d)), function(i) tags$tr(
+                   tags$td(shown[[d$set[i]]]), tags$td(copy[i]), tags$td(num(d$pos1[i])), tags$td(num(d$pos2[i])),
+                   tags$td(num(d$length[i])), tags$td(d$direction[i]), tags$td(d$start_codon[i]),
+                   tags$td(d$stop_codon[i]), tags$td(d$warnings[i]))))),
+      div(class = "mp-gene-slot", `data-gene` = gene,
+          if (!is.null(ns) && !is.null(oid) && isTRUE(type %in% c("PCG", "rRNA"))) uiOutput(ns(oid))))
+}
+
+# Gene alignment of an opened gene row: summary line, jump buttons, alignment with a Differences row.
+# res: auto_gene_align(); seqs: auto_gene_seqs(); wid: id of the box around the alignment
+auto_gene_align_ui <- function(res, seqs, wid) {
+  n <- res$n_diff
+  txt <- c(if (!is.na(n)) if (n > 0) paste0("Methods differ at ", n, " position", if (n != 1) "s")
+                          else if (length(seqs$skipped)) "No differences between the methods compared"
+                          else "Methods identical",
+           if (length(seqs$absent)) paste0("Not found in: ", paste(seqs$absent, collapse = ", ")),
+           if (length(seqs$skipped)) paste0("Not compared: ", paste(seqs$skipped, collapse = ", ")))
+  if (!length(txt)) txt <- "Only one method has this gene"
+  len <- Biostrings::width(res$aln)[1]
+  d <- res$diffs
+  jump <- lapply(utils::head(seq_len(nrow(d)), 20), function(i) {
+    tags$button(type = "button", class = "btn btn-default btn-xs mp-gene-jump", d$label[i],
+                onclick = sprintf("mpMsaScrollToCol(document.getElementById('%s'), %d, %d)", wid, d$from[i], len))
+  })
+  aln <- Biostrings::AAStringSet(c(Differences = res$marker, as.character(res$aln)))
+  div(class = "mp-gene-aln",
+      div(class = "mp-gene-aln-head", tags$strong(paste(txt, collapse = ". ")), jump,
+          if (nrow(d) > 20) tags$span(class = "text-muted", paste0("+", nrow(d) - 20, " more"))),
+      div(id = wid, class = "mp-msa-box", msaR::msaR(
+        aln, overviewbox = FALSE, seqlogo = FALSE, menu = FALSE, conservation = TRUE, labelNameLength = 200,
+        colorscheme = if (identical(seqs$kind, "nucleotide")) "nucleotide" else "zappo", rowheight = 20,
+        alignmentHeight = min(20 + length(aln) * 20, 200), width = "100%", height = "100%")))
 }
 
 auto_spark_svg <- function(v, w = 80, h = 18) {
@@ -980,8 +1076,31 @@ auto_spark_svg <- function(v, w = 80, h = 18) {
           w, h, w, h, paste(sprintf("%.1f,%.1f", seq(0, w, length.out = length(v)), y), collapse = " "))
 }
 
-auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
+# Save button and status line under the Assemble compare table; keep: auto_keep_state()
+auto_keep_ui <- function(ns, keep) {
+  js <- sprintf(paste0("Shiny.setInputValue('%s', Array.prototype.map.call(document.querySelectorAll(",
+                       "'#%s input.mp-auto-keep:checked'), function(x) { return x.value; }).join(','), ",
+                       "{priority: 'event'})"), ns("auto_keep_save"), ns("auto_cmp_tbl"))
+  div(style = "display: flex; align-items: center; gap: 12px; margin: 8px 0;",
+      if (!keep$locked) tags$button(type = "button", class = "btn btn-default btn-sm", onclick = js,
+                                    "Keep ticked methods for annotation"),
+      tags$span(class = "text-muted",
+                if (keep$saved) paste0("Kept for annotation: ", keep$n_kept, " of ", nrow(keep$methods), " methods")
+                else if (isTRUE(keep$cleared)) "Choice cleared by an edit in the details window. Choose and save it again."
+                else "No choice saved yet"))
+}
+
+# Method mode of the assembly details window: one method's rows, and its folder
+auto_details_rows <- function(rows, block) rows[rows$path %/% 100 == block, , drop = FALSE]
+auto_details_set <- function(con, id, block) {
+  DBI::dbGetQuery(con, "SELECT assemble_opts FROM auto_candidates WHERE ID = ? AND block = ?",
+                  params = list(id, as.integer(block)))$assemble_opts[1]
+}
+
+# keep: auto_keep_state() in the Assemble window, adds the "Keep for annotation" tick boxes and Details buttons
+auto_compare_table <- function(s, annotated = FALSE, keep = NULL, session = getDefaultReactiveDomain()) {
   ok <- s$status == "ok"
+  can <- if (annotated) ok & s$annot_status %in% "done" else ok
   d <- data.frame(
     set = opts_shown(s$set, s$assembler),
     assembler = s$assembler,
@@ -1004,35 +1123,94 @@ auto_compare_table <- function(s, session = getDefaultReactiveDomain()) {
     error = ifelse(is.na(s$error), NA, sprintf("%.1f%%", s$error)),
     cross = s$cross,
     notes = s$notes,
-    use = ifelse(ok, sprintf(paste0(
+    use = ifelse(can, sprintf(paste0(
       "<button type='button' class='btn btn-xs %s' title='Keep this result for the sample' data-set='%s' ",
       "onclick='event.stopPropagation(); Shiny.setInputValue(\"%s\", this.dataset.set, {priority: \"event\"})'>",
       "<i class='fas fa-check' aria-hidden='true' style='margin-right: 4px;'></i>Select this method</button>%s"
     ), ifelse(s$suggested, "btn-primary", "btn-default"), mp_js_attr(s$set), session$ns("auto_use"),
-    ifelse(s$suggested, "<div class='mp-auto-rec' title='The result the checks rate best'>Recommended</div>", "")), NA_character_),
+    ifelse(s$suggested, "<div class='mp-auto-rec' title='The result the checks rate best'>Recommended</div>", "")),
+    ifelse(annotated & ok, sprintf("<span class='text-muted'>%s</span>",
+                                   ifelse(s$annot_status %in% "failed", "Annotation failed", "Not annotated")),
+           NA_character_)),
     key = s$set
   )
-  d <- d[c("use", setdiff(names(d), "use"))]
-  reactable::reactable(
-    d, compact = TRUE, sortable = FALSE, resizable = TRUE,
-    columns = list(
-      use = colDef(name = "", html = TRUE, width = 150, align = "center"),
-      set = colDef(name = "Option set", minWidth = 120),
-      assembler = colDef(name = "Assembler"),
-      shape = colDef(name = "Topology"),
-      paths = colDef(name = mp_col_name("paths"), header = mp_col_header("paths"), width = 80, align = "center"),
-      scaffolds = colDef(name = mp_col_name("scaffolds"), header = mp_col_header("scaffolds"), width = 100, align = "center"),
-      length_note = colDef(name = "Length (vs BLAST hit)", html = TRUE, minWidth = 230),
-      blast_hit = colDef(name = mp_col_name("blast_species"), minWidth = 160),
-      pident = colDef(name = mp_col_name("blast_pident"), width = 90, align = "center"),
-      qcovs = colDef(name = mp_col_name("blast_qcovs"), width = 95, align = "center"),
-      lineage = colDef(name = mp_col_name("blast_lineage"), minWidth = 260),
-      repeats = colDef(name = "Repeats", width = 80),
-      depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
-      error = colDef(name = "Error", width = 70, align = "center"),
-      cross = colDef(name = "Compared with other results", minWidth = 220),
-      notes = colDef(name = "Notes", minWidth = 220),
-      key = colDef(show = FALSE)
+  if (!is.null(keep)) {
+    k <- keep$methods[match(s$set, keep$methods$assemble_opts), , drop = FALSE]
+    d$keep <- sprintf("<label style='font-weight: normal;'><input type='checkbox' class='mp-auto-keep' value='%d'%s%s>%s</label>",
+                      k$block, ifelse(k$ticked %in% TRUE, " checked", ""),
+                      ifelse(!k$can_keep %in% TRUE | keep$locked, " disabled", ""),
+                      ifelse(!is.na(k$reason) & nzchar(k$reason), paste0(" <span class='text-muted'>", k$reason, "</span>"), ""))
+    if (!keep$locked) d$details <- ifelse(s$has_contigs %in% TRUE, sprintf(paste0(
+      "<button type='button' class='icon-bttn-text grow' title='Open the details window for this method' aria-label='Details' ",
+      "onclick='event.stopPropagation(); Shiny.setInputValue(\"%s\", %d, {priority: \"event\"})'>",
+      "<i class='fas fa-square-arrow-up-right' aria-hidden='true'></i></button>"), session$ns("auto_details"), k$block), NA_character_)
+  }
+  d <- d[c("use", intersect("keep", names(d)), setdiff(names(d), c("use", "keep", "details")), intersect("details", names(d)))]
+  cols <- list(
+    use = colDef(name = "", html = TRUE, width = 150, align = "center"),
+    set = colDef(name = "Option set", minWidth = 120),
+    assembler = colDef(name = "Assembler"),
+    shape = colDef(name = "Topology"),
+    paths = colDef(name = mp_col_name("paths"), header = mp_col_header("paths"), width = 80, align = "center"),
+    scaffolds = colDef(name = mp_col_name("scaffolds"), header = mp_col_header("scaffolds"), width = 100, align = "center"),
+    length_note = colDef(name = "Length (vs BLAST hit)", html = TRUE, minWidth = 230),
+    blast_hit = colDef(name = mp_col_name("blast_species"), minWidth = 160),
+    pident = colDef(name = mp_col_name("blast_pident"), width = 90, align = "center"),
+    qcovs = colDef(name = mp_col_name("blast_qcovs"), width = 95, align = "center"),
+    lineage = colDef(name = mp_col_name("blast_lineage"), minWidth = 260),
+    repeats = colDef(name = "Repeats", width = 80),
+    depth = colDef(name = "Depth", html = TRUE, minWidth = 130),
+    error = colDef(name = "Error", width = 70, align = "center"),
+    cross = colDef(name = "Compared with other results", minWidth = 220),
+    notes = colDef(name = "Notes", minWidth = 220),
+    key = colDef(show = FALSE)
+  )
+  if (!is.null(keep)) {
+    cols$keep <- colDef(name = "Keep for annotation", header = rt_header("Keep for annotation", auto_compare_help()$keep),
+                        html = TRUE, minWidth = 160, align = "center")
+    if (!keep$locked) cols$details <- colDef(name = "Details", html = TRUE, width = 70, align = "center", sticky = "right",
+                                             class = "mp-actions-sticky mp-sticky-edge", headerClass = "mp-actions-sticky mp-sticky-edge")
+  }
+  if (annotated) {
+    a <- auto_compare_annot_cols(s)
+    k <- seq_len(match("length_note", names(d)))
+    d <- cbind(d[k], a$data, d[-k])
+    cols <- c(cols, a$cols)
+  }
+  reactable::reactable(d, compact = TRUE, sortable = FALSE, resizable = TRUE, columns = cols,
+                       pagination = is.null(keep))
+}
+
+# Annotation columns of the compare table; cells worse than the best annotated row are tinted
+auto_compare_annot_cols <- function(s) {
+  done <- s$annot_status %in% "done"
+  genes <- function(txt, n) {
+    nm <- lapply(strsplit(ifelse(is.na(txt), "", txt), "[;,]"), function(x) setdiff(trimws(x), ""))
+    out <- ifelse(n > 0 & n <= 3, vapply(nm, paste, "", collapse = ", "), as.character(n))
+    ifelse(done & !is.na(n), out, NA_character_)
+  }
+  num <- function(x) ifelse(done, x, NA_integer_)
+  worse <- function(n) {
+    best <- suppressWarnings(min(n[done], na.rm = TRUE))
+    done & !is.na(n) & n > best
+  }
+  tint <- function(n) {
+    w <- worse(n)
+    function(value, index) if (w[index]) "mp-cell-caution"
+  }
+  num_col <- function(name, ...) colDef(name = name, width = 75, align = "center", ...)
+  list(
+    data = data.frame(pcg = num(s$pcg), trna = num(s$trna), rrna = num(s$rrna),
+                      missing = genes(s$missing, s$n_missing), extra = genes(s$extra, s$n_extra),
+                      stops = genes(s$stop_genes, s$n_stops), warn = num(s$n_warn)),
+    cols = list(
+      pcg = num_col("PCGs"),
+      trna = num_col("tRNAs"),
+      rrna = num_col("rRNAs"),
+      missing = colDef(name = "Missing", minWidth = 85, align = "center", class = tint(s$n_missing)),
+      extra = colDef(name = "Extra", minWidth = 85, align = "center", class = tint(s$n_extra)),
+      stops = colDef(name = "Internal stops", minWidth = 85, align = "center", class = tint(s$n_stops)),
+      warn = colDef(name = "Warnings", width = 85, align = "center", class = tint(s$n_warn))
     )
   )
 }
@@ -1061,7 +1239,7 @@ auto_cross_controls <- function(ns, i, u, r, prefix = "auto_x") {
 }
 
 # "Alignment to GenBank reference" section: the chosen contigs lined up on one reference
-auto_ref_ui <- function(ns, units, s) {
+auto_ref_ui <- function(ns, units, s, genes = FALSE) {
   use <- auto_cross_use(s)
   if (!length(use)) return(NULL)
   btn <- function(action, label, icon = NULL, title = NULL) {
@@ -1084,6 +1262,7 @@ auto_ref_ui <- function(ns, units, s) {
         btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
                     title = "Show or hide read depth above each row", icon("chart-area"), "Coverage"),
+        if (genes) auto_genes_btn(),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "rep",
                     title = "Show or hide repeat brackets under each row", icon("repeat"), "Repeats"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "tip",
@@ -1095,6 +1274,11 @@ auto_ref_ui <- function(ns, units, s) {
         tags$div(id = ns("auto_ref_tip"), class = "mp-maptoref-tip", hidden = NA)),
     uiOutput(ns("auto_r_note"))
   )
+}
+
+auto_genes_btn <- function() {
+  tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "genes",
+              title = auto_compare_help()$genes, icon("dna"), "Genes")
 }
 
 # "Compare results with each other" section of the compare window
@@ -1111,7 +1295,7 @@ auto_cross_legend <- function(ref = FALSE) {
       item("depth", "Read depth"),
       tags$span("Blank: no sequence here"))
 }
-auto_cross_ui <- function(ns, units, s) {
+auto_cross_ui <- function(ns, units, s, genes = FALSE) {
   use <- auto_cross_use(s)
   if (!length(use)) return(NULL)
   title <- tags$summary("Compare results with each other")
@@ -1138,6 +1322,7 @@ auto_cross_ui <- function(ns, units, s) {
         btn("zoom_out", NULL, icon("magnifying-glass-minus"), "Zoom out"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "cov",
                     title = "Show or hide read depth above each row", icon("chart-area"), "Coverage"),
+        if (genes) auto_genes_btn(),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "rep",
                     title = "Show or hide repeat brackets under each row", icon("repeat"), "Repeats"),
         tags$button(type = "button", class = "btn btn-default active", `data-mpcross` = "tip",
@@ -1294,10 +1479,10 @@ assemble_state_modal <- function(ids, current = character(0),
 #' @noRd
 count_annotate_units <- function(con, ids) {
   out <- tryCatch(
-    dplyr::tbl(con, "assemblies") |>
-      dplyr::filter(ignore == 0 & ID %in% !!ids) |>
-      dplyr::count() |>
-      dplyr::pull(n),
+    DBI::dbGetQuery(con, paste0(
+      "SELECT COUNT(*) FROM assemblies a WHERE a.ignore = 0 AND ", auto_kept_sql("a"),
+      " AND a.ID IN (", paste(DBI::dbQuoteString(con, as.character(ids)), collapse = ","), ")"
+    ))[[1]],
     error = function(e) NA_integer_
   )
   if (length(out) != 1 || is.na(out)) NA_integer_ else as.integer(out)
@@ -1354,37 +1539,34 @@ assemble_lock_begin <- function(rv, rows, unit = "assembly",
     if (skipped) assemble_lock_finish(rv, session)
     return(invisible(NULL))
   }
-  unpicked <- auto_unpicked(session$userData$con, upd$ID)
+  carried <- auto_carry_ok(session$userData$con, upd$ID)
+  unpicked <- setdiff(auto_unpicked(session$userData$con, upd$ID), carried)
+  pick_msg <- NULL
   if (length(unpicked) > 0L) {
     upd <- upd |> dplyr::filter(!ID %in% unpicked)
-    mp_alert(
-      title = "Pick a result first",
-      text = paste0(
-        "Not locked: ", paste(unpicked, collapse = ", "), ". ",
-        if (length(unpicked) == 1L) "This sample" else "These samples",
-        " ran as multi-method, and no result has been picked yet. ",
-        "Use Compare and pick in the Assemble table, then lock."
-      ),
-      type = "warning", session = session
-    )
-    if (nrow(upd) == 0L) {
-      return(invisible(NULL))
-    }
+    pick_msg <- auto_lock_refusal(session$userData$con, unpicked)
   }
-  # Locking hands the sample to WF2, which rebuilds the published output path
-  # from assemble_opts. Samples whose output is not on disk are held back.
-  stale <- tryCatch(
+  stale <- if (nrow(upd) > 0L) tryCatch(
     stale_assemble_dirs(
       session$userData$con, session$userData$dir_out,
       ids = upd$ID, pending_only = FALSE
     ),
     error = function(e) NULL
   )
+  if (!is.null(pick_msg) && (is.null(stale) || nrow(stale) == 0L)) {
+    mp_alert(title = attr(pick_msg, "title"), text = pick_msg, type = "warning", session = session)
+    if (nrow(upd) == 0L) {
+      return(invisible(NULL))
+    }
+  }
+  # Locking hands the sample to WF2, which rebuilds the published output path
+  # from assemble_opts. Samples whose output is not on disk are held back.
   if (!is.null(stale) && nrow(stale) > 0L) {
     upd <- upd |> dplyr::filter(!ID %in% stale$ID)
     mp_alert(
       title = "Assembly output not found",
       text = shiny::tags$div(
+        if (!is.null(pick_msg)) shiny::tags$p(shiny::tags$b(paste0(attr(pick_msg, "title"), ". ")), pick_msg),
         shiny::tags$p(
           "These samples were not locked, because Annotation and Curation ",
           "would look for assembly output that is not on disk:"
@@ -1413,11 +1595,16 @@ assemble_lock_begin <- function(rv, rows, unit = "assembly",
   # toast counts only the rows whose value moved.
   changed <- upd |> dplyr::filter(!assemble_lock %in% 1)
   joins <- sum(changed$join_switch %in% 1, na.rm = TRUE)
-  units <- count_annotate_units(session$userData$con, changed$ID)
   apply_assemble_lock(rv, upd |> dplyr::select(ID, assemble_lock), 1, session)
+  # after the lock: a failed lock writes no choice; if this write fails, an unsaved choice
+  # stays NULL, which the rule already reads as every method kept (auto_kept with no choice)
+  auto_lock_keep(session$userData$con, intersect(carried, upd$ID))
+  units <- count_annotate_units(session$userData$con, changed$ID)
+  kept <- nrow(auto_kept(session$userData$con, intersect(carried, changed$ID)))
   if (nrow(changed) > 0L) {
     mp_toast(
-      assemble_lock_message(nrow(changed), units, unit, joins),
+      assemble_lock_message(nrow(changed), units, unit, joins,
+                            carried = sum(changed$ID %in% carried), kept = kept),
       type = "success", session = session
     )
   }
@@ -1478,10 +1665,11 @@ apply_assemble_lock <- function(rv, upd, lock, session = getDefaultReactiveDomai
 #'   annotation units that hands to the next step
 #' @param unit noun for one annotation unit
 #' @param n_joins how many queued scaffold joins the lock cleared
+#' @param carried,kept multi-method samples sent to Annotate unpicked, and their kept results
 #'
 #' @noRd
 assemble_lock_message <- function(n_samples, n_units, unit = "assembly",
-                                  n_joins = 0) {
+                                  n_joins = 0, carried = 0L, kept = 0L) {
   msg <- paste0(mp_n(n_samples, "sample"), " locked")
   if (!is.na(n_units)) {
     msg <- paste0(msg, " - ", mp_n(n_units, unit),
@@ -1491,6 +1679,10 @@ assemble_lock_message <- function(n_samples, n_units, unit = "assembly",
   if (n_joins > 0) {
     msg <- paste0(msg, " A queued scaffold join was cleared for ",
                   mp_n(n_joins, "sample"), ".")
+  }
+  if (carried > 0) {
+    msg <- paste0(msg, " ", mp_n(carried, "multi-method sample"), " went to Annotate with ",
+                  mp_n(kept, "kept result"), "; compare and pick there.")
   }
   msg
 }

@@ -15,7 +15,8 @@ MITOPILOT_PROCESS_ORDER <- c(
   "scaffold_join",
   # WF2 (Annotate)
   "annotate", "curate", "validate", "write_curated_result", "orf",
-  "blast_ref_align"
+  "blast_ref_align", "auto_checks_annotated", "write_auto_checks_annotated",
+  "auto_cross_annotated", "write_auto_cross_annotated", "write_failed_units"
 )
 
 # Resolve a Nextflow board token to its canonical leaf-process name, or NA when it
@@ -171,15 +172,7 @@ pipeline_server <- function(id) {
       if (session$userData$mode == "Annotate") {
         unit_label <- "assemblies"
         unit_noun <- "assembly"
-        samples <- dplyr::left_join(
-          dplyr::tbl(session$userData$con, "assemble"),
-          dplyr::tbl(session$userData$con, "annotate"),
-          by = "ID"
-        ) |>
-          dplyr::filter(assemble_lock == 1 &
-                          annotate_switch == 1) |>
-          dplyr::pull(ID)
-        samples <- samples[!samples %in% auto_unpicked(session$userData$con, samples)]
+        samples <- annotate_queued_ids(session$userData$con)
       }
       if (length(samples) == 0) {
         why_txt <- if (session$userData$mode == "Assemble") {
@@ -760,4 +753,13 @@ pipeline_server <- function(id) {
       removeModal()
     })
   })
+}
+
+# One ID per unit the next Annotate update runs
+annotate_queued_ids <- function(con) {
+  DBI::dbGetQuery(con, paste(
+    "SELECT a.ID FROM assemble b JOIN annotate a ON a.ID = b.ID",
+    "JOIN assemblies s ON s.ID = a.ID AND s.path = a.path AND s.scaffold = a.scaffold",
+    "WHERE b.assemble_lock = 1 AND a.annotate_switch = 1 AND s.ignore = 0 AND", auto_kept_sql("a")
+  ))$ID
 }

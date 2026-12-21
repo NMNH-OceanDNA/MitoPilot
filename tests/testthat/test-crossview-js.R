@@ -144,6 +144,18 @@ test_that("the tip names each row's own position and the difference kind", {
   expect_false(any(grepl("NaN|undefined", x)))
 })
 
+test_that("a left-out row's label tip gives its note, else not lined up", {
+  b <- cx_page()
+  p <- sub("placed:false, repeats:[]}", "placed:false, note:'comparison not available until the sample is run again', repeats:[]}",
+           cx_payload(), fixed = TRUE)
+  tip <- function(p) L(js(b, sprintf("(function(){ window.__handlers.mpcross(%s); window.mpcross.whole('cx-canvas');
+    var s = window.mpcross.state('cx-canvas');
+    return JSON.stringify(window.mpcross.tipAt('cx-canvas', 10, s.laneY[2] + s.barH / 2));})()", p)))
+  x <- tip(p)
+  expect_match(x, "comparison not available until the sample is run again"); expect_false(grepl("not lined up", x))
+  expect_match(tip(cx_payload()), "not lined up")
+})
+
 test_that("bars are coloured by row state", {
   b <- cx_page()
   r <- js(b, sprintf("(function(){ window.__handlers.mpcross(%s); window.mpcross.whole('cx-canvas');
@@ -188,4 +200,86 @@ test_that("a canvas replaced after the payload arrived is redrawn from the cache
   x <- L(js(b, "JSON.stringify(window.mpcross.state('cx-canvas'))"))
   expect_true(x$live); expect_equal(x$L, 400); expect_gt(x$height, 0)
   expect_equal(js(b, "parseInt(document.getElementById('cx-canvas').style.height, 10) > 0"), TRUE)
+})
+
+# Two rows with their own gene lanes; COX1 and ND1 overlap, so row g needs two sub-lanes.
+cx_genes <- function() {
+  p <- sub("start:1, dir:1, placed:true, repeats:[[390,410]]}",
+           paste0("start:1, dir:1, placed:true, repeats:[[390,410]], genes:[",
+                  "{a:10, b:100, name:'COX1', type:'PCG', bad:false, len:91},",
+                  "{a:50, b:150, name:'ND1', type:'PCG', bad:true, len:101},",
+                  "{a:200, b:260, name:'rrnL', type:'rRNA', bad:false, len:61}]}"), cx_payload(), fixed = TRUE)
+  p <- sub("start:1, dir:1, placed:true, repeats:[]},",
+           "start:1, dir:1, placed:true, repeats:[], genes:[{a:60, b:120, name:'trnA', type:'tRNA', bad:false, len:61}]},",
+           p, fixed = TRUE)
+  sub("version:1", "version:2", p, fixed = TRUE)
+}
+
+test_that("rows with genes get a gene lane; Genes off restores the old height; no genes draws as before", {
+  b <- cx_page()
+  r <- js(b, sprintf("(function(){ var st = function(){ return window.mpcross.state('cx-canvas'); };
+    var cv = document.getElementById('cx-canvas'), dpr = window.devicePixelRatio || 1;
+    window.__handlers.mpcross(%s); var s0 = st(), h0 = cv.height;
+    window.__handlers.mpcross(%s); window.mpcross.whole('cx-canvas'); var s1 = st();
+    var x = function(col){ return s1.gutter + (col - s1.viewStart + 0.5) * s1.ppc; };
+    var gy = function(r, lane){ return s1.laneY[r] + s1.barH + 3 + lane * 22 + 8; };
+    var c = cv.getContext('2d'), px = function(col, y){
+      return Array.from(c.getImageData(Math.round(x(col) * dpr), Math.round(y * dpr), 1, 1).data); };
+    var g = {cox:px(30, gy(0, 0)), nd1:px(140, gy(0, 1)), trna:px(90, gy(1, 0)), none:px(300, gy(0, 0)),
+             tipCox:window.mpcross.tipAt('cx-canvas', x(30), gy(0, 0)), tipNd1:window.mpcross.tipAt('cx-canvas', x(140), gy(0, 1)),
+             hit:window.mpcross.hitTest('cx-canvas', x(90), gy(1, 0))};
+    document.querySelector('[data-mpcross=genes]').click(); var s2 = st();
+    var off = document.querySelector('[data-mpcross=genes]').classList.contains('active');
+    document.querySelector('[data-mpcross=genes]').click(); var s3 = st();
+    return JSON.stringify({s0:s0, h0:h0, s1:s1, g:g, s2:s2, s3:s3, off:off});})()", cx_payload(), cx_genes()))
+  x <- L(r)
+  # today's canvas for this payload: ruler, pad, three rows of bar plus one repeat lane
+  expect_equal(x$s0$height, 156)
+  expect_equal(x$s0$rowGenes, 0)
+  expect_equal(x$s1$rowGenes, 2)
+  expect_equal(x$s1$height, x$s0$height + 3 * 2 * 22)
+  expect_gt(x$g$cox[[4]], 0); expect_gt(x$g$nd1[[4]], 0); expect_gt(x$g$trna[[4]], 0)
+  expect_equal(x$g$none[[4]], 0)
+  expect_equal(x$g$tipCox, "COX1, 91 bp")
+  expect_equal(x$g$tipNd1, "ND1, 101 bp")
+  expect_equal(x$g$hit$kind, "gene")
+  expect_false(x$off)
+  expect_equal(x$s2$height, x$s0$height)
+  expect_equal(x$s2$laneY, x$s0$laneY)
+  expect_equal(x$s3$height, x$s1$height)
+})
+
+test_that("a gene with an internal stop is outlined in red", {
+  b <- cx_page()
+  r <- js(b, sprintf("(function(){ window.__handlers.mpcross(%s); window.mpcross.whole('cx-canvas');
+    var s = window.mpcross.state('cx-canvas'), cv = document.getElementById('cx-canvas'), dpr = window.devicePixelRatio || 1;
+    var c = cv.getContext('2d'), y = s.laneY[0] + s.barH + 3 + 22;
+    var x = s.gutter + (130 - s.viewStart + 0.5) * s.ppc;
+    return JSON.stringify(Array.from(c.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data));})()", cx_genes()))
+  p <- unlist(L(r))
+  expect_true(p[1] > 150 && p[2] < 100 && p[3] < 100)
+})
+
+test_that("gene boxes point by strand and drawing them leaves the canvas font alone", {
+  b <- cx_page()
+  p <- sub("name:'COX1', type:'PCG', bad:false, len:91}", "name:'COX1', type:'PCG', bad:false, len:91, dir:'-'}",
+           cx_genes(), fixed = TRUE)
+  p <- sub("name:'rrnL', type:'rRNA', bad:false, len:61}", "name:'rrnL', type:'rRNA', bad:false, len:61, dir:'+'}",
+           p, fixed = TRUE)
+  r <- js(b, sprintf("(function(){ window.__handlers.mpcross(%s); window.mpcross.whole('cx-canvas');
+    var s = window.mpcross.state('cx-canvas'), cv = document.getElementById('cx-canvas'), dpr = window.devicePixelRatio || 1;
+    var c = cv.getContext('2d'), y = s.laneY[0] + s.barH + 3 + 2;
+    var x = function(col){ return s.gutter + (col - s.viewStart) * s.ppc; };
+    var px = function(xx){ return c.getImageData(Math.round(xx * dpr), Math.round(y * dpr), 1, 1).data[3]; };
+    var out = {coxL:px(x(10) + 1), coxR:px(x(101) - 2), rrL:px(x(200) + 1), rrR:px(x(261) - 2)};
+    var fonts = {}, ft = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (txt) { if (String(txt).length === 1) fonts[this.font] = 1; return ft.apply(this, arguments); };
+    window.mpcross.fitCols('cx-canvas', 20, 60); CanvasRenderingContext2D.prototype.fillText = ft;
+    out.fonts = Object.keys(fonts); out.letters = window.mpcross.state('cx-canvas').letters;
+    return JSON.stringify(out);})()", p))
+  x <- L(r)
+  expect_equal(x$coxL, 0); expect_gt(x$coxR, 0)
+  expect_gt(x$rrL, 0); expect_equal(x$rrR, 0)
+  expect_true(x$letters)
+  expect_false(any(grepl("11px", unlist(x$fonts))))
 })

@@ -41,9 +41,9 @@ params.noRawData = (params.rawDir == 'NA')
 include {PREPROCESS} from './modules/preprocess_workflow.nf'
 include {ASSEMBLE} from './modules/assemble_workflow.nf'
 include {COVERAGE} from './modules/coverage_workflow.nf'
-include {ANNOTATE} from './modules/annotate_workflow.nf'
+include {ANNOTATE; AUTO_FRESH} from './modules/annotate_workflow.nf'
 include {CURATE} from './modules/curate_workflow.nf'
-include {VALIDATE} from './modules/validate_workflow.nf'
+include {VALIDATE; ANNOTATE_FAILED} from './modules/validate_workflow.nf'
 include {ORF} from './modules/orf_workflow.nf'
 include {COVERAGE_userAsmb; COVERAGE_userAsmb_noReads} from './modules/coverage_userAsmb_workflow.nf'
 include {BLAST_GENBANK} from './modules/blast_genbank_workflow.nf'
@@ -273,5 +273,7 @@ workflow WF2 {
    // models and appends any ORFs (in still-unannotated regions) to the db.
    ORF(VALIDATE.out.annotations, CURATE.out[0])
    BLAST_REF_ALIGN(VALIDATE.out.validated, CURATE.out[0])
+   AUTO_FRESH(VALIDATE.out.validated, CURATE.out[0])
+   ANNOTATE_FAILED(ANNOTATE.out.selected, ANNOTATE.out.ch, CURATE.out[0], VALIDATE.out.checked, VALIDATE.out.validated)
 
 }

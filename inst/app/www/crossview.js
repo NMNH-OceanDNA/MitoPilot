@@ -91,6 +91,15 @@
   function ui() { return window.mpseq.ui; }
   function cssVar(n, f) { return ui().cssVar(n, f); }
   function famLetter(f) { return String.fromCharCode(65 + (f - 1) % 26); }
+  // overlapping items go to the next free lane; returns the lane count
+  function pack(items, lo, hi) {
+    var ends = [];
+    items.slice().sort(function (x, y) { return lo(x) - lo(y); }).forEach(function (f) {
+      var l = 0; while (ends[l] !== undefined && ends[l] >= lo(f)) l++;
+      f.lane = l; ends[l] = hi(f);
+    });
+    return ends.length;
+  }
   function stateColors() {
     var gap = cssVar('--mp-diff-gap', '#0072B2');
     return [cssVar('--mp-border', '#cccccc'), cssVar('--mp-diff-base', '#D55E00'), gap, gap, gap];
@@ -105,7 +114,7 @@
     this.section = this.canvas.closest('details');
     this.L = 0; this.version = null; this.viewStart = 1; this.ppc = 1;
     this.rows = []; this.tab = []; this.ribbons = []; this.repeats = []; this.cls = ''; this.guideIdx = -1;
-    this.showCov = true; this.showRep = true; this.repLanes = 0;
+    this.showCov = true; this.showRep = true; this.showGenes = true; this.repLanes = 0; this.rowGenes = 0;
     this.bindControls();
     var self = this;
     if (window.ResizeObserver) new ResizeObserver(function () {
@@ -121,13 +130,9 @@
     this.version = p.version; this.L = p.ncol || 0; this.cls = p.cls || '';
     this.guideInput = p.guideInput; this.guide = p.guide;
     this.rows = p.rows || []; this.ribbons = p.ribbons || []; this.genes = p.genes || [];
-    // overlapping genes go to the next free lane
-    var ends = [];
-    this.genes.slice().sort(function (x, y) { return x.pos1 - y.pos1; }).forEach(function (f) {
-      var l = 0; while (ends[l] !== undefined && ends[l] >= f.pos1) l++;
-      f.lane = l; ends[l] = f.pos1 <= f.pos2 ? f.pos2 : Infinity;
-    });
-    this.geneLanes = ends.length;
+    this.geneLanes = pack(this.genes, function (f) { return f.pos1; }, function (f) { return f.pos1 <= f.pos2 ? f.pos2 : Infinity; });
+    var a = function (f) { return f.a; }, b = function (f) { return f.b; };
+    this.rowGenes = Math.max.apply(null, [0].concat(this.rows.map(function (r) { return r.genes ? pack(r.genes, a, b) : 0; })));
     this.tab = G.stateTable(this.rows, this.cls);
     // Each track is scaled to its own deepest point, named beside it.
     this.rows.forEach(function (r) { r.depthMax = Math.max.apply(null, [1].concat(r.depth || [])); });
@@ -172,7 +177,10 @@
   Viewer.prototype.letters = function () { return this.ppc >= LETTER; };
   Viewer.prototype.covOn = function () { return this.showCov && this.rows.some(function (r) { return r.depth; }); };
   Viewer.prototype.repOn = function () { return this.showRep && this.repeats.some(function (s) { return s.length; }); };
-  Viewer.prototype.laneH = function () { return LANE_H + (this.covOn() ? COV_H : 0) + this.repLanes * REP_H; };
+  // Per-row gene lanes sit right under the bar, above the repeat brackets.
+  Viewer.prototype.genesOn = function () { return this.showGenes && this.rowGenes > 0; };
+  Viewer.prototype.geneH = function () { return this.genesOn() ? this.rowGenes * GENE_H : 0; };
+  Viewer.prototype.laneH = function () { return LANE_H + (this.covOn() ? COV_H : 0) + this.repLanes * REP_H + this.geneH(); };
   // The reference row (first, has a url) has no depth track, so it takes no room for one.
   Viewer.prototype.refGap = function () { return this.covOn() && this.rows[0] && this.rows[0].url ? COV_H : 0; };
   Viewer.prototype.barY = function (r) { return this.laneY(r) + BAR_Y + (this.covOn() && !(r === 0 && this.refGap()) ? COV_H : 0); };
@@ -203,6 +211,7 @@
     for (var r = 0; r < this.rows.length; r++) {
       if (this.letters()) this.drawLetters(c, r); else this.drawBar(c, W, r);
       if (this.repOn()) this.drawRepeats(c, r);
+      if (this.genesOn() && this.rows[r].genes) this.drawRowGenes(c, W, r);
       if (this.covOn()) this.drawCov(c, W, r);
     }
     c.restore();
@@ -240,6 +249,29 @@
         if (x1 - x0 > c.measureText(f.gene).width + 8) { c.fillStyle = cssVar('--mp-text', '#333'); c.fillText(f.gene, (x0 + x1) / 2, y + h / 2); }
       });
     });
+  };
+  // One row's own genes, pointed by strand as the reference lane: one path per type
+  // colour, red outline for an internal stop.
+  Viewer.prototype.drawRowGenes = function (c, W, r) {
+    var P = function () { var p = new Path2D(); p.beginPath = function () {}; return p; };
+    var self = this, y0 = this.barY(r) + BAR_H + 3, h = GENE_H - 6, fills = {}, bad = P(), labels = [];
+    this.rows[r].genes.forEach(function (f) {
+      var x0 = Math.max(GUTTER, self.x(f.a)), x1 = Math.min(W, self.x(f.b + 1)), y = y0 + f.lane * GENE_H;
+      if (x1 - x0 < 1) return;
+      var col = ui().typeColor(f.type);
+      ui().arrowPath(fills[col] = fills[col] || P(), x0, x1, y, h, f.dir !== '-');
+      if (f.bad) ui().arrowPath(bad, x0, x1, y, h, f.dir !== '-');
+      labels.push([f.name, x0, x1, y]);
+    });
+    c.save(); c.lineWidth = 1;
+    Object.keys(fills).forEach(function (col) {
+      c.fillStyle = col + '55'; c.fill(fills[col]); c.strokeStyle = col; c.stroke(fills[col]);
+    });
+    c.lineWidth = 2; c.strokeStyle = cssVar('--mp-danger', '#d9534f'); c.stroke(bad);
+    c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '11px ' + cssVar('--mp-font-mono', 'monospace');
+    c.fillStyle = cssVar('--mp-text', '#333');
+    labels.forEach(function (l) { if (l[2] - l[1] > c.measureText(l[0]).width + 8) c.fillText(l[0], (l[1] + l[2]) / 2, l[3] + h / 2); });
+    c.restore();
   };
   Viewer.prototype.drawRibbons = function (c) {
     var self = this;
@@ -361,7 +393,7 @@
     var self = this, row = this.rows[r], hot = this.hotRep, W = this.wrap.clientWidth;
     c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = 'bold 9px ' + cssVar('--mp-font-mono', 'monospace');
     this.repeats[r].forEach(function (sp) {
-      var y = self.barY(r) + BAR_H + 3 + sp[3] * REP_H;
+      var y = self.barY(r) + BAR_H + 3 + self.geneH() + sp[3] * REP_H;
       var x0 = self.x(sp[0]), w = (sp[1] - sp[0] + 1) * self.ppc, fam = row.repeats[sp[2]][2] || 1;
       c.fillStyle = hot && hot[0] === r && hot[1] === fam ? cssVar('--mp-primary', '#337ab7') : cssVar('--mp-neutral', '#495057');
       c.fillRect(x0, y, w, 3); c.fillRect(x0, y, 1, 5); c.fillRect(x0 + w - 1, y, 1, 5);
@@ -414,6 +446,12 @@
     var row = this.rows[r];
     if (px < GUTTER) return { kind: 'label', row: r, key: row.key };
     var col = this.colAt(px), by = this.barY(r) + BAR_H;
+    if (this.genesOn() && row.genes && py >= by + 3 && py < by + 3 + this.geneH()) {
+      var gl = Math.floor((py - by - 3) / GENE_H);
+      var gi = row.genes.findIndex(function (f) { return f.lane === gl && col >= f.a && col <= f.b; });
+      if (gi >= 0) return { kind: 'gene', row: r, key: row.key, col: col, gene: gi };
+    }
+    by += this.geneH();
     if (this.repOn() && py >= by && py <= by + this.repLanes * REP_H + 3) {
       var ln = Math.max(0, Math.floor((py - by - 1) / REP_H));
       var sp = this.repeats[r].filter(function (s) { return col >= s[0] && col <= s[1] && s[3] === ln; })[0];
@@ -429,8 +467,9 @@
       return row.label + ' | ' + Number(row.length).toLocaleString('en-US') + ' bp, ' +
         (row.circular ? 'circular' : 'linear') + (this.guideInput ? (h.row === this.guideIdx ? ' | guide row: the other rows are lined up to it'
                                                   : ' | click to line the other rows up to this one') : '') +
-        (row.placed === false ? ' | not lined up' : '');
+        (row.placed === false ? ' | ' + (row.note || 'not lined up') : '');
     }
+    if (h.kind === 'gene') { var f = row.genes[h.gene]; return f.name + ', ' + Number(f.len).toLocaleString('en-US') + ' bp'; }
     if (h.kind === 'repeat') {
       var b = row.repeats[h.rep], span = function (x) {
         var w = function (p) { return ((p - 1) % row.length + 1).toLocaleString('en-US'); };
@@ -503,6 +542,7 @@
         else if (a === 'cov') { self.showCov = !self.showCov; btn.classList.toggle('active', self.showCov); self.draw(); }
         else if (a === 'tip') { self.showTip = self.showTip === false; btn.classList.toggle('active', self.showTip); if (self.tip) self.tip.hidden = true; }
         else if (a === 'rep') { self.showRep = !self.showRep; btn.classList.toggle('active', self.showRep); self.draw(); }
+        else if (a === 'genes') { self.showGenes = !self.showGenes; btn.classList.toggle('active', self.showGenes); self.draw(); }
       });
     });
   };
@@ -543,7 +583,7 @@
     var v = viewers[id]; if (!v) return null;
     var vis = v.visible();
     return { L: v.L, version: v.version, viewStart: v.viewStart, ppc: v.ppc, c1: vis[0], c2: vis[1],
-             rows: v.rows.length, guide: v.guideIdx, letters: v.letters(), height: v.height(),
+             rows: v.rows.length, guide: v.guideIdx, letters: v.letters(), height: v.height(), rowGenes: v.genesOn() ? v.rowGenes : 0,
              gutter: GUTTER, barH: BAR_H, laneY: v.rows.map(function (r, i) { return v.barY(i); }),
              live: v.canvas === document.getElementById(id) };
   };

@@ -207,23 +207,6 @@ test_that("the Assemble tab no longer refuses to lock a fragmented sample", {
 # it refused to lock had no units at all. Run the shipped ANNOTATE query against
 # a fragmented user assembly to show the lock is the only gate between it and
 # WF2.
-annotate_sql <- function() {
-  p <- system.file("nextflow/modules/annotate_workflow.nf", package = "MitoPilot")
-  if (!nzchar(p)) {
-    p <- testthat::test_path("../..", "inst/nextflow/modules/annotate_workflow.nf")
-  }
-  nf <- readLines(p, warn = FALSE)
-  start <- grep("^params.sqlRead", nf)
-  expect_length(start, 1L)
-  end <- start
-  while (grepl("[+]\\s*$", nf[end])) end <- end + 1L
-  block <- paste(nf[start:end], collapse = " ")
-  # concatenate the quoted segments the way Groovy does
-  seg <- gregexpr("'[^']*'|\"[^\"]*\"", block)
-  seg <- regmatches(block, seg)[[1]]
-  paste(substr(seg, 2L, nchar(seg) - 1L), collapse = "")
-}
-
 wf2_db <- function(assemble_lock) {
   con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
   DBI::dbWriteTable(con, "assemblies", data.frame(
@@ -238,6 +221,7 @@ wf2_db <- function(assemble_lock) {
     ID = "s1", path = 1L, scaffold = 1:3, annotate_switch = 1L,
     annotate_lock = 0L, annotate_opts = "default", stringsAsFactors = FALSE
   ))
+  DBI::dbExecute(con, "CREATE TABLE auto_candidates (ID TEXT, assemble_opts TEXT, block INTEGER, keep INTEGER)")
   opts <- as.data.frame(c(
     list(annotate_opts = "default", cpus = 1L, memory = 4L, ref_db = "db",
          ref_dir = "dir", mitos_opts = "", use_mitos_best = 0L, trnaScan_opts = "",
@@ -256,7 +240,8 @@ wf2_db <- function(assemble_lock) {
 }
 
 test_that("a locked fragmented sample hands every contig to WF2", {
-  sql <- annotate_sql()
+  sql <- nf_sql("annotate_workflow.nf", "sqlRead")
+  expect_match(sql, "keep", fixed = TRUE)
 
   con <- wf2_db(assemble_lock = 1L)
   withr::defer(DBI::dbDisconnect(con))

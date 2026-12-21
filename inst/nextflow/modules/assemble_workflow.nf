@@ -123,7 +123,7 @@ params.sqlReadKeepContigs = "SELECT assemble_opts, " +
 
 params.sqlWriteAutoCandidate = 'INSERT INTO auto_candidates (ID, assemble_opts, block, status, notes, time_stamp) ' +
     'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ID, assemble_opts) DO UPDATE SET ' +
-    'block = excluded.block, status = excluded.status, notes = excluded.notes, time_stamp = excluded.time_stamp'
+    'block = excluded.block, status = excluded.status, notes = excluded.notes, time_stamp = excluded.time_stamp, keep = NULL'
 
 params.sqlDeleteAutoCandidates = 'DELETE FROM auto_candidates WHERE ID = ? AND time_stamp != ?'
 

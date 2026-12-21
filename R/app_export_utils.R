@@ -404,6 +404,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
     dplyr::left_join(unit_topology, by = unit_key)
 
   out <- .meta_join(out, db)
+  out <- out[!out$ID %in% auto_unpicked(db, unique(out$ID)), , drop = FALSE]
 
   # these columns are absent on un-migrated DBs
   if (!"linear_complete" %in% names(out)) out$linear_complete <- NA_integer_

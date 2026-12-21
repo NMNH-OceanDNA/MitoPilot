@@ -43,20 +43,32 @@ EXPORT_GROUP_OK <- "(asm.ignore = 0 AND COALESCE(a.assemble_lock, 0) = 1
 #' @return data.frame(ID, path, scaffold)
 #' @noRd
 export_group_units <- function(con, group) {
-  DBI::dbGetQuery(con, paste("SELECT e.ID, e.path, e.scaffold", EXPORT_GROUP_FROM,
+  u <- DBI::dbGetQuery(con, paste("SELECT e.ID, e.path, e.scaffold", EXPORT_GROUP_FROM,
     EXPORT_GROUP_OK, "ORDER BY e.ID, e.path, e.scaffold"), params = list(group))
+  u[!u$ID %in% export_group_unpicked(con, group), , drop = FALSE]
+}
+
+# Multi-method samples in an export group with no result picked yet; export skips them
+export_group_unpicked <- function(con, group) {
+  auto_unpicked(con, DBI::dbGetQuery(
+    con, "SELECT DISTINCT ID FROM export WHERE export_group = ?", params = list(group))$ID)
+}
+
+export_skip_msg <- function(n) {
+  paste0("Skipped ", n, " multi-method sample(s) with no result picked yet.")
 }
 
 #' Units of an export group that its export leaves out, and why
 #' @return data.frame(ID, path, scaffold, why)
 #' @noRd
 export_left_out <- function(con, group) {
-  DBI::dbGetQuery(con, paste(
+  out <- DBI::dbGetQuery(con, paste(
     "SELECT e.ID, e.path, e.scaffold,
        CASE WHEN asm.ignore IS NOT 0 THEN 'assembly ignored'
             WHEN COALESCE(a.assemble_lock, 0) != 1 THEN 'assembly not locked'
             ELSE 'annotation not locked' END AS why", EXPORT_GROUP_FROM,
     "NOT", EXPORT_GROUP_OK, "ORDER BY e.ID, e.path, e.scaffold"), params = list(group))
+  out[!out$ID %in% export_group_unpicked(con, group), , drop = FALSE]
 }
 
 #' Curation-options profile for one export unit
@@ -412,6 +424,9 @@ export_files <- function(
     units <- unit_src |>
       dplyr::filter(ID %in% !!IDs) |>
       dplyr::collect()
+    un <- auto_unpicked(con, unique(units$ID))
+    if (length(un)) message(export_skip_msg(length(un)))
+    units <- units[!units$ID %in% un, , drop = FALSE]
   }
 
   # SeqID: plain ID unless the sample contributes >1 record to this export.

@@ -88,7 +88,9 @@ process write_auto_checks {
     def check_row = key + [c.ref_length, c.ref_complete, c.length_diff, c.repeat_bp, c.repeat_max,
                            c.repeat_blocks, c.repeat_spike, c.depth_cv, c.depth_low, c.depth_high,
                            c.error_mean, c.error_high].collect(cell) + [ts]
-    def aln = (alignment.size() > 0) ? alignment.splitCsv(header: true, quote: '"') : []
+    // Not a file (annotation workflow): the unit's alignments are left to BLAST_REF_ALIGN
+    def own_aln = alignment instanceof java.nio.file.Path
+    def aln = (own_aln && alignment.size() > 0) ? alignment.splitCsv(header: true, quote: '"') : []
     // An incomplete alignment would break NOT NULL and roll back the checks row
     def aln_rows = aln.collect { a ->
         key[0..2] + ['accession', 'aligned_sample', 'aligned_ref', 'rotation', 'ref_length', 'ref_start',
@@ -111,7 +113,7 @@ process write_auto_checks {
         def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
         conn.setAutoCommit(false)
         try {
-            ([[params.sqlDeleteAutoAlignment, key[0..2]], [params.sqlWriteAutoChecks, check_row]] +
+            ((own_aln ? [[params.sqlDeleteAutoAlignment, key[0..2]]] : []) + [[params.sqlWriteAutoChecks, check_row]] +
              aln_rows.collect { [params.sqlWriteAutoAlignment, it] }).each { sql, row ->
                 def st = conn.prepareStatement(sql)
                 row.eachWithIndex { v, i -> st.setObject(i + 1, v) }

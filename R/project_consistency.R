@@ -80,8 +80,18 @@ stale_assemble_dirs <- function(con, dir_out, ids = NULL, pending_only = TRUE) {
   }
   # Candidate rows: assemblies joined to assemble with ignore = 0; the WF2 gate
   # additionally needs a lock and an annotation that is switched on and unlocked.
+  # Unpicked multi-method samples keep each method's files in that method's own set
+  opts_sql <- if (DBI::dbExistsTable(con, "auto_candidates")) {
+    paste(
+      "COALESCE((SELECT c.assemble_opts FROM auto_candidates c WHERE c.ID = b.ID",
+      "AND c.block = a.path / 100 AND NOT EXISTS (SELECT 1 FROM auto_candidates k",
+      "WHERE k.ID = b.ID AND k.assemble_opts = b.assemble_opts)), b.assemble_opts)"
+    )
+  } else {
+    "b.assemble_opts"
+  }
   sql <- paste(
-    "SELECT DISTINCT b.ID AS ID, b.assemble_opts AS assemble_opts, a.path AS path",
+    "SELECT DISTINCT b.ID AS ID,", opts_sql, "AS assemble_opts, a.path AS path",
     "FROM assemble b JOIN assemblies a ON a.ID = b.ID",
     "WHERE COALESCE(a.ignore, 0) = 0"
   )

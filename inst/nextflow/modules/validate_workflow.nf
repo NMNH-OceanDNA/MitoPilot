@@ -1,6 +1,7 @@
 import java.util.Base64
 include {validate} from './validate.nf'
 include {write_curated_result} from './validate.nf'
+include {write_failed_units} from './validate.nf'
 
 // VALIDATE runs per (ID, path, scaffold): each unit is validated, warned, and
 // summarized on its own. CURATE now emits per (ID, path, scaffold) too, so its
@@ -74,5 +75,39 @@ workflow VALIDATE {
         // Final validated annotations TSV (id, path, scaffold, tsv) for the
         // optional ORF step, gated on a successful commit.
         annotations = validate_out.join(write_done, by: [0, 1, 2]).map { it -> tuple(it[0], it[1], it[2], it[3]) }
+        checked = validate_out.map { it -> tuple(it[0], it[1], it[2]) }
 
+}
+
+// Units selected for this run that never reached the committed writer are marked Failed,
+// with the last step they finished. Runs once, after every stage channel has closed.
+workflow ANNOTATE_FAILED {
+    take:
+        selected
+        annotated
+        curated
+        checked
+        committed
+
+    main:
+        def key = { t -> "${t[0]}\t${t[1]}\t${t[2]}".toString() }
+        def notes = [
+            'Annotation failed: gene annotation step did not finish.',
+            'Annotation failed: curation step did not finish.',
+            'Annotation failed: validation step did not finish.',
+            'Annotation failed: validation step did not finish.'
+        ]
+        selected.map { t -> tuple(key(t), 0) }
+            .mix(
+                annotated.map { t -> tuple(key(t), 1) },
+                curated.map { t -> tuple(key(t), 2) },
+                checked.map { t -> tuple(key(t), 3) },
+                committed.map { t -> tuple(key(t), 4) }
+            )
+            .groupTuple()
+            .filter { k, s -> s.contains(0) && !s.contains(4) }
+            .map { k, s -> (k.split('\t') as List) + [notes[s.max()]] }
+            .collect(flat: false)
+            .set { failed }
+        write_failed_units(failed)
 }

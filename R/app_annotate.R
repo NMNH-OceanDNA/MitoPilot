@@ -95,6 +95,24 @@ annotate_server <- function(id) {
     meta_view_setup(input, output, session)
     fetch_data <- function() meta_view_join(fetch_annotate_data(), session$userData$con)
 
+    # Writes to annotate; a folded row (NA path) acts on all of its sample's units
+    write_units <- function(upd) {
+      keys <- c("ID", "path", "scaffold")
+      dplyr::tbl(session$userData$con, "annotate") |>
+        dplyr::rows_update(
+          annotate_expand_units(session$userData$con, upd),
+          unmatched = "ignore",
+          in_place = TRUE,
+          copy = TRUE,
+          by = keys
+        )
+      rv$data <- if (anyNA(upd$path) || nrow(dplyr::anti_join(upd, filtered_data(), by = keys))) {
+        fetch_data()
+      } else {
+        filtered_data() |> dplyr::rows_update(upd, by = keys)
+      }
+    }
+
     # Prepare data ----
     rv <- reactiveValues(
       curate_opts = dplyr::tbl(session$userData$con, "curate_opts") |>
@@ -120,6 +138,16 @@ annotate_server <- function(id) {
     on("meta_view", {
       rv$data <- fetch_data()
       meta_ver(meta_ver() + 1L)
+    })
+
+    # Compare and pick (multi-method) ----
+    auto_compare_open <- auto_compare_server(input, output, session, rv, annotated = TRUE, on_change = function() {
+      trigger("refresh_annotate")
+      trigger("refresh_assemble")
+    })
+    observeEvent(input$auto_pick_open, {
+      id <- input$auto_pick_open
+      auto_compare_open(id, taxon = rv$data$Taxon[match(id, rv$data$ID)] %|NA|% "NA")
     })
 
     # Warning choices, normalised. "12 ambiguous bases in CDS" and "3 ambiguous
@@ -564,12 +592,24 @@ annotate_server <- function(id) {
             sortable = FALSE,
             name = .nm("view"),
             html = TRUE,
-            width = 70,
+            width = 95,
             align = "center",
-            cell = rt_icon_bttn_text(
-              ns("details"), "fas fa-square-arrow-up-right fa-xs",
-              label = "Details", title = "Open the details window for this assembly", icon_only = TRUE
-            )
+            cell = JS(sprintf(
+              "function(ci) {
+                var v = ci.value;
+                if (v === 'wait' || v === null || v === undefined || v === '') return;
+                if (v === 'pick') return (%s)(ci);
+                var det = (%s)(ci);
+                return v === 'undo' ? det + (%s)(ci) : det;
+              }",
+              annotate_id_bttn(ns("auto_pick_open"), "fas fa-scale-balanced", auto_compare_help()$pick_annot),
+              rt_icon_bttn_text(
+                ns("details"), "fas fa-square-arrow-up-right fa-xs",
+                label = "Details", title = "Open the details window for this assembly", icon_only = TRUE
+              ),
+              annotate_id_bttn(ns("auto_undo"), "fas fa-rotate-left",
+                               "Undo the pick and bring back every result")
+            ))
           ),
           output = colDef(
             show = TRUE,
@@ -611,16 +651,7 @@ annotate_server <- function(id) {
         "table",
         # data = rv$data |>
         data = filtered_data() |>
-          dplyr::mutate(
-            output = dplyr::case_when(
-              annotate_switch > 1 ~ "output",
-              .default = NA_character_
-            ),
-            view = dplyr::case_when(
-              annotate_switch > 1 ~ "details",
-              .default = NA_character_
-            )
-          ),
+          annotate_row_actions(auto_undo_ids(session$userData$con, locked = TRUE)),
         selected = reactable::getReactableState("table", "selected"),
         page = reactable::getReactableState("table", "page")
       )
@@ -688,7 +719,7 @@ annotate_server <- function(id) {
     init("state")
     open_state <- function(sel) {
       d <- filtered_data()
-      if (!need_unlocked(d$ID[sel][d$annotate_lock[sel] == 1], "assembly")) return()
+      if (!need_unlocked(annotate_locked_ids(session$userData$con, d[sel, ]), "assembly")) return()
       rv$updating <- d |>
         dplyr::select(ID, path, scaffold, annotate_switch) |>
         dplyr::slice(sel)
@@ -745,19 +776,7 @@ annotate_server <- function(id) {
       }
       n <- nrow(rv$updating)
       rv$updating$annotate_switch <- as.numeric(input$new_state)
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          rv$updating,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(
-          rv$updating,
-          by = c("ID", "path", "scaffold")
-        )
+      write_units(rv$updating)
       trigger("update_annotate_table")
       removeModal()
       mp_toast(paste0(
@@ -771,16 +790,7 @@ annotate_server <- function(id) {
     # Export and lets the next update overwrite curated annotations (T02).
     write_lock <- function(upd, n = nrow(upd)) {
       locking <- upd$annotate_lock[1] == 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          upd,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(upd, by = c("ID", "path", "scaffold"))
+      write_units(upd)
       trigger("update_annotate_table")
       trigger("refresh_export")
       if (n > 0L) {
@@ -801,6 +811,12 @@ annotate_server <- function(id) {
         dplyr::slice(rows)
       lock_current <- as.numeric(names(which.max(table(rv$updating$annotate_lock))))
       locking <- as.numeric(!lock_current) == 1
+      if (locking) {
+        lf <- annotate_lock_filter(session$userData$con, rv$updating)
+        if (!is.null(lf$msg)) mp_toast(lf$msg, type = "warning")
+        rv$updating <- lf$upd
+        if (!nrow(rv$updating)) return()
+      }
 
       # Only LOCKED units advance to Export (fetch_export_data filters
       # annotate_lock == 1), and a sample cannot export more than one assembly path
@@ -885,31 +901,23 @@ annotate_server <- function(id) {
       id_verified_top = list(col = "ID_verified", off = "no",
                              noun = "ID Verified", said = "ID verified"),
       problematic_top = list(col = "problematic", off = NA_character_,
-                             noun = "Problematic", said = "problematic"),
+                             noun = "Problematic", said = "problematic", unit = TRUE),
       partial_top     = list(col = "partial", off = "no",
-                             noun = "Partial", said = "partial")
+                             noun = "Partial", said = "partial", unit = TRUE)
     )
 
     flag_next <- function(key) {
       f <- REVIEW_FLAGS[[key]]
       sel <- selected()
-      vals <- if (length(sel) == 0) character(0) else filtered_data()[[f$col]][sel]
-      mp_flag_next(vals, on = "yes", off = f$off)
+      d <- filtered_data()[sel, ]
+      if (isTRUE(f$unit)) d <- d[!is.na(d$path), ]
+      mp_flag_next(d[[f$col]], on = "yes", off = f$off)
     }
 
     write_flag <- function(key, upd) {
       f <- REVIEW_FLAGS[[key]]
       rv$updating <- upd |> dplyr::select(ID, path, scaffold, dplyr::all_of(f$col))
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          rv$updating,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(rv$updating, by = c("ID", "path", "scaffold"))
+      write_units(rv$updating)
       trigger("update_annotate_table")
       mp_toast(paste0(
         mp_n(nrow(upd), "assembly"),
@@ -936,6 +944,12 @@ annotate_server <- function(id) {
       upd <- filtered_data() |>
         dplyr::select(ID, path, scaffold, dplyr::all_of(f$col), topology) |>
         dplyr::slice(selected())
+      if (isTRUE(f$unit) && anyNA(upd$path)) {
+        mp_toast(paste(export_skip_msg(length(unique(upd$ID[is.na(upd$path)]))),
+                       "Pick one first, then mark it", paste0(f$said, ".")), type = "warning")
+        upd <- upd[!is.na(upd$path), ]
+        if (!nrow(upd)) return()
+      }
       nxt <- mp_flag_next(upd[[f$col]], on = "yes", off = f$off)
       # Marking a closed circle "partial" contradicts itself: ask first.
       if (key == "partial_top" && identical(nxt, "yes") &&
@@ -985,7 +999,7 @@ annotate_server <- function(id) {
       d <- filtered_data()
       if (!row_in_selection(row, selected(), d$ID[row], "assembly")) return()
       selected <- c(row, selected()) |> unique()
-      if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
+      if (!need_unlocked(annotate_locked_ids(session$userData$con, d[selected, ]), "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       rv$edited_annotate_opts <- FALSE
@@ -1001,8 +1015,6 @@ annotate_server <- function(id) {
       )
       if (exists) {
         cur <- rv$annotate_opts[rv$annotate_opts$annotate_opts == input$annotate_opts, ]
-        cur_params <- rv$curate_opts$params[rv$curate_opts$curate_opts == rv$updating$curate_opts[1]] |>
-          jsonlite::fromJSON()
 
         updateNumericInput(
           inputId = "annotate_opts_cpus",
@@ -1153,10 +1165,9 @@ annotate_server <- function(id) {
       if (isTRUE(rv$edited_annotate_opts)) return()
       rv$edited_annotate_opts <- isTRUE(input$edit_annotate_opts)
       # Check if editing opts that apply beyond selection
-      if (input$edit_annotate_opts && input$annotate_opts %in% filtered_data()$annotate_opts) {
-        rv$updating_indirect <- filtered_data() |>
-          dplyr::filter(annotate_opts == input$annotate_opts) |>
-          dplyr::anti_join(rv$updating, by = c("ID", "path", "scaffold"))
+      if (input$edit_annotate_opts) {
+        rv$updating_indirect <- annotate_opts_users(
+          session$userData$con, filtered_data(), "annotate_opts", input$annotate_opts, rv$updating)
         # Prevent editing opts that apply to locked samples
         if (nrow(rv$updating_indirect) > 0L && any(rv$updating_indirect$annotate_lock == 1)) {
           mp_alert(
@@ -1286,19 +1297,7 @@ annotate_server <- function(id) {
       )
       update$annotate_opts <- input$annotate_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(
-          update,
-          by = c("ID", "path", "scaffold")
-        )
+      write_units(update)
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_annotate_table")
@@ -1311,7 +1310,7 @@ annotate_server <- function(id) {
       d <- filtered_data()
       if (!row_in_selection(row, selected(), d$ID[row], "assembly")) return()
       selected <- c(row, selected()) |> unique()
-      if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
+      if (!need_unlocked(annotate_locked_ids(session$userData$con, d[selected, ]), "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       rv$edited_curate_opts <- FALSE
@@ -1392,10 +1391,9 @@ annotate_server <- function(id) {
       if (isTRUE(rv$edited_curate_opts)) return()
       rv$edited_curate_opts <- isTRUE(input$edit_curate_opts)
       # Check if editing opts that apply beyond selection
-      if (input$edit_curate_opts && input$curate_opts %in% filtered_data()$curate_opts) {
-        rv$updating_indirect <- filtered_data() |>
-          dplyr::filter(curate_opts == input$curate_opts) |>
-          dplyr::anti_join(rv$updating, by = c("ID", "path", "scaffold"))
+      if (input$edit_curate_opts) {
+        rv$updating_indirect <- annotate_opts_users(
+          session$userData$con, filtered_data(), "curate_opts", input$curate_opts, rv$updating)
         # Prevent editing opts that apply to locked samples
         if (nrow(rv$updating_indirect) > 0L && any(rv$updating_indirect$annotate_lock == 1)) {
           mp_alert(
@@ -1545,19 +1543,7 @@ annotate_server <- function(id) {
       )
       update$curate_opts <- input$curate_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(
-          update,
-          by = c("ID", "path", "scaffold")
-        )
+      write_units(update)
       # Genetic code follows the curation ruleset: recompute the per-sample
       # samples.genetic_code cache for the samples whose curate_opts (target or
       # override) may have changed.
@@ -1574,7 +1560,7 @@ annotate_server <- function(id) {
       d <- filtered_data()
       if (!row_in_selection(row, selected(), d$ID[row], "assembly")) return()
       selected <- c(row, selected()) |> unique()
-      if (!need_unlocked(d$ID[selected][d$annotate_lock[selected] == 1], "assembly")) return()
+      if (!need_unlocked(annotate_locked_ids(session$userData$con, d[selected, ]), "assembly")) return()
       rv$updating <- d |> dplyr::slice(selected)
       rv$updating_indirect <- rv$updating |> dplyr::slice(0)
       rv$edited_orf_opts <- FALSE
@@ -1617,10 +1603,9 @@ annotate_server <- function(id) {
       if (isTRUE(rv$edited_orf_opts)) return()
       rv$edited_orf_opts <- isTRUE(input$edit_orf_opts)
       # Check if editing opts that apply beyond selection
-      if (input$edit_orf_opts && input$orf_opts %in% filtered_data()$orf_opts) {
-        rv$updating_indirect <- filtered_data() |>
-          dplyr::filter(orf_opts == input$orf_opts) |>
-          dplyr::anti_join(rv$updating, by = c("ID", "path", "scaffold"))
+      if (input$edit_orf_opts) {
+        rv$updating_indirect <- annotate_opts_users(
+          session$userData$con, filtered_data(), "orf_opts", input$orf_opts, rv$updating)
         if (nrow(rv$updating_indirect) > 0L && any(rv$updating_indirect$annotate_lock == 1)) {
           mp_alert(
             title = "Locked assemblies use this parameter set",
@@ -1688,16 +1673,7 @@ annotate_server <- function(id) {
       )
       update$orf_opts <- input$orf_opts
       update$annotate_switch <- 1
-      dplyr::tbl(session$userData$con, "annotate") |>
-        dplyr::rows_update(
-          update,
-          unmatched = "ignore",
-          in_place = TRUE,
-          copy = TRUE,
-          by = c("ID", "path", "scaffold")
-        )
-      rv$data <- filtered_data() |>
-        dplyr::rows_update(update, by = c("ID", "path", "scaffold"))
+      write_units(update)
       rv$updating <- rv$updating_indirect <- NULL
       removeModal()
       trigger("update_annotate_table")
@@ -1717,8 +1693,11 @@ annotate_server <- function(id) {
     # Each table row is one (ID, path, scaffold) unit, so the clicked row is the
     # unit to edit.
     observeEvent(input$details, {
+      row <- filtered_data() |> dplyr::slice(as.numeric(input$details))
+      msg <- annotate_details_refusal(session$userData$con, row)
+      if (!is.null(msg)) return(mp_toast(msg, type = "warning"))
       session$userData$in_outlier_review <- FALSE
-      rv$updating <- filtered_data() |> dplyr::slice(as.numeric(input$details))
+      rv$updating <- row
       trigger("annotations_modal")
     })
 
@@ -1732,6 +1711,8 @@ annotate_server <- function(id) {
         hit <- hit |> dplyr::filter(path == target$path, scaffold == target$scaffold)
       }
       req(nrow(hit) > 0)
+      msg <- annotate_details_refusal(session$userData$con, hit[1, ])
+      if (!is.null(msg)) return(mp_toast(msg, type = "warning"))
       session$userData$in_outlier_review <- TRUE
       rv$updating <- hit |> dplyr::slice(1)
       trigger("annotations_modal")

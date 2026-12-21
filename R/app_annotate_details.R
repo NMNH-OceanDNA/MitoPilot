@@ -15,6 +15,17 @@ details_locked <- function(unit, session, whole = FALSE) {
     (whole || !isTRUE(session$userData$in_outlier_review))
 }
 
+# Why the details window cannot open for a row (folded or unpicked multi-method), or NULL
+annotate_details_refusal <- function(con, row) {
+  if (!anyNA(row$path) && isTRUE(row$annotate_switch[1] == 3) && is.na(row$PCGCount[1] %||% NA)) {
+    return(paste0("Nothing to show for ", row$ID[1], ": its annotation failed (see Notes). ",
+                  "Set it to Ready to run and update to try again."))
+  }
+  if (!anyNA(row$path) && !length(auto_unpicked(con, row$ID))) return(NULL)
+  paste0("Details open once a result is picked for ", row$ID[1],
+         ". Use Compare and pick in the Annotate table first.")
+}
+
 annotations_details_server <- function(id, rv, table_id = NULL) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -776,8 +787,9 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
     nav_order <- reactive({
       o <- input$nav_order
       if (length(o$ID) == 0) return(NULL)
-      data.frame(ID = as.character(o$ID), path = as.character(o$path),
-                 scaffold = as.character(o$scaffold), stringsAsFactors = FALSE)
+      o <- data.frame(ID = as.character(o$ID), path = as.character(o$path),
+                      scaffold = as.character(o$scaffold), stringsAsFactors = FALSE)
+      o[!o$path %in% c("null", "NA", ""), , drop = FALSE]
     })
     nav_target <- NULL
     output$nav <- renderUI({

@@ -966,6 +966,21 @@ new_db_userAsmb <- function(
     );"
   )
 
+  # Read by the annotation workflow query; always empty here.
+  DBI::dbExecute(
+    con,
+    "CREATE TABLE auto_candidates (
+      ID TEXT NOT NULL,
+      assemble_opts TEXT NOT NULL,
+      block INTEGER,
+      status TEXT,
+      notes TEXT,
+      time_stamp INTEGER,
+      keep INTEGER,
+      PRIMARY KEY (ID, assemble_opts)
+    );"
+  )
+
   # Export state, one row per assembly unit. See init_db() for why this is its own
   # table and not columns on annotate/assemblies.
   DBI::dbExecute(

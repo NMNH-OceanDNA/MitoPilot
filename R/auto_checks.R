@@ -217,8 +217,9 @@ auto_len_ref <- function(d) {
   list(len = len, rl = rl, pct = (len - rl) / rl, complete = !is.na(k) && d$ref_complete[k] %in% 1)
 }
 
-auto_rank <- function(units, shape = "circular") {
+auto_rank <- function(units, shape = "circular", annot = NULL) {
   A <- AUTO_CHECK
+  units <- auto_live(units)
   if (!nrow(units)) {
     return(data.frame(
       set = units$set, rank = integer(), suggested = logical(),
@@ -276,6 +277,21 @@ auto_rank <- function(units, shape = "circular") {
   use_len <- all(vapply(P, function(p) p$none || !is.na(p$band), NA))
   S <- t(vapply(P, function(p) c(as.integer(p$s), p$ord), numeric(6)))
   if (!use_len) S[, 2] <- 0
+  if (!is.null(annot)) {
+    ps <- vapply(P, `[[`, "", "set")
+    pp <- vapply(P, `[[`, 1L, "path")
+    ak <- match(paste(ps, pp), paste(annot$set, annot$path))
+    done <- !is.na(ak) & annot$status[ak] %in% "done"
+    col <- function(v) {
+      x <- as.numeric(v[ak])
+      x[!done] <- NA
+      if (any(is.na(x[done]))) x[] <- 0
+      x[is.na(x)] <- 0
+      x
+    }
+    S <- cbind(as.numeric(!done), S[, 1:2, drop = FALSE], col(annot$n_missing), col(annot$n_stops), S[, 3:5, drop = FALSE],
+               col(annot$n_extra), col(annot$n_warn), S[, 6])
+  }
   o <- do.call(order, unname(as.data.frame(S)))
   P <- P[o]
   S <- S[o, , drop = FALSE]
@@ -292,7 +308,9 @@ auto_rank <- function(units, shape = "circular") {
     notes = vapply(P, function(p) paste(p$notes, collapse = "; "), ""),
     stringsAsFactors = FALSE
   )
-  if (nrow(out) > 1 && !P[[1]]$none && !P[[2]]$none && all(S[1, 1:5] == S[2, 1:5])) {
+  nk <- ncol(S) - 1L
+  if (!is.null(annot)) out$suggested <- out$suggested & S[, 1] == 0
+  if (nrow(out) > 1 && !P[[1]]$none && !P[[2]]$none && all(S[1, seq_len(nk)] == S[2, seq_len(nk)])) {
     out$notes[1] <- paste(c(if (nzchar(out$notes[1])) out$notes[1], paste("similar to", out$set[2])), collapse = "; ")
   }
   out

@@ -371,6 +371,7 @@ new_db <- function(
       status TEXT,
       notes TEXT,
       time_stamp INTEGER,
+      keep INTEGER,
       PRIMARY KEY (ID, assemble_opts)
     );"
   )

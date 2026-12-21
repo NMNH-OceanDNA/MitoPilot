@@ -63,12 +63,17 @@ fetch_annotate_units <- function(session = getDefaultReactiveDomain()) {
     # note so all four name the same reference.
     dplyr::left_join(unit_ref_facts(db), by = c("ID", "path", "scaffold"))
 
+  # contigs of multi-method results left out of annotation are not shown
+  left_out <- DBI::dbGetQuery(db, paste("SELECT a.ID, a.path, a.scaffold FROM annotate a WHERE NOT",
+                                        auto_kept_sql("a")))
+
   dplyr::inner_join(annotate, assemble, by = "ID") |>
     dplyr::left_join(taxa, by = "ID") |>
     dplyr::left_join(export_state, by = c("ID", "path", "scaffold")) |>
     dplyr::collect() |>
     .specimen_status_join(db) |>
     dplyr::inner_join(assemblies_unit, by = c("ID", "path", "scaffold")) |>
+    dplyr::anti_join(left_out, by = c("ID", "path", "scaffold")) |>
     dplyr::left_join(annotations, by = c("ID", "path", "scaffold")) |>
     dplyr::left_join(orf_enabled, by = c("ID", "path", "scaffold")) |>
     # topology: curated (annotate) value once validated, else the assembly's.
@@ -163,30 +168,160 @@ tool_feature_summary <- function(ann, user_annot) {
 #' @noRd
 annotate_csv_drop <- function(user_annot) {
   c("output", "view", "poor_blast_ref", "warnings_details", "blast_accession_auto",
-    "toolGenes", if (!isTRUE(user_annot)) "toolCount")
+    "toolGenes", "auto_n", if (!isTRUE(user_annot)) "toolCount")
+}
+
+# Annotate state codes from least to most advanced
+ANNOTATE_STATE_RANK <- c("0", "1", "4", "3", "2")
+
+#' Fold the per-method unit rows of unpicked multi-method samples into one row each
+#' @param units frame from [fetch_annotate_units]
+#' @param unpicked sample IDs to fold
+#' @noRd
+annotate_fold_unpicked <- function(units, unpicked) {
+  units$auto_n <- NA_integer_
+  units$view <- NA_character_
+  if (!any(units$ID %in% unpicked)) return(units)
+  blank <- intersect(
+    c("path", "scaffold", "length_raw", "length", "topology", "scaffolds", "blast_accession",
+      "blast_ref_status", "blast_accession_auto", "blast_species", "blast_lineage", "blast_pident",
+      "blast_qcovs", "structure", "PCGCount", "tRNACount", "rRNACount", "ORFCount", "toolCount",
+      "toolGenes", "missing", "extra", "warnings", "warnings_details", "reviewed", "problematic",
+      "partial", "export_group", "export_time_stamp"),
+    names(units))
+  keep <- rep(TRUE, nrow(units))
+  for (id in intersect(unpicked, units$ID)) {
+    k <- which(units$ID == id)
+    keep[k[-1]] <- FALSE
+    sw <- as.character(units$annotate_switch[k])
+    busy <- any(sw %in% c("0", "1", "4"))
+    ndone <- sum(sw == "2")
+    shared <- function(col) {
+      v <- unique(units[[col]][k])
+      if (length(v) > 1L) "mixed" else v
+    }
+    for (col in intersect(c("annotate_opts", "curate_opts", "orf_opts"), names(units))) {
+      units[[col]][k[1]] <- shared(col)
+    }
+    for (col in blank) units[[col]][k[1]] <- NA
+    units$annotate_switch[k[1]] <- as.integer(sw[which.min(match(sw, ANNOTATE_STATE_RANK))])
+    units$annotate_lock[k[1]] <- 0L
+    units$auto_n[k[1]] <- length(k)
+    units$view[k[1]] <- if (!busy && ndone >= 1L) "pick" else "wait"
+    units$annotate_notes[k[1]] <- if (busy) {
+      paste0("Multi: ", length(k), " results, annotating")
+    } else if (ndone == 0L) {
+      paste0("Multi: none of ", length(k), " results annotated; unlock and pick in Assemble")
+    } else if (ndone < length(k)) {
+      paste0("Multi: ", ndone, " of ", length(k), " results annotated, pick one")
+    } else {
+      paste0("Multi: ", length(k), " results, pick one")
+    }
+  }
+  units[keep, , drop = FALSE]
+}
+
+#' Details/output/undo cell values; folded rows keep their pick/wait view
+#' @noRd
+annotate_row_actions <- function(df, undo_ids = character(0)) {
+  folded <- df$view %in% c("pick", "wait")
+  done <- df$annotate_switch == 2 | (df$annotate_switch == 3 & !is.na(df$PCGCount %||% NA))
+  df$output <- ifelse(done & !folded, "output", NA_character_)
+  df$view <- ifelse(folded, df$view,
+                    ifelse(!done, NA_character_, ifelse(df$ID %in% undo_ids, "undo", "details")))
+  df
+}
+
+#' Icon button for an Annotate cell that sets a Shiny input to the row's sample ID
+#' @noRd
+annotate_id_bttn <- function(inputId, icon, title) {
+  sprintf(
+    "function(ci) {
+      var id = String(ci.row.ID).replace(/'/g, '&#39;');
+      return `<button type='button' class='icon-bttn-text grow' data-id='${id}' title='%s' aria-label='%s' ` +
+        `onclick='event.stopPropagation(); Shiny.setInputValue(&#39;%s&#39;, this.dataset.id, {priority: &#39;event&#39;})'>` +
+        `<i class='%s' aria-hidden='true'></i></button>`;
+    }",
+    mp_js_attr(title), mp_js_attr(title), inputId, icon
+  )
+}
+
+#' Replace folded rows (NA path) of an update frame by one row per live unit
+#' @noRd
+annotate_expand_units <- function(con, upd) {
+  folded <- is.na(upd$path)
+  if (!any(folded)) return(upd)
+  vals <- unique(upd[folded, setdiff(names(upd), c("path", "scaffold")), drop = FALSE])
+  units <- annotate_row_units(con, upd[folded, , drop = FALSE])
+  rbind(upd[!folded, , drop = FALSE],
+        dplyr::left_join(units[units$ID %in% vals$ID, ], vals, by = "ID")[names(upd)])
+}
+
+#' Annotation units a table row acts on: its own unit, or every live unit of a folded row
+#' @param con database connection
+#' @param row data frame with ID, path, scaffold
+#' @param cols annotate columns to return; folded rows read them from the database
+#' @noRd
+annotate_row_units <- function(con, row, cols = c("ID", "path", "scaffold")) {
+  one <- row[!is.na(row$path), cols, drop = FALSE]
+  ids <- unique(row$ID[is.na(row$path)])
+  if (!length(ids)) return(as.data.frame(one))
+  all <- DBI::dbGetQuery(con, paste0(
+    "SELECT ", paste0("a.", cols, collapse = ", "), " FROM annotate a JOIN assemblies s ",
+    "ON s.ID = a.ID AND s.path = a.path AND s.scaffold = a.scaffold ",
+    "WHERE s.ignore != 1 AND ", auto_kept_sql("a"), " AND a.ID IN (",
+    paste(DBI::dbQuoteString(con, ids), collapse = ","), ")"))
+  rbind(as.data.frame(one), all)
+}
+
+#' Sample IDs with a locked unit among table rows (folded rows checked unit by unit)
+#' @noRd
+annotate_locked_ids <- function(con, rows) {
+  u <- annotate_row_units(con, rows, c("ID", "path", "scaffold", "annotate_lock"))
+  unique(u$ID[u$annotate_lock %in% 1])
+}
+
+#' Units of table rows d using option set `set` in column col, minus the units of sel
+#' @noRd
+annotate_opts_users <- function(con, d, col, set, sel) {
+  u <- annotate_row_units(con, d, c("ID", "path", "scaffold", "annotate_lock", col))
+  dplyr::anti_join(u[u[[col]] %in% set, , drop = FALSE], annotate_row_units(con, sel),
+                   by = c("ID", "path", "scaffold"))
+}
+
+#' Drop unpicked multi-method samples from a lock update; msg names them
+#' @noRd
+annotate_lock_filter <- function(con, upd) {
+  un <- auto_unpicked(con, unique(upd$ID))
+  list(
+    upd = upd[!upd$ID %in% un, , drop = FALSE],
+    msg = if (length(un)) {
+      paste0("Not locked: ", mp_id_list(un), ". Use Compare and pick in the Annotate table first.")
+    }
+  )
+}
+
+# Option set shown preselected: NA or "mixed" (folded row) fall back to the default set
+opts_preselect <- function(x) {
+  x[is.na(x) | x == "mixed"] <- "default"
+  x
 }
 
 #' Populate the Annotate table - one row per (ID, path, scaffold) unit
 #'
 #' Multi-assembly: each non-ignored scaffold/path is its own annotation unit and
-#' its own row (no parent/child rollup). Per-sample columns (Taxon, BLAST ref)
+#' its own row (no parent/child rollup), except unpicked multi-method samples, which
+#' fold to one row. Per-sample columns (Taxon, BLAST ref)
 #' repeat across a sample's unit rows. `path`/`scaffold` are shown so the user can
 #' tell units apart and they key every per-row action.
 #'
 #' @param session reactive session
 #' @noRd
 fetch_annotate_data <- function(session = getDefaultReactiveDomain()) {
-  fetch_annotate_units(session) |>
-    dplyr::mutate(
-      output = dplyr::case_when(
-        annotate_switch > 1 ~ "output",
-        .default = NA_character_
-      ),
-      view = dplyr::case_when(
-        annotate_switch > 1 ~ "details",
-        .default = NA_character_
-      )
-    ) |>
+  con <- session$userData$con
+  units <- fetch_annotate_units(session)
+  annotate_fold_unpicked(units, auto_unpicked(con, unique(units$ID))) |>
+    annotate_row_actions(auto_undo_ids(con, locked = TRUE)) |>
     dplyr::arrange(dplyr::desc(time_stamp), ID, path, scaffold) |>
     # reactable renders in data-frame order: keep main's layout with path/scaffold
     # inserted right after ID.
@@ -259,10 +394,8 @@ annotate_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
   # An annotate row can carry NA option sets (a unit rebuilt with nothing to
   # inherit from). Comparing against NA subsets to a row of NAs, and fromJSON()
   # then errors and takes the whole app down, so treat NA as the default set.
-  sel_annotate <- rv$updating$annotate_opts
-  sel_annotate[is.na(sel_annotate)] <- "default"
-  sel_curate <- rv$updating$curate_opts
-  sel_curate[is.na(sel_curate)] <- "default"
+  sel_annotate <- opts_preselect(rv$updating$annotate_opts)
+  sel_curate <- opts_preselect(rv$updating$curate_opts)
   if (length(unique(sel_annotate)) == 1) {
     current <- rv$annotate_opts[rv$annotate_opts$annotate_opts == sel_annotate[1], ]
     run_tools_on <- isTRUE(as.logical(current$run_tools %||% 0L))
@@ -590,8 +723,7 @@ curate_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
   req(rv$updating)
   current <- list()
   # NA option sets subset to a row of NAs and crash fromJSON(); see annotate_opts_modal
-  sel_curate <- rv$updating$curate_opts
-  sel_curate[is.na(sel_curate)] <- "default"
+  sel_curate <- opts_preselect(rv$updating$curate_opts)
   rv$params <- rv$curate_opts$params[rv$curate_opts$curate_opts == sel_curate[1]] |>
     jsonlite::fromJSON()
 
@@ -778,8 +910,7 @@ orf_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
 
   # NA option sets subset to a row of NAs, not zero rows, so the nrow() fallback
   # below never fires for them; see annotate_opts_modal
-  sel_orf <- rv$updating$orf_opts
-  sel_orf[is.na(sel_orf)] <- "default"
+  sel_orf <- opts_preselect(rv$updating$orf_opts)
   if (length(unique(sel_orf)) == 1) {
     current <- rv$orf_opts[rv$orf_opts$orf_opts == sel_orf[1], ]
     # Fall back to the default parameter set if the sample's orf_opts is unset

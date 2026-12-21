@@ -1312,3 +1312,19 @@ details.mp-nmnh-cols label { font-size: var(--mp-fs-meta); }
   font-weight: 600;
   color: var(--mp-primary);
 }
+/* Compare window cell worse than the best annotated result */
+.mp-cell-caution { background: var(--mp-warning-soft); }
+/* Annotations side by side: methods disagree, problem, gene absent */
+.mp-gt-col { border-left: 1px solid var(--mp-border); }
+.mp-gt-diff { background: var(--mp-warning-soft); }
+.mp-gt-bad, .mp-gt-miss { background: var(--mp-danger-soft); }
+.mp-gt-miss em { color: var(--mp-danger); }
+.mp-gt-ok { color: var(--mp-success); margin-left: 5px; }
+.mp-gt-tag { margin-left: 6px; padding: 0 4px; border-radius: 3px; font-size: var(--mp-fs-meta); background: rgba(0, 0, 0, 0.06); }
+.mp-gt-open { padding: 6px 12px 10px 28px; }
+.mp-gt-detail th, .mp-gt-detail td { padding: 3px 10px; text-align: left; }
+.mp-gt-detail thead th { border-bottom: 1px solid #ddd; }
+.mp-gene-aln { margin-top: 10px; }
+.mp-gene-aln-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 6px; }
+.mp-gene-aln-head strong { margin-right: 6px; }
+.mp-gene-jump { font-family: var(--mp-font-mono); }

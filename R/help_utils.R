@@ -106,6 +106,32 @@ auto_compare_help <- function() {
       "Compared with other results: how this result differs from each other result, as base pair differences, small gaps, and large gaps (stretches it has extra or is missing). Blank when no comparison was saved.",
       "Checks not available: no checks were saved for this result, so only its topology counts toward the suggestion.",
       "GenBank reference: a row's details show its alignment to the closest GenBank reference. When the search found more references, pick one from this list to see that alignment instead. This only changes the view."
+    ),
+    keep = paste(
+      "Tick the methods whose results should be annotated, then save. Only a method that gave one contig can be kept;",
+      "to get there, open the method's Details and ignore its other contigs or paths.",
+      "Keep at least two, or select one method instead. Methods left out are not annotated and do not appear in Annotate;",
+      "unlock the sample here to change the choice."
+    ),
+    pick_annot = paste(
+      "Compare the multi-method results and pick one.",
+      "Each method's contig is annotated; pick one before editing, locking, or export."
+    ),
+    annot_cols = mp_help_bullets(
+      "PCGs, tRNAs, rRNAs: how many of each gene type were annotated on the method's contig.",
+      "Missing and Extra: expected genes not found on the contig, and genes found more often than expected. Gene names are shown when there are three or fewer.",
+      "Internal stops: protein-coding genes with a stop codon inside them. Blank means unknown (no protein was saved for this contig).",
+      "Warnings: how many annotation warnings the method's contig carries.",
+      "Tinted cells are worse than the best method in that column.",
+      "Recommended here weighs, in order: circular if expected, right length, fewest missing genes, fewest internal stops, then repeats, coverage, and error.",
+      "A method whose annotation did not finish has blank columns and cannot be selected."
+    ),
+    genes = "Show or hide the genes under each row (PCG, rRNA, tRNA; red outline: internal stop)",
+    side_by_side = mp_help_bullets(
+      "One row per gene, one column per method. A cell gives the length and a check mark, a short problem tag, \"not found\", \"not annotated\" while that method waits for annotation, or \"annotation failed\".",
+      "Differences only lists genes where the methods disagree on presence, copies, parts, length, strand, start or stop codon, or checks. Start and end positions do not count, since each assembler starts a circular contig at a different base.",
+      "Click a gene to see each method's copies, then, for PCGs and rRNAs, an alignment of the methods and their reference sequences.",
+      "The line above the alignment says whether the methods are identical; click a difference to scroll to it."
     )
   )
 }

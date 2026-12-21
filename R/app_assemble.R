@@ -1391,6 +1391,8 @@ assemble_server <- function(id) {
 
     # Open Assembly Details ----
     observeEvent(input$details, ignoreInit = T, {
+      rv$details_method <- NULL
+      session$userData$compare_return <- FALSE
       rv$updating <- rv$data |> dplyr::slice(as.numeric(input$details))
       trigger("coverage_modal")
     })
@@ -1403,173 +1405,11 @@ assemble_server <- function(id) {
     })
 
     # Compare and pick (multi-method) ----
-    auto_x_open <- reactiveVal(0L)
-    files_on_disk_server("auto_files", reactive(rv$auto_id))
+    auto_compare_open <- auto_compare_server(input, output, session, rv,
+                                             on_change = function() trigger("refresh_assemble"))
     observeEvent(input$compare_pick, ignoreInit = T, {
-      rv$auto_id <- rv$data$ID[row_of(input$compare_pick)]
-      shape <- auto_shape_get(session$userData$con, rv$auto_id)
-      auto_x_open(auto_x_open() + 1L)
-      rv$auto_cmp <- auto_candidates_summary(session$userData$con, rv$auto_id, shape)
-      auto_compare_modal(rv$auto_cmp, rv$auto_id, shape,
-                         taxon = rv$data$Taxon[row_of(input$compare_pick)] %|NA|% "NA")
-    })
-    output$auto_cmp_tbl <- reactable::renderReactable(auto_compare_table(req(rv$auto_cmp)))
-    observeEvent(input$auto_shape, ignoreInit = T, {
-      con <- session$userData$con
-      req(rv$auto_id, input$auto_shape != auto_shape_get(con, rv$auto_id))
-      auto_shape_set(con, auto_sample_set(con, rv$auto_id), input$auto_shape)
-      rv$assemble_opts <- dplyr::tbl(con, "assemble_opts") |> dplyr::collect()
-      rv$auto_cmp <- auto_candidates_summary(con, rv$auto_id, input$auto_shape)
-    })
-    output$auto_cmp_detail <- renderUI({
-      auto_x_open()
-      s <- req(rv$auto_cmp)
-      auto_ref_ui(ns, attr(s, "units"), s)
-    })
-    output$auto_cross <- renderUI({
-      auto_x_open()
-      s <- req(rv$auto_cmp)
-      auto_cross_ui(ns, attr(s, "units"), s)
-    })
-    # Contigs switched on in one of the two result pickers (prefix auto_x or auto_r)
-    auto_shown_for <- function(prefix) {
-      prev <- new.env()
-      observe({
-        s <- req(rv$auto_cmp)
-        u <- attr(s, "units")
-        for (i in auto_cross_use(s)) {
-          id <- paste0(prefix, "_path_", i)
-          pth <- input[[id]]
-          old <- prev[[id]]
-          prev[[id]] <- pth
-          if (is.null(pth) || is.null(old) || old == pth || !auto_cross_multi_piece(u[u$set == s$set[i], , drop = FALSE])) next
-          pc <- u[u$set == s$set[i] & u$path == as.integer(pth), , drop = FALSE]
-          updateCheckboxGroupInput(session, paste0(prefix, "_pieces_", i), inline = TRUE,
-                                   choices = stats::setNames(pc$scaffold, paste("contig", pc$scaffold)),
-                                   selected = pc$scaffold[pc$ignore %in% 0])
-        }
-      })
-      reactive({
-        auto_x_open()
-        s <- req(rv$auto_cmp)
-        u <- attr(s, "units")
-        out <- lapply(auto_cross_use(s), function(i) {
-          if (isFALSE(input[[paste0(prefix, "_show_", i)]])) return(NULL)
-          uu <- u[u$set == s$set[i], , drop = FALSE]
-          pth <- as.integer(input[[paste0(prefix, "_path_", i)]] %||% s$path[i])
-          if (!pth %in% uu$path) pth <- s$path[i]
-          pc <- uu[uu$path == pth, , drop = FALSE]
-          keep <- pc$ignore %in% 0
-          pid <- paste0(prefix, "_pieces_", i)
-          if (auto_cross_multi_piece(uu) && pid %in% names(input)) keep <- pc$scaffold %in% as.integer(input[[pid]])
-          data.frame(set = rep(s$set[i], sum(keep)), path = pc$path[keep], scaffold = pc$scaffold[keep])
-        })
-        do.call(rbind, c(list(data.frame(set = character(0), path = integer(0), scaffold = integer(0))), out))
-      })
-    }
-    auto_x_shown <- auto_shown_for("auto_x")
-    auto_r_shown <- auto_shown_for("auto_r")
-    auto_r_refs <- reactive({
-      s <- req(rv$auto_cmp)
-      u <- attr(s, "units")
-      auto_ref_refs(session$userData$con, rv$auto_id, auto_r_shown(), first = u$accession[match(s$path[1], u$path)])
-    })
-    auto_r_acc <- reactive({
-      r <- auto_r_refs()
-      if (!length(r)) return(NULL)
-      if (isTRUE(input$auto_ref %in% r)) input$auto_ref else r[[1]]
-    })
-    output$auto_ref_pick_ui <- renderUI({
-      r <- auto_r_refs()
-      if (!length(r)) return(NULL)
-      keep <- isolate(input$auto_ref)
-      div(
-        style = "display: flex; align-items: flex-end; gap: 8px;",
-        div(style = "flex: 1;", selectInput(ns("auto_ref"), "GenBank reference", r, width = "100%",
-                                            selected = if (isTRUE(keep %in% r)) keep else r[[1]])),
-        uiOutput(ns("auto_ref_link"), style = "margin-bottom: 15px;")
-      )
-    })
-    output$auto_ref_link <- renderUI(auto_ref_link(req(auto_r_acc())))
-    auto_r_version <- 0L
-    observe({
-      sh <- auto_r_shown()
-      acc <- req(auto_r_acc())
-      auto_r_version <<- auto_r_version + 1L
-      p <- tryCatch(auto_ref_payload(session$userData$con, rv$auto_id, sh, acc, auto_r_version), error = function(e) NULL)
-      req(p)
-      p$id <- ns("auto_ref_canvas")
-      session$sendCustomMessage("mpcross", p)
-    })
-    output$auto_r_note <- renderUI({
-      if (!nrow(auto_r_shown())) p(class = "text-muted", "Switch on at least one result.")
-      else if (!length(auto_r_refs())) p(class = "text-muted", "No saved alignment for the results shown.")
-    })
-    auto_x_version <- 0L
-    auto_x_keys <- NULL
-    auto_x_pay <- reactive({
-      sh <- auto_x_shown()
-      k <- paste(sh$path, sh$scaffold)
-      if (!identical(k, auto_x_keys)) {
-        auto_x_version <<- auto_x_version + 1L
-        auto_x_keys <<- k
-      }
-      tryCatch(auto_cross_payload(session$userData$con, rv$auto_id, sh, version = auto_x_version),
-               error = function(e) NULL)
-    })
-    observe({
-      p <- req(auto_x_pay())
-      p$diffs <- NULL
-      p$id <- ns("auto_cross_canvas")
-      session$sendCustomMessage("mpcross", p)
-    })
-    output$auto_x_note <- renderUI({
-      if (!nrow(auto_x_shown())) p(class = "text-muted", "Switch on at least one result.")
-    })
-    output$auto_x_diffs <- reactable::renderReactable({
-      p <- req(auto_x_pay())
-      req(length(p$rows))
-      auto_cross_diff_table(p, ns)
-    })
-    observeEvent(input$auto_x_diff, {
-      p <- req(auto_x_pay())
-      d <- p$diffs[input$auto_x_diff, , drop = FALSE]
-      req(nrow(d) == 1)
-      pad <- ceiling(0.1 * (d$col2 - d$col1 + 1))
-      session$sendCustomMessage("mpcross_goto", list(id = ns("auto_cross_canvas"), col1 = max(1L, d$col1 - pad),
-                                                     col2 = min(p$ncol, d$col2 + pad)))
-    })
-    observeEvent(input$auto_use, ignoreInit = T, {
-      i <- match(input$auto_use, rv$auto_cmp$set)
-      req(!is.na(i), rv$auto_cmp$status[i] == "ok")
-      rv$auto_use_set <- rv$auto_cmp$set[i]
-      rv$auto_use_shown <- opts_shown(rv$auto_use_set, rv$auto_cmp$assembler[i])
-      mp_confirm("auto_use_confirm", title = "Select this method",
-                 text = paste0("Keep the result of '", rv$auto_use_shown, "' for ", rv$auto_id,
-                               "? Other results are archived, can be restored in the sample's assembly details window."),
-                 action_label = "Select this method")
-    })
-    observeEvent(input$auto_use_confirm, {
-      req(isTRUE(input$auto_use_confirm))
-      warn <- NULL
-      ok <- tryCatch(withCallingHandlers(
-        auto_pick_candidate(session$userData$con, session$userData$dir_out, rv$auto_id, rv$auto_use_set),
-        warning = function(w) {
-          warn <<- conditionMessage(w)
-          invokeRestart("muffleWarning")
-        }
-      ), error = function(e) {
-        mp_alert("Not picked", conditionMessage(e), type = "error")
-        FALSE
-      })
-      req(isTRUE(ok))
-      removeModal()
-      trigger("refresh_assemble")
-      if (is.null(warn)) {
-        mp_toast(paste0(rv$auto_id, " now uses '", rv$auto_use_shown, "'."), type = "success")
-      } else {
-        mp_alert("Picked, with a problem", warn, type = "warning")
-      }
+      i <- row_of(input$compare_pick)
+      auto_compare_open(rv$data$ID[i], taxon = rv$data$Taxon[i] %|NA|% "NA")
     })
 
     # CSV Export ----

@@ -228,3 +228,49 @@ test_that("empty units give an empty table", {
   expect_equal(nrow(e), 0)
   expect_named(e, c("set", "rank", "suggested", "path", "shape_ok", "len_band", "notes"))
 })
+
+an <- function(set, status = "done", n_missing = 0L, n_stops = 0L, n_extra = 0L, n_warn = 0L, path = 1L) {
+  data.frame(set = set, path = path, status = status, n_missing = n_missing, n_stops = n_stops,
+             n_extra = n_extra, n_warn = n_warn, stringsAsFactors = FALSE)
+}
+
+test_that("annotation: fewer missing genes wins when assembly checks tie", {
+  r <- auto_rank(rbind(u("a", 1), u("b", 2)), annot = rbind(an("a", n_missing = 1L), an("b")))
+  expect_equal(r$set, c("b", "a"))
+  expect_true(r$suggested[1])
+})
+
+test_that("annotation: shape and length stay ahead of missing genes", {
+  r <- auto_rank(rbind(u("a", 1, "linear"), u("b", 2, length = 16500)),
+                 annot = rbind(an("a"), an("b", n_missing = 1L)))
+  expect_equal(r$set[1], "b")
+  r <- auto_rank(rbind(u("a", 1, length = 20625), u("b", 2)), annot = rbind(an("a"), an("b", n_missing = 3L)))
+  expect_equal(r$set[1], "b")
+})
+
+test_that("annotation: stops beat coverage; NA stops skip the step", {
+  r <- auto_rank(rbind(u("a", 1, depth_cv = 0.1), u("b", 2, depth_cv = 5)),
+                 annot = rbind(an("a", n_stops = 1L), an("b")))
+  expect_equal(r$set[1], "b")
+  r <- auto_rank(rbind(u("a", 1, repeat_max = 1500), u("b", 2)),
+                 annot = rbind(an("a", n_stops = NA_integer_), an("b", n_stops = 2L)))
+  expect_equal(r$set[1], "b")
+})
+
+test_that("annotation: extra genes and warnings break last ties", {
+  r <- auto_rank(rbind(u("a", 1), u("b", 2), u("c", 3)),
+                 annot = rbind(an("a", n_extra = 1L), an("b", n_warn = 1L), an("c")))
+  expect_equal(r$set, c("c", "b", "a"))
+})
+
+test_that("annotation: a result that is not done ranks last and is never suggested", {
+  r <- auto_rank(rbind(u("a", 1), u("b", 2, "linear")), annot = rbind(an("a", "failed"), an("b")))
+  expect_equal(r$set, c("b", "a"))
+  r <- auto_rank(u("a", 1), annot = an("a", "waiting"))
+  expect_false(r$suggested)
+})
+
+test_that("annot = NULL is the plain ranking", {
+  x <- rbind(u("a", 1, "linear"), u("b", 2, length = 16665), u("c", 3))
+  expect_identical(auto_rank(x, annot = NULL), auto_rank(x))
+})

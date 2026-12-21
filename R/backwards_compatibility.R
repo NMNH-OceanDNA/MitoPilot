@@ -218,6 +218,7 @@ backwards_compatibility <- function(
       "auto_set" %in% names(assemble_table) &&
       "auto_pick" %in% names(assemble_table) &&
       "auto_candidates" %in% DBI::dbListTables(con) &&
+      "keep" %in% DBI::dbListFields(con, "auto_candidates") &&
       "auto_checks" %in% DBI::dbListTables(con) &&
       "auto_cross" %in% DBI::dbListTables(con) &&
       "problematic" %in% names(annotate_table) &&
@@ -1544,9 +1545,14 @@ backwards_compatibility <- function(
         status TEXT,
         notes TEXT,
         time_stamp INTEGER,
+        keep INTEGER,
         PRIMARY KEY (ID, assemble_opts)
       );"
     )
+  }
+  if (!"keep" %in% DBI::dbListFields(con, "auto_candidates")) {
+    message("added 'keep' column to auto_candidates table")
+    DBI::dbExecute(con, "ALTER TABLE auto_candidates ADD COLUMN keep INTEGER")
   }
 
   if (!DBI::dbExistsTable(con, "auto_checks")) {
@@ -2512,7 +2518,7 @@ schema_gaps <- function(con) {
   if (!is_user_asmb(con) &&
       !has(all(c("auto_members", "auto_next_block", "auto_shape") %in% DBI::dbListFields(con, "assemble_opts")) &&
              all(c("auto_set", "auto_pick") %in% DBI::dbListFields(con, "assemble")) &&
-             DBI::dbExistsTable(con, "auto_candidates") &&
+             "keep" %in% DBI::dbListFields(con, "auto_candidates") &&
              DBI::dbExistsTable(con, "auto_checks") &&
              DBI::dbExistsTable(con, "auto_cross"))) {
     gaps <- c(gaps, "the project lacks the multi-method assembly columns and 'auto_candidates', 'auto_checks', and 'auto_cross' tables")

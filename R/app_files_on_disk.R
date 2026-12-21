@@ -64,12 +64,16 @@ files_on_disk_ui <- function(id) {
 #'
 #' @param id module id
 #' @param sample reactive: the sample ID shown
+#' @param hide reactive: parameter set folders not to list
 #' @noRd
-files_on_disk_server <- function(id, sample) {
+files_on_disk_server <- function(id, sample, hide = reactive(character(0))) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
     dir_out <- function() session$userData$dir_out
-    files <- reactive(assembly_files(dir_out(), req(sample())))
+    files <- reactive({
+      d <- assembly_files(dir_out(), req(sample()))
+      d[!d$folder %in% hide(), , drop = FALSE]
+    })
     index <- function() file.path(dir_out(), "all_contigs_index.csv")
     copy_btn <- function(path, label = NULL) tags$button(
       type = "button", class = "btn btn-default btn-xs", title = "Copy the path",

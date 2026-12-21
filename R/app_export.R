@@ -948,6 +948,7 @@ export_server <- function(id) {
       req(group)
       n <- sum(rv$data$export_group == group, na.rm = TRUE)
       out <- export_left_out(session$userData$con, group)
+      unpicked <- export_group_unpicked(session$userData$con, group)
       path <- file.path(session$userData$dir_out, "export", group)
       files <- c(
         paste0(group, ".fasta"), paste0(group, ".tbl"), "GFFs/",
@@ -967,6 +968,9 @@ export_server <- function(id) {
               sprintf("%s p%s.s%s (%s)", out$ID, out$path, out$scaffold, out$why),
               collapse = ", "))
           )
+        },
+        if (length(unpicked)) {
+          div(class = "mp-fg-warning", icon("triangle-exclamation"), " ", export_skip_msg(length(unpicked)))
         },
         div("Written to ", tags$code(class = "mp-path", path), " as: ",
             paste(files, collapse = ", ")),
@@ -1448,6 +1452,8 @@ export_server <- function(id) {
       # The export options modal is still on screen at this point.
       on_screen <- TRUE
       group <- exp_val("export_group")
+      unpicked <- export_group_unpicked(session$userData$con, group)
+      if (length(unpicked)) mp_toast(export_skip_msg(length(unpicked)), type = "warning")
       # PCG review needs a multi-sample group; flag_PCG_outliers/export_files
       # only review when length(IDs) > 1.
       # Units, not samples: one sample can contribute several records, and the

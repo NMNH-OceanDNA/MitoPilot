@@ -130,23 +130,143 @@ auto_unpicked <- function(con, ids) {
   ids[ids %in% a$ID]
 }
 
+# A method's contigs and paths: its non-ignored rows
+auto_live <- function(r) if (is.null(r$ignore)) r else r[r$ignore %in% 0, , drop = FALSE]
+
+# One row per method of the sample: can its result go to annotation (one path, one contig), and why not
+auto_can_keep <- function(con, id) {
+  m <- auto_sample_members(con, id)
+  ok <- DBI::dbGetQuery(con, "SELECT block, assemble_opts FROM auto_candidates WHERE ID = ? AND status = 'ok'",
+                        params = list(id))
+  asm <- DBI::dbGetQuery(con, "SELECT path, ignore FROM assemblies WHERE ID = ? AND path > 0", params = list(id))
+  reason <- vapply(seq_len(nrow(m)), function(i) {
+    r <- auto_live(asm[asm$path %/% 100 == m$block[i], , drop = FALSE])
+    np <- length(unique(r$path))
+    nc <- nrow(r)
+    if (!paste(m$block[i], m$set[i]) %in% paste(ok$block, ok$assemble_opts) || !nrow(r)) "no result"
+    else if (np > 1L) paste(np, "paths, cannot be kept yet")
+    else if (nc != 1L) paste(nc, "contigs, cannot be kept yet")
+    else ""
+  }, "")
+  data.frame(block = m$block, assemble_opts = m$set, can_keep = !nzchar(reason), reason = reason)
+}
+
+# Methods of unpicked samples that go to annotation: the saved choice, else all when every method can be kept
+auto_kept <- function(con, ids) {
+  empty <- data.frame(ID = character(0), block = integer(0), assemble_opts = character(0))
+  if (!DBI::dbExistsTable(con, "auto_candidates")) return(empty)
+  out <- lapply(unique(auto_unpicked(con, ids)), function(id) {
+    k <- auto_can_keep(con, id)
+    saved <- DBI::dbGetQuery(con, "SELECT assemble_opts, keep FROM auto_candidates WHERE ID = ? AND keep IS NOT NULL",
+                             params = list(id))
+    use <- if (nrow(saved)) k$can_keep & k$assemble_opts %in% saved$assemble_opts[saved$keep == 1]
+           else rep(nrow(k) > 0 && all(k$can_keep), nrow(k))
+    data.frame(ID = rep(id, sum(use)), block = k$block[use], assemble_opts = k$assemble_opts[use])
+  })
+  do.call(rbind, c(list(empty), out))
+}
+
+auto_set_keep <- function(con, id, blocks) {
+  if (!length(auto_unpicked(con, id))) stop("Sample ", id, " has no multi-method results waiting for a pick.")
+  if (isTRUE(DBI::dbGetQuery(con, "SELECT assemble_lock FROM assemble WHERE ID = ?", params = list(id))$assemble_lock == 1)) {
+    stop("Sample ", id, " is locked. Unlock it before changing which methods to keep.")
+  }
+  k <- auto_can_keep(con, id)
+  bad <- setdiff(blocks, k$block[k$can_keep])
+  if (length(bad)) {
+    stop("These methods cannot be kept for annotation: ",
+         paste(ifelse(bad %in% k$block, k$assemble_opts[match(bad, k$block)], bad), collapse = ", "), ".")
+  }
+  DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "UPDATE auto_candidates SET keep = 0 WHERE ID = ?", params = list(id))
+    for (b in blocks) DBI::dbExecute(con, "UPDATE auto_candidates SET keep = 1 WHERE ID = ? AND block = ?",
+                                     params = list(id, as.integer(b)))
+  })
+  invisible()
+}
+
+auto_keep_saved <- function(con, id) {
+  DBI::dbGetQuery(con, "SELECT COUNT(*) FROM auto_candidates WHERE ID = ? AND keep IS NOT NULL", params = list(id))[[1]] > 0
+}
+
+# What the Assemble compare window shows: ticks (saved choice, else can_keep), counts, lock
+auto_keep_state <- function(con, id) {
+  k <- auto_can_keep(con, id)
+  saved <- auto_keep_saved(con, id)
+  kept <- auto_kept(con, id)$block
+  k$ticked <- if (saved) k$block %in% kept else k$can_keep
+  list(methods = k, saved = saved, n_kept = length(kept),
+       locked = isTRUE(DBI::dbGetQuery(con, "SELECT assemble_lock FROM assemble WHERE ID = ?",
+                                       params = list(id))$assemble_lock == 1))
+}
+
+auto_clear_keep <- function(con, id) {
+  DBI::dbExecute(con, "UPDATE auto_candidates SET keep = NULL WHERE ID = ?", params = list(id))
+  invisible()
+}
+
+# SQL condition on table alias t (ID, path): the unit's method is kept for annotation
+# (keep = 1, or keep IS NULL). The annotation workflow's queries carry the same text.
+auto_kept_sql <- function(t) {
+  paste0("NOT EXISTS (SELECT 1 FROM auto_candidates k WHERE k.ID = ", t, ".ID AND k.block = ", t,
+         ".path / 100 AND COALESCE(k.keep, 1) != 1)")
+}
+
+# Blocks of a sample left out of annotation
+auto_left_out <- function(con, id) {
+  DBI::dbGetQuery(con, "SELECT block FROM auto_candidates WHERE ID = ? AND COALESCE(keep, 1) != 1 ORDER BY block",
+                  params = list(id))$block
+}
+
+# At lock: write the choice of every carried sample explicitly, 1 kept, 0 left out
+auto_lock_keep <- function(con, ids) {
+  k <- auto_kept(con, auto_carry_ok(con, ids))
+  DBI::dbWithTransaction(con, for (id in unique(k$ID)) {
+    DBI::dbExecute(con, "UPDATE auto_candidates SET keep = 0 WHERE ID = ?", params = list(id))
+    DBI::dbExecute(con, paste0("UPDATE auto_candidates SET keep = 1 WHERE ID = ? AND block IN (",
+                               paste(as.integer(k$block[k$ID == id]), collapse = ","), ")"), params = list(id))
+  })
+  invisible()
+}
+
+# Of ids, the unpicked samples with at least two methods kept for annotation
+auto_carry_ok <- function(con, ids) {
+  if (!auto_has_cols(con)) return(character(0))
+  n <- table(auto_kept(con, ids)$ID)
+  intersect(ids, names(n)[n >= 2L])
+}
+
+# Lock refusal for unpicked samples that cannot be carried, one sentence per reason
+auto_lock_refusal <- function(con, ids) {
+  why <- vapply(ids, function(id) {
+    n_can <- sum(auto_can_keep(con, id)$can_keep)
+    if (n_can == 1L) "one" else if (!auto_keep_saved(con, id) && n_can >= 2L) "choose" else "few"
+  }, "")
+  txt <- c(one = "Only one method gave a single contig. Open Compare and pick and select it.",
+           choose = "Open Compare and pick and choose which methods to keep for annotation.",
+           few = "Keep at least two methods for annotation, or select one.")
+  w <- names(txt)[names(txt) %in% why]
+  structure(paste0("Not locked: ", vapply(w, function(x) paste(ids[why == x], collapse = ", "), ""), ". ", txt[w], collapse = " "),
+            title = if (all(w == "one")) "Pick a result first" else if (!"one" %in% w) "Choose methods to keep"
+                    else "Pick a result or choose methods to keep")
+}
+
 # Usable candidates per unpicked Auto sample: ok, with paths still in the records
 auto_unpicked_counts <- function(con) {
   if (!auto_has_cols(con)) return(data.frame(ID = character(0), auto_n = integer(0)))
   DBI::dbGetQuery(con, paste(
     "SELECT a.ID, COUNT(c.ID) AS auto_n FROM assemble a",
     "LEFT JOIN auto_candidates c ON c.ID = a.ID AND c.status = 'ok' AND EXISTS (SELECT 1 FROM assemblies s",
-    "WHERE s.ID = c.ID AND s.path > 0 AND s.path / 100 = c.block)",
+    "WHERE s.ID = c.ID AND s.path > 0 AND s.ignore = 0 AND s.path / 100 = c.block)",
     "WHERE a.auto_set IS NOT NULL AND a.auto_pick IS NULL GROUP BY a.ID"
   ))
 }
 
 auto_block_note <- function(rows) {
-  if (length(unique(rows$path)) > 1L) return("Unable to resolve single assembly from reads")
-  if (nrow(rows) > 1L) {
-    return(if (sum(rows$ignore %in% 0) == 1L) "Output contains disconnected contigs"
-           else "Output contains disconnected contigs (fragmented)")
-  }
+  l <- auto_live(rows)
+  if (length(unique(l$path)) > 1L) return("Unable to resolve single assembly from reads")
+  if (nrow(l) > 1L) return("Output contains disconnected contigs (fragmented)")
+  if (nrow(l) == 1L && sum(rows$path == l$path) > 1L) return("Output contains disconnected contigs")
   NA_character_
 }
 
@@ -155,11 +275,13 @@ auto_sample_set <- function(con, id) {
   if (nrow(a)) a$auto_set[1] else NA_character_
 }
 
-auto_sample_members <- function(con, id) {
+# annotated: without the methods left out of annotation
+auto_sample_members <- function(con, id, annotated = FALSE) {
   set <- auto_sample_set(con, id)
-  auto_members_parse(if (is.na(set)) NA else
+  m <- auto_members_parse(if (is.na(set)) NA else
     DBI::dbGetQuery(con, "SELECT auto_members FROM assemble_opts WHERE assemble_opts = ?",
                     params = list(set))$auto_members)
+  if (annotated) m[!m$block %in% auto_left_out(con, id), , drop = FALSE] else m
 }
 
 # "linear" or "circular" (default) for the sample's multi-method set
@@ -182,9 +304,9 @@ AUTO_CHECK_COLS <- c("accession", "ref_length", "ref_complete", "length_diff", "
 
 auto_depth_num <- function(x) suppressWarnings(as.numeric(gsub("#", "", unlist(strsplit(x, " ")))))
 
-# One row per usable candidate unit, in the shape auto_rank() takes
-auto_candidate_units <- function(con, id) {
-  m <- auto_sample_members(con, id)
+# One row per usable candidate unit, in the shape auto_rank() takes; annotated: kept methods only
+auto_candidate_units <- function(con, id, annotated = FALSE) {
+  m <- auto_sample_members(con, id, annotated)
   m$order <- seq_len(nrow(m))
   ok <- DBI::dbGetQuery(con, "SELECT assemble_opts AS \"set\", block FROM auto_candidates WHERE ID = ? AND status = 'ok'",
                         params = list(id))
@@ -199,6 +321,8 @@ auto_candidate_units <- function(con, id) {
     u <- merge(u, chk, by = c("path", "scaffold"), all.x = TRUE)
   }
   for (k in setdiff(AUTO_CHECK_COLS, names(u))) u[[k]] <- rep(NA, nrow(u))
+  f <- auto_rows_fresh(con, id)
+  u[paste(u$path, u$scaffold) %in% paste(f$path, f$scaffold)[!f$fresh], AUTO_CHECK_COLS] <- NA
   u$ref_complete[!is.na(u$ref_length) & grepl("complete genome", u$blast_species, ignore.case = TRUE) &
                    !grepl("(in|nearly[ -]|near[ -]|almost |partial )complete genome", u$blast_species, ignore.case = TRUE)] <- 1
   u <- u[order(u$order, u$path, u$scaffold), c("set", "order", "path", "scaffold", "topology", "length", "depth", "ignore",
@@ -231,8 +355,8 @@ auto_set_checks <- function(u) {
   )
 }
 
-auto_candidates_summary <- function(con, id, shape = NULL) {
-  m <- auto_sample_members(con, id)
+auto_candidates_summary <- function(con, id, shape = NULL, annotated = FALSE) {
+  m <- auto_sample_members(con, id, annotated)
   o <- DBI::dbGetQuery(con, "SELECT assemble_opts, assembler FROM assemble_opts")
   cand <- DBI::dbGetQuery(con, "SELECT assemble_opts, block, status, notes FROM auto_candidates WHERE ID = ?",
                           params = list(id))
@@ -244,11 +368,13 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
   lin <- DBI::dbGetQuery(con, "SELECT path, blast_lineage FROM assemblies WHERE ID = ? AND path > 0 ORDER BY path, scaffold",
                          params = list(id))
   rows <- lapply(seq_len(nrow(m)), function(i) {
-    r <- asm[asm$path %/% 100 == m$block[i], , drop = FALSE]
+    all_r <- asm[asm$path %/% 100 == m$block[i], , drop = FALSE]
+    r <- auto_live(all_r)
     k <- which(cand$assemble_opts == m$set[i] & cand$block %in% m$block[i])[1]
     status <- if (is.na(k)) "no result" else if (cand$status[k] == "ok" && nrow(r)) "ok" else
       if (cand$status[k] == "ok") "no result" else "failed"
     ok <- status == "ok"
+    has_contigs <- !is.na(k) && cand$status[k] == "ok" && nrow(all_r) > 0
     h <- hits[hits$path %/% 100 == m$block[i], , drop = FALSE][1, ]
     d <- auto_depth_num(r$depth)
     data.frame(
@@ -263,16 +389,18 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
       mean_depth = if (ok && any(!is.na(d))) round(mean(d, na.rm = TRUE), 1) else NA_real_,
       relative = if (ok) h$blast_species else NA_character_,
       pident = if (ok) h$blast_pident else NA_real_,
-      notes = if (ok) auto_block_note(r) else if (status == "failed") cand$notes[k] %|NA|% "failed"
-              else "No result from the last run."
+      notes = if (ok) auto_block_note(all_r) else if (status == "failed") cand$notes[k] %|NA|% "failed"
+              else if (has_contigs) "Every contig is ignored." else "No result from the last run.",
+      has_contigs = has_contigs
     )
   })
   s <- do.call(rbind, c(list(data.frame(set = character(0), assembler = character(0), status = character(0),
                                         paths = integer(0), pieces = integer(0), lengths = character(0), topology = character(0),
                                         mean_depth = numeric(0), relative = character(0), pident = numeric(0),
-                                        notes = character(0))), rows))
-  units <- auto_candidate_units(con, id)
-  rk <- auto_rank(units, shape %||% auto_shape_get(con, id))
+                                        notes = character(0), has_contigs = logical(0))), rows))
+  units <- auto_candidate_units(con, id, annotated)
+  annot <- if (annotated) auto_annot_summary(con, id)
+  rk <- auto_rank(units, shape %||% auto_shape_get(con, id), annot)
   k <- match(s$set, rk$set)
   s$rank <- rk$rank[k]
   s$path <- rk$path[k]
@@ -282,7 +410,7 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
   s$error <- s$rep_depth <- rep(NA_real_, nrow(s))
   s$spark <- rep(list(numeric(0)), nrow(s))
   for (i in which(!is.na(k))) {
-    ui <- units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE]
+    ui <- auto_live(units[units$set == s$set[i] & units$path == rk$path[k[i]], , drop = FALSE])
     ck <- auto_set_checks(ui)
     s$length_note[i] <- ck$length_note
     s$len_acc[i] <- stats::na.omit(ui$accession)[1]
@@ -304,6 +432,11 @@ auto_candidates_summary <- function(con, id, shape = NULL) {
     }
     s$notes[i] <- paste(c(if (nzchar(nt)) nt,
                           stats::na.omit(s$notes[i])), collapse = "; ")
+  }
+  if (annotated) {
+    a <- annot[match(s$set, annot$set), setdiff(names(annot), c("set", "path")), drop = FALSE]
+    names(a)[names(a) == "status"] <- "annot_status"
+    s <- cbind(s, a)
   }
   s$cross <- tryCatch(auto_cross_notes(con, id, s), error = function(e) rep(NA_character_, nrow(s)))
   s <- s[order(is.na(s$rank), s$rank, match(s$status, c("ok", "failed", "no result"))), , drop = FALSE]
@@ -330,31 +463,51 @@ auto_pick_backup <- function(con, id, assemble_row) {
   rows <- lapply(stats::setNames(names(w), names(w)), function(t) {
     DBI::dbGetQuery(con, paste("SELECT * FROM", t, "WHERE", w[[t]]), params = list(id))
   })
-  blob <- memCompress(serialize(list(assemble = assemble_row, rows = rows), NULL), "gzip")
+  keep <- DBI::dbGetQuery(con, "SELECT block, keep FROM auto_candidates WHERE ID = ?", params = list(id))
+  blob <- memCompress(serialize(list(assemble = assemble_row, rows = rows, keep = keep), NULL), "gzip")
   DBI::dbExecute(con, "INSERT OR REPLACE INTO auto_pick_backup VALUES (?, ?, ?)",
                  params = list(id, list(blob), as.integer(Sys.time())))
 }
 
-# Picked samples whose pick can be undone
-auto_undo_ids <- function(con) {
+# Locked flag of each backup's saved assemble row, keyed by database, ID, time stamp, and size
+auto_undo_cache <- new.env(parent = emptyenv())
+
+# Picked samples whose pick can be undone; locked = TRUE keeps picks made while locked (in Annotate)
+auto_undo_ids <- function(con, locked = FALSE) {
   if (!DBI::dbExistsTable(con, "auto_pick_backup") || !auto_has_cols(con)) return(character(0))
-  DBI::dbGetQuery(con, "SELECT b.ID FROM auto_pick_backup b JOIN assemble a ON a.ID = b.ID
-                        WHERE a.auto_pick IS NOT NULL AND a.assemble_opts = a.auto_pick")$ID
+  b <- DBI::dbGetQuery(con, "SELECT b.ID, b.time_stamp, LENGTH(b.data) AS n FROM auto_pick_backup b
+                             JOIN assemble a ON a.ID = b.ID
+                             WHERE a.auto_pick IS NOT NULL AND a.assemble_opts = a.auto_pick")
+  if (!locked || !nrow(b)) return(b$ID)
+  key <- paste(con@dbname, b$ID, b$time_stamp, b$n, sep = "|")
+  for (i in which(!vapply(key, exists, NA, envir = auto_undo_cache, inherits = FALSE))) {
+    d <- DBI::dbGetQuery(con, "SELECT data FROM auto_pick_backup WHERE ID = ?", params = list(b$ID[i]))$data[[1]]
+    assign(key[i], isTRUE(unserialize(memDecompress(d, "gzip"))$assemble$assemble_lock == 1), envir = auto_undo_cache)
+  }
+  b$ID[as.logical(unlist(mget(key, envir = auto_undo_cache)))]
 }
 
 # Whether anything was done to the sample after its pick
 auto_pick_touched <- function(con, id) {
   n <- function(q) DBI::dbGetQuery(con, q, params = list(id))[[1]]
-  n("SELECT COUNT(*) FROM annotations WHERE ID = ?") > 0 ||
+  b <- DBI::dbGetQuery(con, "SELECT data FROM auto_pick_backup WHERE ID = ?", params = list(id))$data
+  had_annot <- length(b) > 0 &&
+    NROW(unserialize(memDecompress(b[[1]], "gzip"))$rows$annotations) > 0
+  if (!had_annot) {
+    return(n("SELECT COUNT(*) FROM annotations WHERE ID = ?") > 0 ||
+             n("SELECT COUNT(*) FROM assemblies WHERE ID = ? AND edited = 1") > 0 ||
+             n("SELECT COUNT(*) FROM annotate WHERE ID = ? AND annotate_switch > 1") > 0)
+  }
+  n("SELECT COUNT(*) FROM annotations WHERE ID = ? AND edited = 1") > 0 ||
     n("SELECT COUNT(*) FROM assemblies WHERE ID = ? AND edited = 1") > 0 ||
-    n("SELECT COUNT(*) FROM annotate WHERE ID = ? AND annotate_switch > 1") > 0
+    n("SELECT COUNT(*) FROM annotate WHERE ID = ? AND (annotate_lock = 1 OR COALESCE(reviewed, 'no') != 'no')") > 0
 }
 
 # Put a picked sample back to its state before the pick
-auto_unpick <- function(con, id) {
+auto_unpick <- function(con, id, allow_locked = FALSE) {
   if (!id %in% auto_undo_ids(con)) stop("Sample ", id, " has no pick that can be undone.")
   a <- DBI::dbGetQuery(con, "SELECT assemble_lock FROM assemble WHERE ID = ?", params = list(id))
-  if (isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before undoing the pick.")
+  if (!allow_locked && isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before undoing the pick.")
   b <- unserialize(memDecompress(
     DBI::dbGetQuery(con, "SELECT data FROM auto_pick_backup WHERE ID = ?", params = list(id))$data[[1]], "gzip"
   ))
@@ -367,14 +520,19 @@ auto_unpick <- function(con, id) {
     }
     DBI::dbExecute(con, "DELETE FROM assemble WHERE ID = ?", params = list(id))
     DBI::dbAppendTable(con, "assemble", b$assemble[intersect(names(b$assemble), DBI::dbListFields(con, "assemble"))])
+    DBI::dbExecute(con, "UPDATE assemble SET assemble_lock = ? WHERE ID = ?", params = list(a$assemble_lock, id))
+    for (i in seq_len(NROW(b$keep))) {
+      DBI::dbExecute(con, "UPDATE auto_candidates SET keep = ? WHERE ID = ? AND block = ?",
+                     params = list(b$keep$keep[i], id, b$keep$block[i]))
+    }
     DBI::dbExecute(con, "DELETE FROM auto_pick_backup WHERE ID = ?", params = list(id))
   })
   invisible(TRUE)
 }
 
-auto_pick_candidate <- function(con, dir_out, id, set) {
+auto_pick_candidate <- function(con, dir_out, id, set, allow_locked = FALSE) {
   a <- DBI::dbGetQuery(con, "SELECT * FROM assemble WHERE ID = ?", params = list(id))
-  if (isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before picking a result.")
+  if (!allow_locked && isTRUE(a$assemble_lock == 1)) stop("Sample ", id, " is locked. Unlock it before picking a result.")
   if (!length(auto_unpicked(con, id)) || !identical(a$assemble_opts, a$auto_set)) {
     stop("Sample ", id, " has no multi-method results waiting for a pick.")
   }
@@ -386,9 +544,14 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
     con, "SELECT auto_members FROM assemble_opts WHERE assemble_opts = ?", params = list(a$auto_set)
   )$auto_members)
   block <- block$block[block$set == set]
+  if (isTRUE(a$assemble_lock == 1) && block %in% auto_left_out(con, id)) {
+    stop("The result of '", set, "' was left out of annotation and cannot be picked here. ",
+         "Unlock ", id, " in Assemble to use it.")
+  }
   tabs <- Filter(function(t) all(c("ID", "path") %in% DBI::dbListFields(con, t)), DBI::dbListTables(con))
   DBI::dbWithTransaction(con, {
     auto_pick_backup(con, id, a)
+    auto_clear_keep(con, id)
     for (t in tabs) {
       DBI::dbExecute(con, paste0("DELETE FROM ", t, " WHERE ID = ? AND path > 0 AND CAST(path AS INTEGER) / 100 != ?"),
                      params = list(id, block))
@@ -402,9 +565,10 @@ auto_pick_candidate <- function(con, dir_out, id, set) {
     refresh_assemble_summary(con, id)
     r <- DBI::dbGetQuery(con, "SELECT path, topology, ignore FROM assemblies WHERE ID = ? AND path > 0",
                          params = list(id))
+    l <- auto_live(r)
     DBI::dbExecute(con, "UPDATE assemble SET paths = ?, topology = ?, assemble_notes = ?,
                          assemble_opts = ?, auto_pick = ? WHERE ID = ?",
-                   params = list(length(unique(r$path)), paste(sort(unique(r$topology)), collapse = ";"),
+                   params = list(length(unique(l$path)), paste(sort(unique(l$topology)), collapse = ";"),
                                  auto_block_note(r) %|NA|% "", set, set, id))
   })
   from <- file.path(dir_out, id, "assemble", a$auto_set)

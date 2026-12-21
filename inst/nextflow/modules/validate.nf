@@ -247,7 +247,8 @@ process write_curated_result {
                 def raw = nrs.getString(1)
                 if (raw != null) {
                     def kept = raw.split('; ', -1).findAll {
-                        !it.trim().startsWith('EDITED:') && it.trim() != NO_COVERAGE_NOTE
+                        !it.trim().startsWith('EDITED:') && it.trim() != NO_COVERAGE_NOTE &&
+                            !it.trim().startsWith('Annotation failed:')
                     }
                     cleanedNotes = kept.join('; ')
                     if (cleanedNotes.trim().length() == 0) cleanedNotes = null
@@ -294,6 +295,58 @@ process write_curated_result {
     } catch (Exception e) {
         try { conn.rollback() } catch (Exception ignored) {}
         throw new RuntimeException("write_curated_result failed for ${id} (rolled back): ${e.message}", e)
+    } finally {
+        conn.close()
+    }
+}
+
+// Marks units that did not reach write_curated_result as Failed (annotate_switch = 3).
+// Driver-side JDBC like the writer; guarded so a committed or locked unit is never touched.
+// Earlier failure sentences are replaced, other notes kept.
+process write_failed_units {
+
+    executor 'local'
+    cpus 1
+    memory 1.GB
+    cache false
+    errorStrategy 'ignore'
+
+    input:
+    val(rows)
+
+    exec:
+    def ts = params.ts as String
+    def driverClass = null
+    try {
+        def pcl = nextflow.plugin.Plugins.manager?.getPluginClassLoader('nf-sqldb')
+        if (pcl) driverClass = pcl.loadClass("org.sqlite.JDBC")
+    } catch (Throwable ignored) {}
+    if (driverClass == null) driverClass = Class.forName("org.sqlite.JDBC")
+    def conn = driverClass.getDeclaredConstructor().newInstance()
+        .connect("jdbc:sqlite:${workflow.launchDir}/.sqlite", new java.util.Properties())
+    try {
+        conn.autoCommit = false
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def sel = conn.prepareStatement("SELECT annotate_notes FROM annotate WHERE ID = ? AND path = ? AND scaffold = ?")
+        def upd = conn.prepareStatement(
+            "UPDATE annotate SET annotate_switch = 3, annotate_notes = ?, time_stamp = ? " +
+            "WHERE ID = ? AND path = ? AND scaffold = ? AND annotate_switch = 1 AND annotate_lock = 0")
+        rows.each { r ->
+            sel.setString(1, r[0]); sel.setInt(2, r[1] as int); sel.setInt(3, r[2] as int)
+            def rs = sel.executeQuery()
+            def raw = rs.next() ? rs.getString(1) : null
+            rs.close()
+            def kept = (raw ?: '').split('; ', -1).findAll { it.trim() && !it.trim().startsWith('Annotation failed:') }
+            upd.setString(1, (kept + [r[3]]).join('; '))
+            upd.setString(2, ts)
+            upd.setString(3, r[0]); upd.setInt(4, r[1] as int); upd.setInt(5, r[2] as int)
+            if (upd.executeUpdate() == 1) log.warn "ANNOTATE: ${r[0]} (path ${r[1]}, contig ${r[2]}) marked Failed: ${r[3]}"
+        }
+        sel.close(); upd.close()
+        conn.commit()
+    } catch (Exception e) {
+        try { conn.rollback() } catch (Exception ignored) {}
+        throw e
     } finally {
         conn.close()
     }

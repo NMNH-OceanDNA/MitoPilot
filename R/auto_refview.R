@@ -25,7 +25,7 @@ auto_ref_unit <- function(aln, L) {
 #' Viewer payload: the shown contigs lined up on GenBank reference `acc`
 #' @param shown data frame set, path, scaffold (as for auto_cross_payload)
 #' @noRd
-auto_ref_payload <- function(con, id, shown, acc, version = 0L) {
+auto_ref_payload <- function(con, id, shown, acc, version = 0L, annotated = FALSE) {
   empty <- list(version = version, ncol = 0L, cls = "", guide = "ref", rows = list(), ribbons = list(), genes = list())
   ref <- DBI::dbGetQuery(con, "SELECT sequence FROM blast_ref_sequences WHERE accession = ?", params = list(acc))$sequence
   if (!nrow(shown) || !length(ref) || is.na(ref[1])) return(empty)
@@ -100,6 +100,7 @@ auto_ref_payload <- function(con, id, shown, acc, version = 0L) {
     c(out, list(aligned = paste(ch, collapse = ""), states = paste(st, collapse = ""),
                 start = as.integer(start), dir = if (u$minus) -1L else 1L, placed = TRUE))
   }))
+  if (annotated) rows <- auto_rows_genes(con, id, rows)
   g <- DBI::dbGetQuery(con, "SELECT gene, type, pos1, pos2, direction FROM blast_ref_annotations WHERE accession = ?",
                        params = list(acc))
   g <- g[!is.na(g$pos1) & !is.na(g$pos2) & g$pos1 > 0, , drop = FALSE]

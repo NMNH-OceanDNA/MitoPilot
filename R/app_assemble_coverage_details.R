@@ -7,7 +7,9 @@ ZOOM_WINDOW_MAX_BP <- 1000L
 #' @noRd
 assembly_coverage_details_server <- function(id, rv) {
   moduleServer(id, function(input, output, session) {
-    files_on_disk_server("files", reactive(rv$updating$ID[1]))
+    # Method mode (rv$details_method: block, name): one method of an unpicked sample; ignoring contigs only
+    files_on_disk_server("files", reactive(rv$updating$ID[1]), hide = reactive(if (is.null(rv$details_method)) character(0) else
+      setdiff(assemble_dirs_on_disk(session$userData$dir_out, rv$updating$ID[1]), rv$updating$assemble_opts[1])))
     ns <- session$ns
 
     # One lock predicate for every editing control in this window (T02).
@@ -55,7 +57,8 @@ assembly_coverage_details_server <- function(id, rv) {
     }
 
     on("coverage_modal", {
-      if (length(auto_unpicked(session$userData$con, rv$updating$ID)) > 0L) {
+      meth <- rv$details_method
+      if (is.null(meth) && length(auto_unpicked(session$userData$con, rv$updating$ID)) > 0L) {
         mp_alert("Pick a result first", paste(
           rv$updating$ID, if (isTRUE(rv$updating$assemble_switch == 4)) {
             "ran as multi-method but is still running or did not finish, so its details are not available. Run the pipeline update again."
@@ -79,14 +82,15 @@ assembly_coverage_details_server <- function(id, rv) {
         dplyr::mutate(
           view_coverage = NA_character_
         )
+      if (!is.null(meth)) rv$focal_assembly <- auto_details_rows(rv$focal_assembly, meth$block)
 
       # Multi-scaffold guard. A single fragmented path is "join eligible" (the
       # scaffold-join tools handle it); multiple competing fragmented paths stay
       # blocked (ambiguous which path's scaffolds to join). Both still disable the
       # MSA/consensus Align tools, which only compare complete single-scaffold paths.
       raw_asmb <- rv$focal_assembly |> dplyr::filter(path > 0)
-      rv$asmb_join_eligible <- scaffold_join_eligible(raw_asmb)
-      rv$asmb_multiscaffold_blocked <-
+      rv$asmb_join_eligible <- is.null(meth) && scaffold_join_eligible(raw_asmb)
+      rv$asmb_multiscaffold_blocked <- is.null(meth) &&
         nrow(raw_asmb) > 0 && max(table(raw_asmb$path)) > 1 && !rv$asmb_join_eligible
       rv$asmb_multiscaffold <- rv$asmb_join_eligible || rv$asmb_multiscaffold_blocked
       rv$join_layout <- NULL
@@ -144,7 +148,7 @@ assembly_coverage_details_server <- function(id, rv) {
 
       modalDialog(
         title = mp_modal_title(
-          stringr::str_glue("Assembly details: {rv$updating$ID}"),
+          if (is.null(meth)) stringr::str_glue("Assembly details: {rv$updating$ID}") else paste0(rv$updating$ID, ": ", meth$name),
           subtitle = stringr::str_glue("Taxon: {rv$updating$Taxon %|NA|% 'NA'}")
         ),
         size = "l",
@@ -183,6 +187,10 @@ assembly_coverage_details_server <- function(id, rv) {
                       rv$asmb_dir)
           )
         },
+        if (!is.null(meth) && nrow(raw_asmb) > 0 && max(table(raw_asmb$path)) > 1) {
+          div(class = "mp-coverage-caption", style = "margin-bottom: 8px;",
+              "Joining contigs is not available for multi-method samples yet.")
+        },
         # The help panel is only useful when there is a choice to make.
         if (length(unique(rv$focal_assembly$path)) > 1) {
           div(
@@ -197,22 +205,26 @@ assembly_coverage_details_server <- function(id, rv) {
         uiOutput(ns("scaffold_join_div")),
         uiOutput(ns("msa_div")),
         files_on_disk_ui(ns("files")),
-        div(
-          style = "margin: 10px;",
-          textAreaInput(
-            ns("notes"),
-            label = "Notes:",
-            value = rv$updating$assemble_notes %|NA|% character(0),
-            width = "100%"
-          ) |>
-            (\(x) if (locked()) shinyjs::disabled(x) else x)()
-        ),
+        if (is.null(meth)) {
+          div(
+            style = "margin: 10px;",
+            textAreaInput(
+              ns("notes"),
+              label = "Notes:",
+              value = rv$updating$assemble_notes %|NA|% character(0),
+              width = "100%"
+            ) |>
+              (\(x) if (locked()) shinyjs::disabled(x) else x)()
+          )
+        },
         footer = mp_footer(
           dismiss = NULL,
           extra = tagList(
             uiOutput(ns("clip")) |> shinyjs::hidden(),
-            actionButton(ns("align"), "Align", icon("align-justify"),
-                         class = "btn-default") |> shinyjs::hidden(),
+            if (is.null(meth)) {
+              actionButton(ns("align"), "Align", icon("align-justify"),
+                           class = "btn-default") |> shinyjs::hidden()
+            },
             if (locked()) {
               actionButton(ns("unlock"), "Unlock", icon = icon("lock-open"), class = "btn-default",
                            title = "Unlock this sample and keep the window open")
@@ -222,7 +234,7 @@ assembly_coverage_details_server <- function(id, rv) {
                            title = "Bring back the multi-method results and pick another one")
             },
             actionButton(ns("close_modal"), "Close", class = "btn-default"),
-            if (!locked()) {
+            if (!locked() && is.null(meth)) {
               actionButton(ns("lock"), "Lock", icon = icon("lock"), class = "btn-default",
                            title = "Lock this sample and keep the window open")
             }
@@ -279,9 +291,7 @@ assembly_coverage_details_server <- function(id, rv) {
       if (id %in% auto_undo_ids(con)) {
         touched <- auto_pick_touched(con, id)
         mp_confirm("auto_repick_confirm", title = "Change assembly method", danger = touched,
-                   text = paste0("Bring back all multi-method results of ", id, " to compare and pick again?",
-                                 if (touched) paste(" This sample was changed after the pick. Everything done to it since",
-                                                    "(assembly edits, annotation, curation, and export records) will be lost.")),
+                   text = auto_undo_text(id, touched),
                    action_label = "Change assembly method")
       } else {
         mp_confirm("auto_repick_confirm", title = "Change assembly method",
@@ -322,6 +332,7 @@ assembly_coverage_details_server <- function(id, rv) {
           ambiguous_bases = vapply(sequence, ambiguous_base_count, integer(1)),
           .after = "length"
         )
+      if (!is.null(rv$details_method)) tbl$path <- tbl$path %% 100
       tbl |>
         reactable(
           compact = TRUE,
@@ -427,6 +438,11 @@ assembly_coverage_details_server <- function(id, rv) {
     observeEvent(input$close_modal, ignoreInit = T, {
       removeModal()
       trigger("refresh_assemble")
+      if (isTRUE(session$userData$compare_return)) {
+        session$userData$compare_return <- FALSE
+        rv$details_method <- NULL
+        trigger("reopen_compare")
+      }
     })
 
     # Table selection ----
@@ -479,8 +495,43 @@ assembly_coverage_details_server <- function(id, rv) {
       }
     }
 
+    # Method mode: the flag changes on this method's row only; nothing at sample level is written
+    ignore_in_method <- function(meth, row) {
+      con <- session$userData$con
+      id <- rv$updating$ID
+      a <- DBI::dbGetQuery(con, "SELECT assemble_lock FROM assemble WHERE ID = ?", params = list(id))
+      if (!length(auto_unpicked(con, id)) || isTRUE(a$assemble_lock == 1)) {
+        mp_alert("Not changed", paste(id, "is locked or already picked. Close this window and open it again."),
+                 type = "warning")
+        return(invisible())
+      }
+      r <- rv$focal_assembly[row, , drop = FALSE]
+      req(nrow(r) == 1L, r$path %/% 100 == meth$block)
+      new <- as.integer(!isTRUE(r$ignore == 1))
+      cleared <- FALSE
+      DBI::dbWithTransaction(con, {
+        before <- auto_can_keep(con, id)$can_keep
+        DBI::dbExecute(con, "UPDATE assemblies SET ignore = ? WHERE ID = ? AND path = ? AND scaffold = ?",
+                       params = list(new, id, r$path, r$scaffold))
+        # an included contig the run ignored has no annotate row yet
+        if (new == 0L) reconcile_annotate_ignore(id, r$path, r$scaffold, 0L)
+        auto_method_edited(con, id, meth$block)
+        cleared <- !identical(before, auto_can_keep(con, id)$can_keep) && auto_keep_saved(con, id)
+        if (cleared) auto_clear_keep(con, id)
+      })
+      if (cleared) session$userData$keep_cleared <- id
+      rv$focal_assembly$ignore[row] <- new
+      many <- length(unique(rv$focal_assembly$path)) > 1L
+      mp_toast(paste0(
+        if (many) sprintf("Path %s contig %s", r$path %% 100, r$scaffold) else paste("Contig", r$scaffold),
+        if (new == 1L) " ignored." else " included.",
+        if (cleared) " The saved choice of methods to keep was cleared. Choose and save it again."
+      ), type = if (cleared) "warning" else "message", duration = 5)
+    }
+
     # Ignore bttn ----
     observeEvent(input$ignore, {
+      if (!is.null(rv$details_method)) return(ignore_in_method(rv$details_method, as.numeric(input$ignore)))
       if (locked()) {
         mp_alert(title = "This sample is locked", text = MP_LOCK_DEF("assemble"),
                  type = "warning")
