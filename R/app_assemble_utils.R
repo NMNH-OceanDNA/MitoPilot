@@ -153,10 +153,7 @@ pre_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
             label = mp_pset_label(status_id = ns("pre_opts_status")),
             choices = rv$pre_opts$pre_opts,
             selected = current$pre_opts,
-            options = list(
-              create = TRUE,
-              maxItems = 1
-            )
+            options = mp_pset_selectize_opts(ns("pre_opts_typing"))
           ),
           div(
             class = "form-group shiny-input-container mp-opts-checkbox",
@@ -243,10 +240,7 @@ assemble_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain())
             label = mp_pset_label(status_id = ns("assemble_opts_status")),
             choices = rv$assemble_opts$assemble_opts,
             selected = current$assemble_opts,
-            options = list(
-              create = TRUE,
-              maxItems = 1
-            )
+            options = mp_pset_selectize_opts(ns("assemble_opts_typing"))
           ),
           div(
             class = "form-group shiny-input-container mp-opts-checkbox",
@@ -524,10 +518,7 @@ blast_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
             label = mp_pset_label(status_id = ns("blast_opts_status")),
             choices = rv$blast_opts$blast_opts,
             selected = current$blast_opts,
-            options = list(
-              create = TRUE,
-              maxItems = 1
-            )
+            options = mp_pset_selectize_opts(ns("blast_opts_typing"))
           ),
           div(
             class = "form-group shiny-input-container mp-opts-checkbox",

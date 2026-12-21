@@ -288,13 +288,10 @@ circularize_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain
         style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
         selectizeInput(
           ns("circularize_opts"),
-          label = mp_pset_label(),
+          label = mp_pset_label(status_id = ns("circularize_opts_status")),
           choices = rv$circularize_opts$circularize_opts,
           selected = current$circularize_opts,
-          options = list(
-            create = TRUE,
-            maxItems = 1
-          )
+          options = mp_pset_selectize_opts(ns("circularize_opts_typing"))
         ),
         div(
           class = "form-group shiny-input-container mp-opts-checkbox",
@@ -430,13 +427,10 @@ find_mito_opts_modal <- function(rv = NULL, session = getDefaultReactiveDomain()
         style = "display: flex; flex-flow: row nowrap; align-items: center; gap: 2em;",
         selectizeInput(
           ns("find_mito_opts"),
-          label = mp_pset_label(),
+          label = mp_pset_label(status_id = ns("find_mito_opts_status")),
           choices = rv$find_mito_opts$find_mito_opts,
           selected = current$find_mito_opts,
-          options = list(
-            create = TRUE,
-            maxItems = 1
-          )
+          options = mp_pset_selectize_opts(ns("find_mito_opts_typing"))
         ),
         div(
           class = "form-group shiny-input-container mp-opts-checkbox",

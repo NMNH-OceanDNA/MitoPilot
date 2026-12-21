@@ -126,26 +126,46 @@ render_hdr_status <- function(res) {
   )
 }
 
+#' Selectize options for a parameter set name box
+#'
+#' Bad names cannot be added, and the text being typed is sent to
+#' `mp_pset_name_check()` so the message shows before "Add".
+#' @param typing_id namespaced input id that receives the typed text.
+#' @noRd
+mp_pset_selectize_opts <- function(typing_id) {
+  send <- function(val) {
+    I(sprintf("function(s) { Shiny.setInputValue('%s', %s); }", typing_id, val))
+  }
+  list(
+    create = TRUE, maxItems = 1,
+    createFilter = "^[A-Za-z0-9._-]+$",
+    onType = send("s"), onBlur = send("''")
+  )
+}
+
 #' Live check of a parameter set name, call once per set in a module server
 #'
-#' Shows a status line under the name box and disables Save for a bad name.
-#' A bad name already saved in the project only warns, unless `strict`.
+#' Shows a status line by the name box, for the text being typed or else the
+#' chosen name, and disables Save for a bad name. A bad name that matches a
+#' set already saved in the project only warns, unless `strict`.
 #' @param key the set, e.g. "assemble_opts"; also its input id and `rv` table.
 #' @param strict block bad names even when already saved (name is a folder).
 #' @noRd
 mp_pset_name_check <- function(key, input, output, rv, strict = FALSE) {
-  res <- shiny::reactive({
-    msg <- opts_name_problem(input[[key]])
+  typing <- paste0(key, "_typing")
+  check <- function(name) {
+    msg <- opts_name_problem(name)
     if (is.null(msg)) return(NULL)
-    saved <- !strict && input[[key]] %in% rv[[key]][[key]]
+    saved <- !strict && any(grepl(name, rv[[key]][[key]], fixed = TRUE))
     list(level = if (saved) "warn" else "error", message = msg)
-  })
+  }
   output[[paste0(key, "_status")]] <- shiny::renderUI({
-    if (!is.null(res())) render_hdr_status(res())
+    res <- check(if (shiny::isTruthy(input[[typing]])) input[[typing]] else input[[key]])
+    if (!is.null(res)) render_hdr_status(res)
   })
   shiny::observe({
     shinyjs::toggleState(paste0("update_", key),
-                         condition = !identical(res()$level, "error"))
+                         condition = !identical(check(input[[key]])$level, "error"))
   })
 }
 
