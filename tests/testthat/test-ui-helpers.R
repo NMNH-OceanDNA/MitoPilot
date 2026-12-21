@@ -170,12 +170,12 @@ test_that("option field checks", {
   expect_null(opts_chk_num(when = function(input) FALSE)(NA_real_, list()))
 
   expect_null(opts_chk_quoted()("--intron 0 --oril 0", list()))
-  expect_match(opts_chk_quoted()("-x 'a'", list()), "quote")
+  expect_match(opts_chk_quoted()("-x 'a'", list()), "Invalid character: '", fixed = TRUE)
 
   sh <- opts_chk_shell()
   expect_null(sh("-F 'anonym' -R 10 -k '21,45,65' --larger-auto-ws", list()))
   expect_match(sh("-F 'anonym", list()), "pairs")
-  expect_match(sh("-R 10; rm x", list()), "semicolon")
+  expect_match(sh("-R 10; rm x", list()), "Invalid character: ;", fixed = TRUE)
 
   path <- opts_chk_path()
   expect_null(path("", list()))

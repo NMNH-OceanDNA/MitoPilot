@@ -167,14 +167,23 @@ opts_chk_num <- function(min = 1, max = Inf, whole = TRUE, when = NULL) {
   }, when)
 }
 
+# names the disallowed characters found in `v`, or NULL
+#' @noRd
+opts_bad_chars_msg <- function(v, re) {
+  bad <- unique(regmatches(v, gregexpr(re, v))[[1]])
+  if (!length(bad)) return(NULL)
+  bad[bad == "\n"] <- "line break"
+  bad[bad %in% c(" ", "\t")] <- "space"
+  bad <- unique(bad)
+  paste0("Invalid character", if (length(bad) > 1) "s", ": ", paste(bad, collapse = ", "))
+}
+
 # tool flags pasted inside a quoted R command (annotate.nf, orf.nf)
 #' @rdname opts_chk
 #' @noRd
 opts_chk_quoted <- function(when = NULL) {
   opts_chk(function(v) {
-    if (grepl(.mtr_bad_chars_re, v)) {
-      "Cannot contain a quote, dollar sign, backtick, or backslash."
-    }
+    opts_bad_chars_msg(v, .mtr_bad_chars_re)
   }, when)
 }
 
@@ -183,10 +192,8 @@ opts_chk_quoted <- function(when = NULL) {
 #' @noRd
 opts_chk_shell <- function(when = NULL) {
   opts_chk(function(v) {
-    if (grepl("[\"`$;|&<>\\\\\n]", v)) {
-      return(paste("Cannot contain a double quote, backtick, dollar sign, semicolon,",
-                   "pipe, ampersand, angle bracket, backslash, or line break."))
-    }
+    msg <- opts_bad_chars_msg(v, "[\"`$;|&<>\\\\\n]")
+    if (!is.null(msg)) return(msg)
     if (lengths(regmatches(v, gregexpr("'", v, fixed = TRUE))) %% 2 == 1) {
       "Single quotes must come in pairs."
     }
