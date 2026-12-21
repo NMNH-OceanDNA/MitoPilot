@@ -435,7 +435,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="mitopilot-development-version" class="level2">
 <h2 class="anchored" data-anchor-id="mitopilot-development-version">MitoPilot (development version)</h2>
 <ul>
-<li><strong>Docs: reducing read depth.</strong> The <a href="https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html">Difficult Assemblies</a> page has a new section on GetOrganelle’s built-in 500x read subsampling, and on lowering it to fix samples that assemble into a NUMT or extra contigs.</li>
+<li><p><strong>Parameter set names are checked as you type.</strong> A set name containing a space (for example “GO downsample”) made the assemble step fail with <code>cp: target ... is not a directory</code>, because the assembly set name is used as a folder name. Every options window now shows a message by the name box as soon as the name has a character other than letters, numbers, dots, underscores, and hyphens, and such a name cannot be added. Sets already saved under such a name still work, with a warning, except assembly sets, which need a new name.</p></li>
+<li><p><strong>Options windows check each box as you edit.</strong> With Edit ticked, a problem shows in red under the box and Save stays off until it is fixed. Number boxes (CPUs, memory, and thresholds) must hold a sensible number; before, an empty box made Save silently do nothing, and zero, negative, or fractional CPUs were accepted. Tool option boxes reject characters that would break the command line (for example an unpaired quote). Database boxes must hold a web address or a file or folder that exists.</p></li>
+<li><p><strong>Docs: reducing read depth.</strong> The <a href="https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html">Difficult Assemblies</a> page has a new section on GetOrganelle’s built-in 500x read subsampling, and on lowering it to fix samples that assemble into a NUMT or extra contigs.</p></li>
 </ul>
 </section>
 <section id="mitopilot-1.6.1" class="level2">
