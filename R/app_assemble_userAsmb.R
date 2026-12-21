@@ -85,6 +85,9 @@ assemble_server_userAsmb <- function(id) {
       updating = NULL
     )
     mp_pset_name_check("pre_opts", input, output, rv)
+    mp_pset_name_check("find_mito_opts", input, output, rv)
+    mp_pset_name_check("circularize_opts", input, output, rv)
+    mp_pset_name_check("blast_opts", input, output, rv)
 
     # Date-range filter on "Last Updated" (time_stamp is epoch seconds). Empty
     # picker = no filter; end day is inclusive. Unlike the lock/state CSS filters

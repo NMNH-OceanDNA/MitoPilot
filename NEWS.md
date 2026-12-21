@@ -1,6 +1,6 @@
 # MitoPilot (development version)
 
-- **Parameter set names are checked as you type.** A set name containing a space (for example "GO downsample") made the assemble step fail with `cp: target ... is not a directory`, because the assembly set name is used as a folder name. Every options window (preprocessing, assembly, GenBank BLAST, annotation, curation, ORF) now shows a message under the name box when the name has a character other than letters, numbers, dots, underscores, and hyphens, and Save is switched off until it is fixed. Sets already saved under such a name still work, with a warning, except assembly sets, which need a new name.
+- **Parameter set names are checked as you type.** A set name containing a space (for example "GO downsample") made the assemble step fail with `cp: target ... is not a directory`, because the assembly set name is used as a folder name. Every options window now shows a message by the name box as soon as the name has a character other than letters, numbers, dots, underscores, and hyphens, and such a name cannot be added. Sets already saved under such a name still work, with a warning, except assembly sets, which need a new name.
 
 - **Docs: reducing read depth.** The [Difficult Assemblies](https://nmnh-oceandna.github.io/MitoPilot/articles/Difficult-Assemblies.html) page has a new section on GetOrganelle's built-in 500x read subsampling, and on lowering it to fix samples that assemble into a NUMT or extra contigs.
 

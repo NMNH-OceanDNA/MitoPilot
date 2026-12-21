@@ -144,7 +144,7 @@ test_that("opts_name_problem flags characters unsafe in a set name", {
 test_that("mp_pset_name_check blocks new bad names, warns on saved ones", {
   server <- function(input, output, session) {
     rv <- shiny::reactiveValues(x_opts = data.frame(x_opts = c("default", "old set")))
-    res <- mp_pset_name_check("x_opts", input, output, rv)
+    mp_pset_name_check("x_opts", input, output, rv)
   }
   shiny::testServer(server, {
     session$setInputs(x_opts = "default")
@@ -153,5 +153,9 @@ test_that("mp_pset_name_check blocks new bad names, warns on saved ones", {
     expect_match(output$x_opts_status$html, "mp-fg-danger")
     session$setInputs(x_opts = "old set")
     expect_match(output$x_opts_status$html, "mp-fg-warning")
+    session$setInputs(x_opts = "default", x_opts_typing = "bad name")
+    expect_match(output$x_opts_status$html, "mp-fg-danger")
+    session$setInputs(x_opts_typing = "")
+    expect_null(output$x_opts_status)
   })
 })
