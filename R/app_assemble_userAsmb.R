@@ -84,6 +84,30 @@ assemble_server_userAsmb <- function(id) {
       data = fetch_data(),
       updating = NULL
     )
+    mp_pset_name_check("pre_opts", input, output, rv, checks = list(
+      pre_opts_cpus = opts_chk_num(), pre_opts_memory = opts_chk_num(),
+      fastp = opts_chk_shell()
+    ))
+    mp_pset_name_check("find_mito_opts", input, output, rv, checks = list(
+      find_opts_cpus = opts_chk_num(), find_opts_memory = opts_chk_num(),
+      find_min_contig_length = opts_chk_num(),
+      find_min_identity = opts_chk_num(min = 0, max = 100, whole = FALSE),
+      find_min_aligned_length = opts_chk_num(),
+      find_min_aligned_fraction = opts_chk_num(min = 0, max = 1, whole = FALSE),
+      find_max_candidates = opts_chk_num(),
+      find_min_genes = opts_chk_num()
+    ))
+    mp_pset_name_check("circularize_opts", input, output, rv, checks = list(
+      circ_opts_cpus = opts_chk_num(), circ_opts_memory = opts_chk_num(),
+      circ_min_overlap = opts_chk_num(),
+      circ_min_identity = opts_chk_num(min = 0, max = 100, whole = FALSE),
+      circ_min_junction_reads = opts_chk_num(),
+      circ_min_overhang = opts_chk_num()
+    ))
+    mp_pset_name_check("blast_opts", input, output, rv, checks = list(
+      max_target_seqs = opts_chk_num(max = 50),
+      extra_opts = opts_chk_shell()
+    ))
 
     # Date-range filter on "Last Updated" (time_stamp is epoch seconds). Empty
     # picker = no filter; end day is inclusive. Unlike the lock/state CSS filters

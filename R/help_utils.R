@@ -79,13 +79,190 @@ mp_check_help <- function(box, ..., label = NULL) {
 
 #' "Parameter set name:" label with its help popover
 #' @param noun what the set applies to ("samples" or "assemblies").
+#' @param status_id namespaced output id for the live name check, see
+#'   `mp_pset_name_check()`.
 #' @noRd
-mp_pset_label <- function(noun = "samples") {
-  mp_help_label("Parameter set name:", mp_help_bullets(
-    paste0("A named, reusable set of options for the selected ", noun, "."),
-    "Tick Edit to change values. Type a new name to make a new set.",
-    paste0("Saving sets the selected ", noun, " to Ready to run.")
-  ))
+mp_pset_label <- function(noun = "samples", status_id = NULL) {
+  shiny::tagList(
+    mp_help_label("Parameter set name:", mp_help_bullets(
+      paste0("A named, reusable set of options for the selected ", noun, "."),
+      "Tick Edit to change values. Type a new name to make a new set.",
+      "Names use letters, numbers, dots, underscores, and hyphens only.",
+      paste0("Saving sets the selected ", noun, " to Ready to run.")
+    )),
+    if (!is.null(status_id)) shiny::uiOutput(status_id)
+  )
+}
+
+#' Check a parameter set name
+#' @return NULL when the name is fine, otherwise a message naming the
+#'   characters that are not allowed.
+#' @noRd
+opts_name_problem <- function(name) {
+  if (length(name) != 1 || is.na(name) || !nzchar(name)) return(NULL)
+  bad <- unique(strsplit(gsub("[A-Za-z0-9._-]", "", name), "")[[1]])
+  if (!length(bad)) return(NULL)
+  bad[grepl("\\s", bad)] <- "space"
+  paste0(
+    "Invalid character in name: ", paste(unique(bad), collapse = " "),
+    ". Use only letters, numbers, dots, underscores, and hyphens."
+  )
+}
+
+#' Green/amber/red status line shown beside an input
+#' @param res list with `message` and `level` ("ok", "warn", "error"), or `ok`.
+#' @noRd
+render_hdr_status <- function(res) {
+  style_for <- switch(
+    res$level %||% if (isTRUE(res$ok)) "ok" else "error",
+    ok    = list(cls = "mp-fg-success", ic = "circle-check"),
+    warn  = list(cls = "mp-fg-warning", ic = "triangle-exclamation"),
+    error = list(cls = "mp-fg-danger", ic = "circle-xmark")
+  )
+  shiny::span(
+    class = style_for$cls,
+    style = "font-size: var(--mp-fs-meta);",
+    shiny::icon(style_for$ic), " ", res$message
+  )
+}
+
+#' Selectize options for a parameter set name box
+#'
+#' Bad names cannot be added, and the text being typed is sent to
+#' `mp_pset_name_check()` so the message shows before "Add".
+#' @param typing_id namespaced input id that receives the typed text.
+#' @noRd
+mp_pset_selectize_opts <- function(typing_id) {
+  send <- function(val) {
+    I(sprintf("function(s) { Shiny.setInputValue('%s', %s); }", typing_id, val))
+  }
+  list(
+    create = TRUE, maxItems = 1,
+    createFilter = "^[A-Za-z0-9._-]+$",
+    onType = send("s"), onBlur = send("''")
+  )
+}
+
+#' Field checks for the options windows
+#'
+#' Each returns a `function(value, input)` giving NULL or a message, for the
+#' `checks` argument of `mp_pset_name_check()`.
+#' @param when optional `function(input)`; the check only applies when TRUE.
+#' @noRd
+opts_chk <- function(check, when = NULL) {
+  function(v, input) {
+    if (is.null(v) || (!is.null(when) && !isTRUE(when(input)))) return(NULL)
+    check(v)
+  }
+}
+
+#' @rdname opts_chk
+#' @noRd
+opts_chk_num <- function(min = 1, max = Inf, whole = TRUE, when = NULL) {
+  opts_chk(function(v) {
+    range <- if (is.finite(max)) paste0(" from ", min, " to ", max) else paste0(" of ", min, " or more")
+    if (!is.numeric(v) || is.na(v) || v < min || v > max || (whole && v != round(v))) {
+      paste0("Enter a ", if (whole) "whole ", "number", range, ".")
+    }
+  }, when)
+}
+
+# names the disallowed characters found in `v`, or NULL
+#' @noRd
+opts_bad_chars_msg <- function(v, re) {
+  bad <- unique(regmatches(v, gregexpr(re, v))[[1]])
+  if (!length(bad)) return(NULL)
+  bad[bad == "\n"] <- "line break"
+  bad[bad %in% c(" ", "\t")] <- "space"
+  bad <- unique(bad)
+  paste0("Invalid character", if (length(bad) > 1) "s", ": ", paste(bad, collapse = ", "))
+}
+
+# tool flags pasted inside a quoted R command (annotate.nf, orf.nf)
+#' @rdname opts_chk
+#' @noRd
+opts_chk_quoted <- function(when = NULL) {
+  opts_chk(function(v) {
+    opts_bad_chars_msg(v, .mtr_bad_chars_re)
+  }, when)
+}
+
+# tool flags pasted straight onto a shell command line (single quotes allowed)
+#' @rdname opts_chk
+#' @noRd
+opts_chk_shell <- function(when = NULL) {
+  opts_chk(function(v) {
+    msg <- opts_bad_chars_msg(v, "[\"`$;|&<>\\\\\n]")
+    if (!is.null(msg)) return(msg)
+    if (lengths(regmatches(v, gregexpr("'", v, fixed = TRUE))) %% 2 == 1) {
+      "Single quotes must come in pairs."
+    }
+  }, when)
+}
+
+# a web address, or a file or folder that exists
+#' @rdname opts_chk
+#' @noRd
+opts_chk_path <- function(when = NULL) {
+  opts_chk(function(v) {
+    v <- trimws(v)
+    if (is.na(v) || !nzchar(v) || grepl("^(https?|ftp)://\\S+$", v)) return(NULL)
+    if (grepl("\\s", v)) return("The path cannot contain spaces.")
+    if (!file.exists(v)) "No file or folder found at this path."
+  }, when)
+}
+
+#' Live checks for an options window, call once per set in a module server
+#'
+#' Shows a status line by the name box, for the text being typed or else the
+#' chosen name, and disables Save for a bad name. A bad name that matches a
+#' set already saved in the project only warns, unless `strict`. While Edit is
+#' ticked, each field in `checks` also gets a message under its box and keeps
+#' Save disabled until fixed.
+#' @param key the set, e.g. "assemble_opts"; also its input id and `rv` table.
+#' @param strict block bad names even when already saved (name is a folder).
+#' @param checks named list, input id -> `function(value, input)`, see `opts_chk()`.
+#' @return a function giving the current field problems, named by input id.
+#' @noRd
+mp_pset_name_check <- function(key, input, output, rv, strict = FALSE, checks = list(),
+                               session = shiny::getDefaultReactiveDomain()) {
+  typing <- paste0(key, "_typing")
+  check <- function(name) {
+    msg <- opts_name_problem(name)
+    if (is.null(msg)) return(NULL)
+    saved <- !strict && any(grepl(name, rv[[key]][[key]], fixed = TRUE))
+    list(level = if (saved) "warn" else "error", message = msg)
+  }
+  output[[paste0(key, "_status")]] <- shiny::renderUI({
+    res <- check(if (shiny::isTruthy(input[[typing]])) input[[typing]] else input[[key]])
+    if (!is.null(res)) render_hdr_status(res)
+  })
+
+  fields <- lapply(stats::setNames(nm = names(checks)), function(id) {
+    msg <- shiny::reactive({
+      if (isTRUE(input[[paste0("edit_", key)]])) checks[[id]](input[[id]], input)
+    })
+    shiny::observe({
+      sid <- session$ns(paste0(id, "_status"))
+      shiny::removeUI(paste0("#", sid), immediate = TRUE)
+      if (!is.null(msg())) {
+        shiny::insertUI(
+          paste0("#", session$ns(id)), "afterEnd", immediate = TRUE,
+          ui = shiny::div(id = sid, render_hdr_status(list(level = "error", message = msg())))
+        )
+      }
+    })
+    msg
+  })
+  problems <- function() Filter(Negate(is.null), lapply(fields, function(f) f()))
+
+  shiny::observe({
+    shinyjs::toggleState(
+      paste0("update_", key),
+      condition = !identical(check(input[[key]])$level, "error") && !length(problems())
+    )
+  })
+  invisible(problems)
 }
 
 #' A field or column label with a help popover beside it

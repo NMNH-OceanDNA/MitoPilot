@@ -132,3 +132,71 @@ test_that("rt_link renders locked cells as text", {
   expect_false(grepl("mp-locked-cell", as.character(rt_link("x"))))
 })
 
+
+test_that("opts_name_problem flags characters unsafe in a set name", {
+  expect_null(opts_name_problem("GO_downsample-v1.2"))
+  expect_null(opts_name_problem(""))
+  expect_null(opts_name_problem(NULL))
+  expect_match(opts_name_problem("GO downsample"), "space")
+  expect_match(opts_name_problem("a/b$"), "/ \\$", fixed = FALSE)
+})
+
+test_that("mp_pset_name_check blocks new bad names, warns on saved ones", {
+  server <- function(input, output, session) {
+    rv <- shiny::reactiveValues(x_opts = data.frame(x_opts = c("default", "old set")))
+    mp_pset_name_check("x_opts", input, output, rv)
+  }
+  shiny::testServer(server, {
+    session$setInputs(x_opts = "default")
+    expect_null(output$x_opts_status)
+    session$setInputs(x_opts = "new set")
+    expect_match(output$x_opts_status$html, "mp-fg-danger")
+    session$setInputs(x_opts = "old set")
+    expect_match(output$x_opts_status$html, "mp-fg-warning")
+    session$setInputs(x_opts = "default", x_opts_typing = "bad name")
+    expect_match(output$x_opts_status$html, "mp-fg-danger")
+    session$setInputs(x_opts_typing = "")
+    expect_null(output$x_opts_status)
+  })
+})
+
+test_that("option field checks", {
+  num <- opts_chk_num()
+  expect_null(num(4, list()))
+  expect_null(num(NULL, list()))
+  for (bad in list(NA_real_, 0, -2, 4.5)) expect_match(num(bad, list()), "whole number of 1 or more")
+  expect_null(opts_chk_num(min = 0, max = 1, whole = FALSE)(0.25, list()))
+  expect_match(opts_chk_num(max = 50)(51, list()), "from 1 to 50")
+  expect_null(opts_chk_num(when = function(input) FALSE)(NA_real_, list()))
+
+  expect_null(opts_chk_quoted()("--intron 0 --oril 0", list()))
+  expect_match(opts_chk_quoted()("-x 'a'", list()), "Invalid character: '", fixed = TRUE)
+
+  sh <- opts_chk_shell()
+  expect_null(sh("-F 'anonym' -R 10 -k '21,45,65' --larger-auto-ws", list()))
+  expect_match(sh("-F 'anonym", list()), "pairs")
+  expect_match(sh("-R 10; rm x", list()), "Invalid character: ;", fixed = TRUE)
+
+  path <- opts_chk_path()
+  expect_null(path("", list()))
+  expect_null(path("https://example.org/seeds.fasta", list()))
+  expect_null(path(tempdir(), list()))
+  expect_match(path("/no/such/file.gb", list()), "No file")
+  expect_match(path("/my dir/file.gb", list()), "spaces")
+})
+
+test_that("field checks only block while Edit is ticked", {
+  server <- function(input, output, session) {
+    rv <- shiny::reactiveValues(x_opts = data.frame(x_opts = "default"))
+    problems <- mp_pset_name_check("x_opts", input, output, rv,
+                                   checks = list(cpus = opts_chk_num()))
+  }
+  shiny::testServer(server, {
+    session$setInputs(x_opts = "default", cpus = NA_real_, edit_x_opts = FALSE)
+    expect_length(problems(), 0)
+    session$setInputs(edit_x_opts = TRUE)
+    expect_named(problems(), "cpus")
+    session$setInputs(cpus = 4)
+    expect_length(problems(), 0)
+  })
+})
