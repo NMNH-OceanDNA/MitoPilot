@@ -106,9 +106,26 @@ annotate_server <- function(id) {
       data = fetch_data(),
       updating = NULL
     )
-    mp_pset_name_check("annotate_opts", input, output, rv)
-    mp_pset_name_check("curate_opts", input, output, rv)
-    mp_pset_name_check("orf_opts", input, output, rv)
+    mp_pset_name_check("annotate_opts", input, output, rv, checks = list(
+      annotate_opts_cpus = opts_chk_num(), annotate_opts_memory = opts_chk_num(),
+      mitos_opts = opts_chk_quoted(),
+      trnaScan_opts = opts_chk_quoted(),
+      arwen_opts = opts_chk_quoted(),
+      aragorn_opts = opts_chk_quoted(),
+      mitofinder_opts = opts_chk_quoted(),
+      mitofinder_db = opts_chk_path(),
+      mitos_ref_dir = opts_chk_path()
+    ))
+    mp_pset_name_check("curate_opts", input, output, rv, checks = list(
+      curate_opts_cpus = opts_chk_num(), curate_opts_memory = opts_chk_num(),
+      max_blast_hits = opts_chk_num(max = 1000)
+    ))
+    mp_pset_name_check("orf_opts", input, output, rv, checks = list(
+      orf_opts_cpus = opts_chk_num(), orf_opts_memory = opts_chk_num(),
+      orf_min_len = opts_chk_num(min = 30),
+      orf_max_overlap = opts_chk_num(min = 0, max = 1, whole = FALSE),
+      orffinder_opts = opts_chk_quoted()
+    ))
 
     # Refresh ----
     init("refresh_annotate")

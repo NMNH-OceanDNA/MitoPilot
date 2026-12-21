@@ -143,15 +143,82 @@ mp_pset_selectize_opts <- function(typing_id) {
   )
 }
 
-#' Live check of a parameter set name, call once per set in a module server
+#' Field checks for the options windows
+#'
+#' Each returns a `function(value, input)` giving NULL or a message, for the
+#' `checks` argument of `mp_pset_name_check()`.
+#' @param when optional `function(input)`; the check only applies when TRUE.
+#' @noRd
+opts_chk <- function(check, when = NULL) {
+  function(v, input) {
+    if (is.null(v) || (!is.null(when) && !isTRUE(when(input)))) return(NULL)
+    check(v)
+  }
+}
+
+#' @rdname opts_chk
+#' @noRd
+opts_chk_num <- function(min = 1, max = Inf, whole = TRUE, when = NULL) {
+  opts_chk(function(v) {
+    range <- if (is.finite(max)) paste0(" from ", min, " to ", max) else paste0(" of ", min, " or more")
+    if (!is.numeric(v) || is.na(v) || v < min || v > max || (whole && v != round(v))) {
+      paste0("Enter a ", if (whole) "whole ", "number", range, ".")
+    }
+  }, when)
+}
+
+# tool flags pasted inside a quoted R command (annotate.nf, orf.nf)
+#' @rdname opts_chk
+#' @noRd
+opts_chk_quoted <- function(when = NULL) {
+  opts_chk(function(v) {
+    if (grepl(.mtr_bad_chars_re, v)) {
+      "Cannot contain a quote, dollar sign, backtick, or backslash."
+    }
+  }, when)
+}
+
+# tool flags pasted straight onto a shell command line (single quotes allowed)
+#' @rdname opts_chk
+#' @noRd
+opts_chk_shell <- function(when = NULL) {
+  opts_chk(function(v) {
+    if (grepl("[\"`$;|&<>\\\\\n]", v)) {
+      return(paste("Cannot contain a double quote, backtick, dollar sign, semicolon,",
+                   "pipe, ampersand, angle bracket, backslash, or line break."))
+    }
+    if (lengths(regmatches(v, gregexpr("'", v, fixed = TRUE))) %% 2 == 1) {
+      "Single quotes must come in pairs."
+    }
+  }, when)
+}
+
+# a web address, or a file or folder that exists
+#' @rdname opts_chk
+#' @noRd
+opts_chk_path <- function(when = NULL) {
+  opts_chk(function(v) {
+    v <- trimws(v)
+    if (is.na(v) || !nzchar(v) || grepl("^(https?|ftp)://\\S+$", v)) return(NULL)
+    if (grepl("\\s", v)) return("The path cannot contain spaces.")
+    if (!file.exists(v)) "No file or folder found at this path."
+  }, when)
+}
+
+#' Live checks for an options window, call once per set in a module server
 #'
 #' Shows a status line by the name box, for the text being typed or else the
 #' chosen name, and disables Save for a bad name. A bad name that matches a
-#' set already saved in the project only warns, unless `strict`.
+#' set already saved in the project only warns, unless `strict`. While Edit is
+#' ticked, each field in `checks` also gets a message under its box and keeps
+#' Save disabled until fixed.
 #' @param key the set, e.g. "assemble_opts"; also its input id and `rv` table.
 #' @param strict block bad names even when already saved (name is a folder).
+#' @param checks named list, input id -> `function(value, input)`, see `opts_chk()`.
+#' @return a function giving the current field problems, named by input id.
 #' @noRd
-mp_pset_name_check <- function(key, input, output, rv, strict = FALSE) {
+mp_pset_name_check <- function(key, input, output, rv, strict = FALSE, checks = list(),
+                               session = shiny::getDefaultReactiveDomain()) {
   typing <- paste0(key, "_typing")
   check <- function(name) {
     msg <- opts_name_problem(name)
@@ -163,10 +230,32 @@ mp_pset_name_check <- function(key, input, output, rv, strict = FALSE) {
     res <- check(if (shiny::isTruthy(input[[typing]])) input[[typing]] else input[[key]])
     if (!is.null(res)) render_hdr_status(res)
   })
-  shiny::observe({
-    shinyjs::toggleState(paste0("update_", key),
-                         condition = !identical(check(input[[key]])$level, "error"))
+
+  fields <- lapply(stats::setNames(nm = names(checks)), function(id) {
+    msg <- shiny::reactive({
+      if (isTRUE(input[[paste0("edit_", key)]])) checks[[id]](input[[id]], input)
+    })
+    shiny::observe({
+      sid <- session$ns(paste0(id, "_status"))
+      shiny::removeUI(paste0("#", sid), immediate = TRUE)
+      if (!is.null(msg())) {
+        shiny::insertUI(
+          paste0("#", session$ns(id)), "afterEnd", immediate = TRUE,
+          ui = shiny::div(id = sid, render_hdr_status(list(level = "error", message = msg())))
+        )
+      }
+    })
+    msg
   })
+  problems <- function() Filter(Negate(is.null), lapply(fields, function(f) f()))
+
+  shiny::observe({
+    shinyjs::toggleState(
+      paste0("update_", key),
+      condition = !identical(check(input[[key]])$level, "error") && !length(problems())
+    )
+  })
+  invisible(problems)
 }
 
 #' A field or column label with a help popover beside it
