@@ -616,6 +616,8 @@ test_that("auto_table_actions swaps the row buttons only for finished unpicked A
   expect_equal(out$output, c("output", NA, "output", "output"))
   expect_equal(out$blast_hits, c("All BLAST Hits", "none", "All BLAST Hits", "none"))
   expect_equal(out$assemble_notes, c("note", "Multi: 2 results, pick one", "", "failed"))
+  df$assemble_switch[4] <- 2
+  expect_match(auto_table_actions(df)$assemble_notes[4], "^Multi: no usable result\\. Open Compare and pick")
 })
 
 test_that("the Auto member query is built from the start of sqlRead", {

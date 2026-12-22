@@ -663,11 +663,8 @@ assembly_coverage_details_server <- function(id, rv) {
     # Copy as fasta ----
     output$clip <- renderUI({
       fasta <- purrr::map(req(selected()), ~ {
-        seqid <- paste(paste0(">", rv$updating$ID),
-          rv$focal_assembly$path[.x], rv$focal_assembly$scaffold[.x],
-          sep = "."
-        ) |>
-          paste(rv$focal_assembly$topology[.x])
+        seqid <- paste(paste0(">", rv$updating$ID, "_", rv$focal_assembly$contig_hash[.x]),
+                       rv$focal_assembly$topology[.x])
         seq <- rv$focal_assembly$sequence[.x] |>
           stringr::str_replace_all(paste0("(.{80})"), "\\1\n")
         c(seqid, seq)

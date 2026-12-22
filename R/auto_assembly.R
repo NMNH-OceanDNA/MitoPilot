@@ -644,7 +644,9 @@ auto_pick_candidate <- function(con, dir_out, id, set, allow_locked = FALSE) {
 # in place of details, output and BLAST hits; at state 2 its notes give the count.
 auto_table_actions <- function(df) {
   pick <- !is.na(df$auto_n) & df$assemble_switch %in% c(2, 3)
-  txt <- paste0("Multi: ", df$auto_n, ifelse(df$auto_n %in% 1, " result", " results"), ", pick one")
+  txt <- ifelse(df$auto_n %in% 0,
+                "Multi: no usable result. Open Compare and pick to bring back an ignored contig, or assemble again.",
+                paste0("Multi: ", df$auto_n, ifelse(df$auto_n %in% 1, " result", " results"), ", pick one"))
   st2 <- pick & df$assemble_switch %in% 2
   df$assemble_notes[st2] <- txt[st2]
   df$view[pick] <- "pick"
