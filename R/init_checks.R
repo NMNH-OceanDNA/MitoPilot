@@ -140,8 +140,8 @@
 }
 
 
-# NCBI table2asn rejects SeqIDs over 50 characters; export appends up to
-# "_p<path>_c<contig>" to an ID, so 40 leaves room.
+# NCBI table2asn rejects SeqIDs over 50 characters; export appends
+# "_<contig hash>" (rarely over 4 characters) to an ID, so 40 leaves room.
 .max_id_chars <- 40L
 
 #' Sample-ID rules shared by every mapping-file entry point
@@ -226,7 +226,7 @@ check_mapping <- function(mapping, mapping_id = "ID", mapping_taxon = "Taxon",
             src, " ID column; copy the IDs into their own column")
   }
   # Columns new_db() computes; a same-named metadata column would be overwritten.
-  reserved <- c("genetic_code", if (user_asmb) c("topology", "assembly"))
+  reserved <- c("genetic_code", "contig_hash", if (user_asmb) c("topology", "assembly"))
   if (mapping_id != "ID") reserved <- c(reserved, "ID")
   if (mapping_taxon != "Taxon") reserved <- c(reserved, "Taxon")
   if (mapping_geome != "GEOME_BCID") {

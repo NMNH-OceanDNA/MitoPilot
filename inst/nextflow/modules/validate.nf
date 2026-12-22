@@ -105,7 +105,7 @@ process write_curated_result {
 
     try {
         conn.autoCommit = false
-        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=60000"); pragma.execute(); pragma.close()
 
         // ---- assemblies: sequence from the curated FASTA, tracks from coverageStats ----
         def covLines = new File(coverage_fn.toString()).readLines()
@@ -326,7 +326,7 @@ process write_failed_units {
         .connect("jdbc:sqlite:${workflow.launchDir}/.sqlite", new java.util.Properties())
     try {
         conn.autoCommit = false
-        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=60000"); pragma.execute(); pragma.close()
         def sel = conn.prepareStatement("SELECT annotate_notes FROM annotate WHERE ID = ? AND path = ? AND scaffold = ?")
         def upd = conn.prepareStatement(
             "UPDATE annotate SET annotate_switch = 3, annotate_notes = ?, time_stamp = ? " +

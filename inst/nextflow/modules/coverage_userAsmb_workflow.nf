@@ -17,7 +17,9 @@ params.sqlRead =  'SELECT s.ID, s.assembly, s.topology, ' +
                   'LEFT JOIN circularize_opts copts ON a.circularize_opts = copts.circularize_opts ' +
                   'LEFT JOIN find_mito_opts fopts ON a.find_mito_opts = fopts.find_mito_opts ' +
                   'LEFT JOIN blast_opts bopts ON a.blast_opts = bopts.blast_opts ' +
-                  'WHERE a.assemble_switch IN (1, 4) AND a.assemble_lock = 0'
+                  'WHERE a.assemble_switch IN (1, 4) AND a.assemble_lock = 0 ' +
+                  // A search cut short by a killed run is searched again, never assembled again
+                  'AND NOT (a.assemble_switch = 4 AND COALESCE(a.blast_switch, 0) = 2)'
 
 
 params.sqlWrite =   'UPDATE assemblies SET depth = ?, gc = ?, errors = ?, time_stamp = ? ' +
@@ -25,13 +27,10 @@ params.sqlWrite =   'UPDATE assemblies SET depth = ?, gc = ?, errors = ?, time_s
 
 params.sqlDeleteAssemblies =  'DELETE FROM assemblies WHERE ID = ? AND time_stamp != ?'
 
-// Upsert for the same reason as assemble_workflow.nf: `INSERT OR REPLACE` is
-// delete-then-insert and nulls every unlisted column (all six blast_*, plus
-// depth/gc/errors/edit_positions), which races the per-scaffold BLAST UPDATE
-// because nf-sqldb batches and commits each channel independently.
+// As in assemble_workflow.nf
 params.sqlWriteAssemblies = '''INSERT INTO assemblies
-    (ID, path, scaffold, length, length_raw, topology, time_stamp, sequence, ignore, edited)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    (ID, path, scaffold, length, length_raw, topology, time_stamp, sequence, ignore, contig_hash, edited)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     ON CONFLICT(ID, path, scaffold) DO UPDATE SET
       length     = excluded.length,
       length_raw = excluded.length_raw,
@@ -39,6 +38,7 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
       time_stamp = excluded.time_stamp,
       sequence   = excluded.sequence,
       ignore     = excluded.ignore,
+      contig_hash = excluded.contig_hash,
       edited     = 0,
       depth          = NULL,
       gc             = NULL,
@@ -56,8 +56,32 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
       blast_evalue    = CASE WHEN assemblies.time_stamp = excluded.time_stamp
                              THEN assemblies.blast_evalue ELSE NULL END'''
 
+// Never sets back a sample that already reached Success or Failed
 params.sqlWriteAssemble =   'UPDATE assemble SET paths=?, scaffolds=?, length=?, topology=?, ' +
-                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL, join_notes=NULL WHERE ID=?'
+                            'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL, join_notes=NULL ' +
+                            'WHERE ID=? AND assemble_switch IN (1, 4)'
+
+// An existing unit with an unchanged sequence keeps its row and all of its
+// state. Only topology and partial are refreshed, and only on a unit nobody has worked on yet (still
+// switch 1, unlocked): circularization can change a contig's topology.
+params.sqlSeedAnnotate = '''INSERT INTO annotate
+    (ID, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts,
+     annotate_switch, annotate_lock, reviewed)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'no')
+    ON CONFLICT(ID, path, scaffold) DO UPDATE SET
+      topology = excluded.topology,
+      partial  = excluded.partial
+    WHERE annotate.annotate_switch = 1 AND annotate.annotate_lock = 0'''
+
+// A contig whose stored sequence differs from this run's (for example one that
+// annotation rotated) starts annotation over; its old gene positions no longer fit.
+params.sqlResetAnnotate = '''UPDATE annotate SET annotate_switch = 1, annotate_lock = 0, reviewed = 'no',
+      annotate_notes = NULL, PCGCount = NULL, tRNACount = NULL, rRNACount = NULL, missing = NULL,
+      extra = NULL, warnings = NULL, structure = NULL, length = NULL, time_stamp = NULL
+    WHERE ID = ? AND path = ? AND scaffold = ?
+      AND EXISTS (SELECT 1 FROM assemblies s
+                  WHERE s.ID = annotate.ID AND s.path = annotate.path AND s.scaffold = annotate.scaffold
+                    AND UPPER(s.sequence) != UPPER(?))'''
 
 // Samples the app queued for a join-only redo (assemble.join_switch = 1). Read
 // separately from params.sqlRead because a redo sample sits at state 2 or 3 and
@@ -73,6 +97,40 @@ params.sqlReadJoinRedoUserAsmb =
 params.sqlClearJoinSwitchUserAsmb = 'UPDATE assemble SET join_switch = NULL WHERE ID = ?'
 
 
+// Saves one sample in one transaction: its last contigs are deleted, then this
+// run's contigs, their depth, the assemble row, and the annotate rows go in.
+// Everything downstream is released by its output.
+process record_summary {
+
+    executor 'local'
+    cpus 1
+    memory 1.GB
+    maxForks 1
+    cache false
+    errorStrategy 'ignore'
+    tag "${row[0]}"
+
+    input:
+    val(row)        // [ID, sqlWriteAssemble values, contig rows, sqlWrite rows]
+
+    output:
+    val(id)
+
+    exec:
+    id = row[0]
+    SampleRows.save("${workflow.launchDir}/.sqlite".toString(), row,
+        [delete: params.sqlDeleteAssemblies, contig: params.sqlWriteAssemblies, depth: params.sqlWrite,
+         assemble: params.sqlWriteAssemble, annotate: params.sqlSeedAnnotate,
+         reset: params.sqlResetAnnotate])
+}
+
+
+// One path in more than one contig, still In progress (so BLAST is on): the
+// scaffold join applies. The one test for both the join and its flag.
+def joinableUserAsmb(status, n_paths, n_scaffolds) {
+    status == '4' && n_paths == 1 && n_scaffolds > 1
+}
+
 // Shared writer: parse coverageStats -> assemblies/assemble DB writes + emit the
 // BLAST input. Lives in one place so the (data-loss-sensitive) DB write logic is
 // identical for the read-based and no-reads coverage workflows.
@@ -85,76 +143,26 @@ workflow COVERAGE_userAsmb_WRITE {
         run_blast_lookup
 
     main:
-        // Coverage output -> depth/gc/errors
+        // (ID, contig rows, depth rows) from each sample's own coverage output
         coverage_out
-            .flatten()
-            .filter{ it =~ /(.*coverageStats.csv)$/ }
-            .splitCsv(header: true, sep: ',')
-            .map { it ->
-                tuple(
-                    it.SeqId,
-                    it.MeanDepth,
-                    it.GC,
-                    it.ErrorRate
-                )
+            .map { files, wd, id, fasta, opts -> tuple(id, files, fasta) }
+            .combine(min_len_lookup, by: 0)
+            .map { id, files, fasta, min_len ->
+                def depths = [files].flatten()
+                    .findAll { f -> f.name ==~ /.*coverageStats\.csv/ }
+                    .collectMany { f -> f.splitCsv(header: true, sep: ',') }
+                    .groupBy { r -> r.SeqId }
+                    .collect { unit, r ->
+                        def u = unit.tokenize('.')
+                        [r*.MeanDepth.join(' '), r*.GC.join(' '), r*.ErrorRate.join(' '), params.ts, id, u[-2], u[-1]]
+                    }
+                tuple(id, SampleRows.contigs(id.toString(), fasta, min_len, params.ts), depths)
             }
-            .groupTuple()
-            .map { it ->
-                tuple(
-                    it[1].join(' '),                   // mean depth
-                    it[2].join(' '),                   // gc
-                    it[3].join(' '),                   // error rate
-                    params.ts,                         // timestamp
-                    it[0].split('\\.'),                // id, path, scaffold
-                ).flatten()
-            }
-            .sqlInsert(statement: params.sqlWrite, db: 'sqlite')
+            .set { sample_rows }
 
-       // Clear old assemblies from db
-        coverage_out
-          .map { it ->
-            tuple(
-              it[2],
-              params.ts
-            )
-          }
-          .sqlInsert( statement: params.sqlDeleteAssemblies, db: 'sqlite')
-
-        // Write to assemblies table
-        coverage_out
-            .map { it -> it[3] }.flatten()
-            .splitFasta(record: [id: true, desc: true, seqString: true])
-            .map { record ->
-                tuple(
-                    record.id.split('\\.'),             // ID, path, scaffold
-                    record.seqString.length(),          // length
-                    record.seqString.length(),          // length_raw (initially equal to length; curate may later trim length)
-                    record.desc,                        // topology
-                    params.ts,                          // time stamp
-                    record.seqString                    // sequence
-                ).flatten()
-            }
-            .combine(min_len_lookup, by: 0)             // append per-sample min_assembly_length
-            .map { it ->                                // mark short assemblies
-                def min_len = it[8] as Integer
-                it[8] = (it[3] < min_len) ? 1 : 0     // replace min_len slot with ignore flag
-                return it
-            }
-            .set { assemblies_ch }
-        assemblies_ch.sqlInsert( statement: params.sqlWriteAssemblies, db: 'sqlite')
-
-        // Update DB assemble table
-        assemblies_ch
-            .map { it ->
-                tuple(
-                    it[0],                                          // ID
-                    it[1].toInteger(),                              // paths
-                    it[2].toInteger(),                              // scaffold
-                    it[3].toInteger(),                              // length
-                    it[5]                                           // topology (shifted after adding length_raw at it[4])
-                )
-            }
-            .groupTuple()
+        // The assemble row of each sample
+        sample_rows
+            .map { id, contigs, depths -> tuple(id, contigs*.getAt(1), contigs*.getAt(2), contigs*.getAt(3), contigs*.getAt(5)) }
             .combine(min_len_summary, by: 0)        // append per-sample min_assembly_length
             .combine(run_blast_lookup, by: 0)
             .map { id, paths_list, scaffolds_list, lengths_list, topos_list, min_assembly_length, run_blast ->
@@ -192,7 +200,11 @@ workflow COVERAGE_userAsmb_WRITE {
             }
             .set { assemble_summary }
 
-        assemble_summary.sqlInsert(statement: params.sqlWriteAssemble , db: 'sqlite')
+        record_summary(assemble_summary
+            .map { row -> tuple(row[7], row as List) }
+            .join(sample_rows)
+            .map { id, row, contigs, depths -> [id, row, contigs, depths] })
+            .set { recorded }
 
         // Join eligibility comes off the same summary the assemble row is built
         // from, so the table and the join can never disagree about how many
@@ -201,12 +213,12 @@ workflow COVERAGE_userAsmb_WRITE {
             .map { paths, scaffolds, length_str, topo_str, status, notes, ts, id ->
                 tuple(id, paths as Integer, scaffolds as Integer, status)
             }
-            .filter { id, n_paths, n_scaffolds, status ->
-                status == '4' && n_paths == 1 && n_scaffolds > 1
-            }
+            .filter { id, n_paths, n_scaffolds, status -> joinableUserAsmb(status, n_paths, n_scaffolds) }
             .join(coverage_out.map { files, wd, id, fasta, opts -> tuple(id, fasta, opts) })
             .join(join_lookup)
             .join(run_blast_lookup)
+            .join(recorded.map { id -> tuple(id, true) })   // only samples whose rows are saved
+            .map { row -> row[0..7] }
             .set { join_eligible_meta }
 
         // Join-only redo requests. States 1 and 4 are being reprocessed by this
@@ -228,50 +240,12 @@ workflow COVERAGE_userAsmb_WRITE {
             }
             .sqlInsert(statement: params.sqlClearJoinSwitchUserAsmb, db: 'sqlite')
 
-        // Seed one annotate row PER non-ignored unit (ID, path, scaffold), the same
-        // way assemble_workflow.nf does for the regular pipeline. WF2 reads its work
-        // list from assemblies JOIN annotate on (ID, path, scaffold), so a contig
-        // with no annotate row is silently invisible.
-        //
-        // The unit list comes from assemblies_ch (this run's own records), NOT from a
-        // query on assemblies: fromQuery runs once at session ignition, before any
-        // task, so it cannot see rows this run writes.
-        //
-        // Options (annotate/curate/orf) and linear_complete ARE safe to query: they
-        // are user-set before launch. They are inherited from the sample's existing
-        // annotate rows (min-path row) so a re-run preserves the user's choices.
-        channel.fromQuery(
-                'SELECT an.ID, an.annotate_opts, an.curate_opts, an.orf_opts, ' +
-                'COALESCE(co.linear_complete, 0) ' +
-                'FROM (SELECT ID, annotate_opts, curate_opts, orf_opts, MIN(path) ' +
-                      'FROM annotate GROUP BY ID) an ' +
-                'LEFT JOIN curate_opts co ON co.curate_opts = an.curate_opts;', db: 'sqlite')
-            .set { unit_opts }
-
-        assemblies_ch
-            .filter { row -> row[8] == 0 }                          // non-ignored units only
-            .map    { row -> tuple(row[0], row[1], row[2], row[5]) } // ID, path, scaffold, topology
-            .combine(unit_opts, by: 0)                      // + opts, linear_complete
-            .map { id, path, scaffold, topology, annotate_opts, curate_opts, orf_opts, linear_complete ->
-                def partial = (topology == 'circular' || (linear_complete as Integer) == 1) ? 'no' : 'yes'
-                tuple(id, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts)
-            }
-            // Idempotent: an existing unit keeps its row and all of its state. Only
-            // topology/partial are refreshed, and only on a unit nobody has worked on
-            // yet (still switch 1, unlocked), because circularization can change a
-            // contig's topology between runs.
-            .sqlInsert(statement: '''INSERT INTO annotate
-                (ID, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts,
-                 annotate_switch, annotate_lock, reviewed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'no')
-                ON CONFLICT(ID, path, scaffold) DO UPDATE SET
-                  topology = excluded.topology,
-                  partial  = excluded.partial
-                WHERE annotate.annotate_switch = 1 AND annotate.annotate_lock = 0''', db: 'sqlite')
-
     emit:
-        // tuple(id, assembly, opts_id) for single-contig BLAST search
+        // tuple(id, assembly, opts_id) for single-contig BLAST search, released
+        // only once the sample's rows are committed
         blast_in = coverage_out.map{ it -> tuple(it[2], it[3], it[4]) }
+            .join(recorded.map { id -> tuple(id, true) })
+            .map { id, a, o, _done -> tuple(id, a, o) }
 
         // Per-ID coverageStats CSV files, for the scaffold join to stitch.
         cov_files = coverage_out
@@ -280,8 +254,6 @@ workflow COVERAGE_userAsmb_WRITE {
                 tuple(id, fl.findAll { it.name ==~ /.*coverageStats\.csv/ })
             }
             .filter { id, csvs -> csvs.size() > 0 }
-            .groupTuple()
-            .map { id, lists -> tuple(id, lists.flatten()) }
 
         // Single-path multi-scaffold samples eligible for the join, carrying the
         // per-sample join_scaffolds toggle. The mapping precompute runs for ALL
@@ -301,6 +273,13 @@ workflow COVERAGE_userAsmb_WRITE {
                 (run_blast == null ? 1 : (run_blast as Integer)) == 1
             }
             .map { id, np, ns, status, fasta, opts, join_scaffolds, run_blast -> id }
+
+        // tuple(id, in join_expected) for every sample sent to the search
+        // (status 4 already means BLAST is on)
+        join_flag = assemble_summary
+            .map { paths, scaffolds, length_str, topo_str, status, notes, ts, id ->
+                tuple(id, joinableUserAsmb(status, paths as Integer, scaffolds as Integer))
+            }
 
         // tuple(id, assemble_opts, join_scaffolds, blast_accession)
         join_redo = redo_branch.redo
@@ -391,6 +370,7 @@ workflow COVERAGE_userAsmb {
         cov_files     = COVERAGE_userAsmb_WRITE.out.cov_files
         join_eligible = COVERAGE_userAsmb_WRITE.out.join_eligible
         join_expected = COVERAGE_userAsmb_WRITE.out.join_expected
+        join_flag     = COVERAGE_userAsmb_WRITE.out.join_flag
         join_redo     = COVERAGE_userAsmb_WRITE.out.join_redo
 }
 
@@ -458,5 +438,6 @@ workflow COVERAGE_userAsmb_noReads {
         cov_files     = COVERAGE_userAsmb_WRITE.out.cov_files
         join_eligible = COVERAGE_userAsmb_WRITE.out.join_eligible
         join_expected = COVERAGE_userAsmb_WRITE.out.join_expected
+        join_flag     = COVERAGE_userAsmb_WRITE.out.join_flag
         join_redo     = COVERAGE_userAsmb_WRITE.out.join_redo
 }

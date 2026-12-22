@@ -10,7 +10,7 @@ jna_db <- function(env = parent.frame()) {
   ctg <- c(substring(ref, 1, 1000), substring(ref, 1201, 2000), substring(ref, 2001, 3000))
   dep <- vapply(nchar(ctg), function(n) paste(rep(30, n), collapse = " "), "")
   DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 2, assemble_lock = 0, assemble_opts = 'default',
-                       paths = 1, scaffolds = 3, assemble_notes = 'Kept note.',
+                       paths = 1, scaffolds = 3, assemble_notes = 'Kept note.', blast_accession = 'NC_X',
                        join_notes = 'Not joined: an old pipeline reason.'")
   DBI::dbAppendTable(con, "assemblies", data.frame(
     ID = "S1", path = 1L, scaffold = 1:3, topology = "linear", length = nchar(ctg), ignore = 0L,
@@ -27,15 +27,15 @@ jna_db <- function(env = parent.frame()) {
   list(con = con, out = out)
 }
 
-jna_run <- function(db, code_fn) {
+jna_run <- function(db, code_fn, toast = function(...) NULL) {
   testthat::local_mocked_bindings(
     showModal = function(...) NULL, removeModal = function(...) NULL,
-    mp_alert = function(...) NULL, mp_toast = function(...) NULL,
+    mp_alert = function(...) NULL, mp_toast = toast,
     maptoref_viewer_server = function(...) NULL, .env = parent.frame()
   )
   data <- DBI::dbGetQuery(db$con, "SELECT * FROM assemble")
   srv <- function(id) shiny::moduleServer(id, function(input, output, session) {
-    gargoyle::init("refresh_assemble")
+    gargoyle::init("refresh_assemble", "update_assemble_table")
     rv <- reactiveValues(data = data, updating = NULL)
     observeEvent(input$open, {
       rv$updating <- rv$data[rv$data$ID == "S1", , drop = FALSE]
@@ -49,7 +49,7 @@ jna_run <- function(db, code_fn) {
   shiny::testServer(srv, args = list(id = "a"), session = ms, {
     session$flushReact()
     session$setInputs(open = 1)
-    code_fn(session, rv)
+    if (length(formals(code_fn)) > 2) code_fn(session, rv, output) else code_fn(session, rv)
   })
 }
 
@@ -69,15 +69,21 @@ test_that("a hand-built scaffold keeps its note in Scaffold notes; rebuild repla
           "Genes that fall in a gap cannot be annotated."),
     paste("The scaffold contains Ns or ambiguity codes, which annotation tools such as MITOS",
           "handle poorly. Check the annotations near them."), sep = "\n")
-  jna_run(db, function(session, rv) {
+  jna_run(db, function(session, rv, output) {
     session$setInputs(`coverage_details-join_build` = 1)
     n1 <- jna_notes(db$con)
+    p0 <- function() DBI::dbGetQuery(db$con, "SELECT sequence, contig_hash FROM assemblies WHERE path = 0")
+    h1 <- p0()
+    expect_identical(h1$contig_hash, contig_hashes(h1$sequence))
+    # the details window's table, one row per contig, shows it
+    expect_match(as.character(output$`coverage_details-table`), paste0('"contig_hash":["', h1$contig_hash, '"'), fixed = TRUE)
     expect_identical(n1$join_notes, full)
     expect_identical(n1$assemble_notes, "[Assembly edited: Joined 3 contigs into a scaffold.] Kept note.")
     expect_identical(rv$data$join_notes[rv$data$ID == "S1"], full)
 
     session$setInputs(`coverage_details-join_build` = 2)
     n2 <- jna_notes(db$con)
+    expect_identical(p0(), h1)
     expect_identical(n2$join_notes, full)
     expect_identical(n2$assemble_notes, "[Assembly edited: Joined 3 contigs into a scaffold.] Kept note.")
 
@@ -88,4 +94,76 @@ test_that("a hand-built scaffold keeps its note in Scaffold notes; rebuild repla
   })
   s <- assemble_shape(db$con)
   expect_true(is.na(s$joined_from[s$ID == "S1"]))
+})
+
+test_that("Trim to consensus gives the consensus its own hash", {
+  db <- jna_db()
+  same <- DBI::dbGetQuery(db$con, "SELECT sequence FROM assemblies WHERE scaffold = 1")[[1]]
+  DBI::dbExecute(db$con, "DELETE FROM assemblies WHERE scaffold = 3")
+  DBI::dbExecute(db$con, "UPDATE assemblies SET path = scaffold")
+  DBI::dbExecute(db$con, "UPDATE assemblies SET scaffold = 1")
+  DBI::dbExecute(db$con, "UPDATE assemblies SET sequence = ?, contig_hash = ? WHERE path = ?", params = list(
+    c(paste0("ACGACGACGA", same), paste0("TTTTTTTTTT", same)), c("aaaa", "bbbb"), 1:2))
+  DBI::dbExecute(db$con, "UPDATE assemble SET paths = 2, scaffolds = 1, topology = 'linear'")
+  utils::write.csv(data.frame(SeqId = "S1.1.1", Position = 1:1010, Depth = 9, GC = 0.4, ErrorRate = 0),
+                   file.path(db$out, "S1", "assemble", "default", "S1_assembly_1_coverageStats.csv"), row.names = FALSE)
+  testthat::local_mocked_bindings(getReactableState = function(...) 1:2, updateReactable = function(...) NULL,
+                                  .package = "reactable")
+  jna_run(db, function(session, rv) {
+    session$setInputs(`coverage_details-align` = 1)
+    session$setInputs(`coverage_details-trim_confirm` = TRUE)
+    session$setInputs(`coverage_details-consensus_topology_choice` = "linear",
+                      `coverage_details-consensus_topology_confirm` = 1)
+  })
+  a <- DBI::dbGetQuery(db$con, "SELECT sequence, contig_hash FROM assemblies WHERE path = 0")
+  expect_gte(nchar(a$sequence), 1000L)
+  expect_identical(a$contig_hash, contig_hashes(a$sequence))
+})
+
+test_that("building a scaffold by hand cancels a queued GenBank search or join and says so", {
+  skip_if_not_installed("pwalign")
+  testthat::local_mocked_bindings(delay = function(ms, expr) expr, .package = "shinyjs")
+  testthat::local_mocked_bindings(waiter_show = function(...) NULL, waiter_hide = function(...) NULL,
+                                  .package = "waiter")
+  build <- function(flag, join = NA_integer_) {
+    db <- jna_db()
+    DBI::dbExecute(db$con, "UPDATE assemble SET blast_switch = ?, join_switch = ?", params = list(flag, join))
+    said <- NULL
+    jna_run(db, function(session, rv) {
+      session$setInputs(`coverage_details-join_build` = 1)
+      expect_true(is.na(rv$data$blast_switch))
+      expect_true(is.na(rv$data$join_switch))
+      expect_equal(rv$updating$assemble_lock, 1)
+    }, toast = function(text, ...) said <<- c(said, text))
+    a <- DBI::dbGetQuery(db$con, "SELECT assemble_lock, blast_switch, join_switch FROM assemble")
+    expect_equal(a$assemble_lock, 1L)
+    expect_true(is.na(a$blast_switch))
+    expect_true(is.na(a$join_switch))
+    said
+  }
+  expect_equal(build(1L), "Scaffold saved. The sample is now locked. A queued GenBank search was cancelled for 1 sample.")
+  expect_equal(build(NA_integer_, 1L), "Scaffold saved. The sample is now locked. A queued join was cancelled for 1 sample.")
+  expect_equal(build(NA_integer_), "Scaffold saved. The sample is now locked.")
+})
+
+test_that("Contigs not placed yet shows only when the user picks that reference", {
+  db <- jna_db()
+  DBI::dbExecute(db$con, "DELETE FROM scaffold_mappings")
+  DBI::dbExecute(db$con, "UPDATE assemblies SET blast_accession = 'NC_Y' WHERE scaffold = 2")
+  DBI::dbExecute(db$con, "INSERT INTO blast_ref_sequences (accession, sequence) VALUES ('NC_Y', 'ACGT')")
+  jna_run(db, function(session, rv) {
+    said <- NULL
+    local_mocked_bindings(mp_alert = function(title, ...) said <<- c(said, title))
+    pick <- function(acc) session$setInputs(`coverage_details-join_reference` = acc)
+    pick("NC_Y")
+    said <- NULL
+    default <- rv$join_ref_seen
+    session$setInputs(open = 2)
+    pick(rv$join_ref_seen)
+    expect_null(said)
+    pick("NC_Y")
+    pick("NC_X")
+    expect_equal(said, rep("Contigs not placed yet", length(said)))
+    expect_gte(length(said), 1L)
+  })
 })

@@ -23,7 +23,7 @@ summary_fixture <- function(d, annotate_lock, assemble_lock) {
   ))
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, ignore = 0L, topology = "circular",
-    sequence = seq_chr, blast_accession = "NC_000001",
+    contig_hash = "00a1", sequence = seq_chr, blast_accession = "NC_000001",
     blast_species = "Testus testus", blast_lineage = "Metazoa",
     blast_pident = 99, blast_qcovs = 99, stringsAsFactors = FALSE
   ))
@@ -67,7 +67,7 @@ run_summary_export <- function(annotate_lock, assemble_lock) {
     gene_export = FALSE, review = FALSE, summary_csv = TRUE
   ))
   list(
-    tbl = file.exists(file.path(out_dir, "s1", "export", "s1.tbl")),
+    tbl = file.exists(file.path(out_dir, "s1", "export", "s1_00a1.tbl")),
     summary = utils::read.csv(list.files(out_dir, "^sample_info_.*[.]csv$",
                                          full.names = TRUE)[1])
   )
@@ -78,7 +78,8 @@ test_that("the summary CSV lists every exported unit even when nothing is locked
   expect_true(res$tbl)
   expect_equal(nrow(res$summary), 1L)
   expect_equal(res$summary$ID, "s1")
-  expect_equal(res$summary$seqid, "s1")
+  expect_equal(res$summary$seqid, "s1_00a1")
+  expect_equal(res$summary$contig_hash, "00a1")
 })
 
 test_that("the summary CSV is unchanged for a locked unit", {
@@ -95,6 +96,6 @@ test_that("the summary CSV leaves out the app-only specimen status columns", {
 
 test_that("the summary CSV names the contig column contig", {
   res <- run_summary_export(annotate_lock = 1L, assemble_lock = 1L)
-  expect_identical(names(res$summary)[1:4], c("ID", "seqid", "path", "contig"))
+  expect_identical(names(res$summary)[1:5], c("ID", "seqid", "path", "contig", "contig_hash"))
   expect_false(any(grepl("scaffold", names(res$summary))))
 })

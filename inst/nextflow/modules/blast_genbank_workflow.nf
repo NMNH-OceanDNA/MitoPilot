@@ -1,10 +1,11 @@
 include {blast_genbank} from './blast_genbank.nf'
+include {joinNoRefWrite} from './scaffold_join_workflow.nf'
 
 // Two distinct failure modes, distinguished by blast_genbank.nf:
 //   - blastNoOutputMsg: blast produced no output after all retries (connection / tool error).
 //   - blastNoHitMsg:    blast ran cleanly but found no significant hits (sentinel output).
-params.blastNoOutputMsg = "BLAST produced no output. Most often this is a legacy Entrez query that the local BLAST database cannot apply (open BLAST Options, check Edit, and tick Remote BLAST, which both applies the query and reveals the Entrez query field so it can be cleared, then click Update), bad additional blastn options, an unreadable local BLAST database, or, for a remote search, an NCBI connection or rate-limit failure. The blast_genbank task's error output is in its work directory (Work Directory browser). To retry, set this sample back to 'Ready to Assemble' (State button) and re-run the pipeline."
-params.blastNoHitMsg = "No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter."
+params.blastNoOutputMsg = "BLAST produced no output. Most often this is a legacy Entrez query that the local BLAST database cannot apply (open BLAST Options, check Edit, and tick Remote BLAST, which both applies the query and reveals the Entrez query field so it can be cleared, then click Update), bad additional blastn options, an unreadable local BLAST database, or, for a remote search, an NCBI connection or rate-limit failure. The blast_genbank task's error output is in its work directory (Work Directory browser). To retry, use Search GenBank again; the assembly is kept."
+params.blastNoHitMsg = "No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter. To search again without assembling again, use Search GenBank again."
 
 // blast_accession_auto mirrors the automatic rank-1 hit so a later user override
 // of blast_accession can be flagged in the tables; set both from the same values.
@@ -12,25 +13,9 @@ params.sqlWriteBlastHit = 'UPDATE assemble SET blast_accession = ?, blast_access
 // blast_lineage is NOT set here: ref fetch hasn't run yet so the subquery would
 // resolve to NULL, and this deferred commit could clobber the lineage written
 // later by BLAST_REF_FETCH. Lineage is handled solely in blast_ref_fetch_workflow.nf.
-// Upsert, NOT a plain UPDATE. This channel and the assemblies write in
-// assemble_workflow.nf are separate nf-sqldb handlers with autocommit off,
-// batching 10 rows each, so nothing orders their commits. A plain UPDATE run
-// before the assemblies row is committed matches ZERO rows and the hit is lost
-// silently: observed on 1 sample of 14, whose BLAST update fell in the first
-// (early-committed) batch while its assemblies row fell in the second.
-// Making BOTH statements upserts on the same primary key makes them
-// commutative, so either commit order produces the same final row. If this
-// lands first it creates the row carrying only the hit, and the assemblies
-// upsert then fills in length/sequence/topology without disturbing it.
-// Placeholder order is unchanged (accession, species, pident, qcovs, evalue,
-// id, path, scaffold), so the feeding channel needs no edit.
-// time_stamp is set to this run's ts, and that is load-bearing, not decoration.
-// sqlDeleteAssemblies ('DELETE FROM assemblies WHERE ID = ? AND time_stamp != ?')
-// is a THIRD independently-batched channel. On a re-run, if this upsert commits
-// before that delete, it would update the previous run's row, the delete would
-// then remove that row for having a stale ts, and the assemblies upsert would
-// re-insert it without the hit: the same silent loss, one step removed. Stamping
-// the row with the current ts takes it out of the delete's reach.
+// The contig's row is already saved when its sample is searched (record_assembly,
+// record_summary). Placeholder order: accession, species, pident, qcovs, evalue,
+// id, path, scaffold, time stamp.
 params.sqlWriteBlastHitScaffold = '''INSERT INTO assemblies
     (blast_accession, blast_species, blast_pident, blast_qcovs, blast_evalue, ID, path, scaffold, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -79,12 +64,58 @@ params.sqlReadMinLen =
     'FROM assemble a ' +
     'JOIN assemble_opts opts ON a.assemble_opts = opts.assemble_opts'
 
+// One sample's search rows in one transaction: stale per-path and candidate
+// rows cleared, then this run's per-contig hits, per-path best hits, and
+// candidates written, and the join note of a sample left with no reference.
+// Emits the ID once committed.
+process write_search_rows {
+
+    executor 'local'
+    cpus 1
+    memory 1.GB
+    maxForks 1
+    cache false
+    errorStrategy 'ignore'
+    tag "${row[0]}"
+
+    input:
+    val(row)        // [id, ts, contig rows, path rows, candidate rows, no reference to join with]
+
+    output:
+    val(id)
+
+    exec:
+    id = row[0]
+    AutoPick.connect("${workflow.launchDir}/.sqlite".toString()).withCloseable { conn ->
+        AutoPick.exec(conn, 'PRAGMA busy_timeout=60000')
+        conn.autoCommit = false
+        try {
+            AutoPick.exec(conn, params.sqlDeleteAssemblyBlast, [id, row[1]].collect { v -> v instanceof CharSequence ? v.toString() : v })
+            AutoPick.exec(conn, params.sqlDeleteCandidates, [id, row[1]].collect { v -> v instanceof CharSequence ? v.toString() : v })
+            row[2].each { r -> AutoPick.exec(conn, params.sqlWriteBlastHitScaffold, r.collect { v -> v instanceof CharSequence ? v.toString() : v }) }
+            row[3].each { r -> AutoPick.exec(conn, params.sqlWriteAssemblyBlast, r.collect { v -> v instanceof CharSequence ? v.toString() : v }) }
+            row[4].each { r -> AutoPick.exec(conn, params.sqlWriteCandidate, r.collect { v -> v instanceof CharSequence ? v.toString() : v }) }
+            if (row[5]) {
+                def w = joinNoRefWrite(id.toString())
+                AutoPick.exec(conn, w[0], w[1])
+            }
+            conn.commit()
+        } catch (Exception e) {
+            conn.rollback()
+            throw e
+        }
+    }
+}
+
 workflow BLAST_GENBANK {
     take:
-        // input: tuple(id, assembly_file_or_list, opts_id)
-        // WF1:          from ASSEMBLE.out.blast mapped to (id, it[1], it[4])
-        // WF1_userAsmb: from COVERAGE_userAsmb.out.blast_in as (id, assembly, opts_id)
+        // input: tuple(id, assembly_file_or_list, opts_id, fresh)
+        // WF1:          from ASSEMBLE.out.blast mapped to (id, it[1], it[4], false)
+        // WF1_userAsmb: from COVERAGE_userAsmb.out.blast_in as (id, assembly, opts_id, false)
+        // fresh: Search GenBank again, so the search and the download run anew
         input
+        // join_flags: tuple(id, joinable) for every sample of input
+        join_flags
 
     main:
         // Read per-sample BLAST opts from DB; filter to run_blast == 1.
@@ -110,9 +141,9 @@ workflow BLAST_GENBANK {
 
         input
             // Normalize: wrap single Path in a list so downstream logic is uniform
-            .map{ id, asmbs, opts_id ->
+            .map{ id, asmbs, opts_id, fresh ->
                 def asmb_list = (asmbs instanceof List) ? asmbs : [asmbs]
-                tuple(id, asmb_list, opts_id)
+                tuple(id, asmb_list, opts_id, fresh)
             }
             .set { normalized_input }
 
@@ -133,7 +164,7 @@ workflow BLAST_GENBANK {
         // (see below). ASSEMBLE.out.blast already delivers one item per sample.
         normalized_input
             .join(min_len_ch, by: 0)
-            .map { id, asmb_list, opts_id, min_len ->
+            .map { id, asmb_list, opts_id, fresh, min_len ->
                 def realFiles = asmb_list.findAll { !(it.name =~ /assembly_0\.fasta$/) }
                 def targets = []
                 for (def f : realFiles) {
@@ -164,23 +195,24 @@ workflow BLAST_GENBANK {
                     targetFasta.text = targetText
                     // Auto member paths (block >= 1): search a copy in a folder named by
                     // its content, so an edited member is searched again under 'lenient'
-                    // caching. The copy above stays for the result parse below.
-                    if (path_idx >= 100) {
-                        def contentDir = new File("${targetDirStr}/${targetText.md5()}")
+                    // caching; a fresh search, in a folder named by this run. The copy
+                    // above stays for the result parse below.
+                    if (fresh || path_idx >= 100) {
+                        def contentDir = new File("${targetDirStr}/${fresh ? "redo_${params.ts}" : targetText.md5()}")
                         contentDir.mkdirs()
                         targetFasta = new File(contentDir, targetFasta.name)
                         targetFasta.text = targetText
                     }
                     targets << [path_idx, targetFasta.toPath()]
                 }
-                tuple(id, opts_id, targets)
+                tuple(id, opts_id, targets, fresh)
             }
-            .set { per_sample_blast_targets }  // (id, opts_id, [[path_idx, fasta], ...])
+            .set { per_sample_blast_targets }  // (id, opts_id, [[path_idx, fasta], ...], fresh)
 
         // Expand to one entry per qualifying path, then join blast opts; samples
         // with run_blast = 0 have no blast_opts entry and are dropped here.
         per_sample_blast_targets
-            .flatMap { id, opts_id, targets ->
+            .flatMap { id, opts_id, targets, fresh ->
                 targets.collect { t -> tuple(id, t[0], t[1], opts_id) }
             }
             .combine(blast_opts_ch, by: 0)
@@ -205,15 +237,8 @@ workflow BLAST_GENBANK {
         // count for every sample that reaches sample_agg (run_blast=0 samples never
         // do, so a spurious count for them is harmless).
         per_sample_blast_targets
-            .map { id, opts_id, targets -> tuple(id, targets.size()) }
-            .set { path_count_ch }  // (id, n_paths)
-
-        // Clear stale per-path rows before re-inserting. Time-stamp gating mirrors
-        // the assemblies-table delete pattern so this is safe regardless of channel
-        // emission order vs the insert below.
-        normalized_input
-            .map { id, asmb_list, opts_id -> tuple(id, params.ts) }
-            .sqlInsert(statement: params.sqlDeleteAssemblyBlast, db: 'sqlite')
+            .map { id, opts_id, targets, fresh -> tuple(id, targets.size(), fresh) }
+            .set { path_count_ch }  // (id, n_paths, fresh)
 
         // .hits is the (id, path_idx, result_file) tuple; the process also emits
         // db_version (the local database's VERSION file), published but unused here.
@@ -232,7 +257,7 @@ workflow BLAST_GENBANK {
         // merged across scaffolds/paths, so a divergent scaffold keeps its own
         // reference list. blastn already caps hits per query at max_target_seqs.
         blast_out.candidates
-            .flatMap { id, path_idx, result_file ->
+            .map { id, path_idx, result_file ->
                 def lines = result_file.readLines().findAll { it.trim() }
                 def per_scaffold = [:]
                 lines.each { line ->
@@ -275,10 +300,10 @@ workflow BLAST_GENBANK {
                     }
                     if (rows) out << rows
                 }
-                out
+                tuple(id, out)
             }
-            .set { unit_candidates }  // one list of candidate rows per scaffold
-        unit_candidates.flatMap { rows -> rows }.set { scaffold_candidates }  // (id, path, scaffold, rank, acc, species, pident, qcovs, evalue, ts)
+            .set { path_candidates }  // (id, [candidate rows of each scaffold]) per path
+        path_candidates.flatMap { id, out -> out }.set { unit_candidates }  // one list of candidate rows per scaffold
 
         // Per-path candidate + scaffold-accession summary (exactly one tuple per
         // blasted path, empty lists allowed) parsed from the same BLAST result.
@@ -336,7 +361,7 @@ workflow BLAST_GENBANK {
         // state=2 once the ref fetch completes. Redundant per-id updates are safe.
         blast_out.state
             .map { id, result_file -> tuple('4', id) }
-            .sqlInsert(statement: params.sqlWriteAssembleSwitch, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteAssembleSwitch, db: 'sqlite', batchSize: 1)
 
         // Connection/tool failures: IDs that entered BLAST but produced no output after
         // all retries. UPDATE guarded WHERE assemble_switch = 4 so it can't overwrite a
@@ -345,7 +370,7 @@ workflow BLAST_GENBANK {
             .join(blast_out.succeeded, remainder: true)
             .filter { id, blast_flag, success_flag -> success_flag == null }
             .map { id, blast_flag, success_flag -> tuple(params.blastNoOutputMsg, id) }
-            .sqlInsert(statement: params.sqlWriteBlastNoOutput, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteBlastNoOutput, db: 'sqlite', batchSize: 1)
 
         // Parse each per-path BLAST result. blast outfmt is
         //   qseqid saccver stitle pident qcovs evalue
@@ -408,11 +433,17 @@ workflow BLAST_GENBANK {
                 def top = allBest
                     .sort { a, b -> (a[4] <=> b[4]) ?: -(a[2] <=> b[2]) }
                     .find { true }
-                if (top) {
-                    out << tuple('path', id, opts_id, path_idx, null, top[0], top[1], top[2], top[3], top[4])
-                } else {
-                    out << tuple('path', id, opts_id, path_idx, null, 'NO HIT', null, null, null, null)
-                }
+                def best = top ?: ['NO HIT', null, null, null, null]
+                // This path's "scaffold|accession|pident" list, for the scaffold join,
+                // its scaffold_map rows (path, scaffold, accession), and its database
+                // rows: sqlWriteBlastHitScaffold per contig, sqlWriteAssemblyBlast
+                out << tuple('hits', id, opts_id, path_idx, null,
+                             out.collect { r -> "${r[4]}|${r[5]}|${r[7] == null ? '' : r[7]}" }.join(';'),
+                             out.findAll { r -> r[5] != 'NO HIT' && r[5] != null }
+                                .collect { r -> [r[3] as Integer, r[4] as Integer, r[5]] },
+                             out.collect { r -> [r[5], r[6], r[7], r[8], r[9], id, r[3] as Integer, r[4] as Integer, params.ts] },
+                             [id, path_idx, opts_id, best[0], best[1], best[2], best[3], best[4], params.ts],
+                             null)
                 // Per-path candidate rows: every distinct accession in this path
                 // (across ALL hits, not just the best per scaffold), keeping its best
                 // pident*qcovs. Aggregated per-sample downstream into the top-N
@@ -437,22 +468,6 @@ workflow BLAST_GENBANK {
             }
             .set { blast_records }
 
-        // Per-scaffold rows: update assemblies table
-        blast_records
-            .filter { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> kind == 'scaffold' }
-            .map { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue ->
-                tuple(accession, species, pident, qcovs, evalue, id, path as Integer, scaffold as Integer, params.ts)
-            }
-            .sqlInsert(statement: params.sqlWriteBlastHitScaffold, db: 'sqlite')
-
-        // Per-path rows: insert into assembly_blast (one row per path)
-        blast_records
-            .filter { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> kind == 'path' }
-            .map { kind, id, opts_id, path_idx, scaffold, accession, species, pident, qcovs, evalue ->
-                tuple(id, path_idx, opts_id, accession, species, pident, qcovs, evalue, params.ts)
-            }
-            .sqlInsert(statement: params.sqlWriteAssemblyBlast, db: 'sqlite')
-
         // Per-scaffold (id, path, scaffold) -> accession map for real hits. Lets
         // BLAST_REF_FETCH write each scaffold its own ref lineage keyed on the same
         // (ID, path, scaffold) tuple used for the accession write above, without
@@ -473,8 +488,8 @@ workflow BLAST_GENBANK {
         // per-sample blast_opts.max_target_seqs (default 5, joined from mts_ch).
         perpath_ch
             .combine(path_count_ch, by: 0)
-            .map { id, opts_id, candList, scaffAccs, src, n_paths ->
-                tuple(groupKey(id, n_paths), [id, opts_id, candList, scaffAccs, src]) }
+            .map { id, opts_id, candList, scaffAccs, src, n_paths, fresh ->
+                tuple(groupKey(id, n_paths), [id, opts_id, candList, scaffAccs, src, fresh]) }
             .groupTuple()
             .map { gk, items ->
                 def id = items[0][0]
@@ -490,10 +505,10 @@ workflow BLAST_GENBANK {
                 def candItems = localItems ?: items
                 def allCands = candItems.collectMany { it[2] ?: [] }
                 def allScaffs = items.collectMany { it[3] ?: [] }.unique()
-                tuple(id, opts_id, allCands, allScaffs)
+                tuple(id, opts_id, allCands, allScaffs, items[0][5])
             }
             .join(mts_ch, by: 0)
-            .map { id, opts_id, allCands, allScaffs, mts ->
+            .map { id, opts_id, allCands, allScaffs, fresh, mts ->
                 def n_cand = (mts ?: 5) as Integer
                 allCands = allCands ?: []
                 // Keep each accession's best hit, ranked the way BLAST ranks:
@@ -515,27 +530,16 @@ workflow BLAST_GENBANK {
                 // NOT capped: every per-scaffold candidate must get a fetched
                 // reference (+lineage), and rank-1 is the sample's representative
                 // hit. Per-scaffold separation lives in the blast_ref_candidates
-                // table (written from scaffold_candidates).
+                // table (written by write_search_rows).
                 def ranked = byacc.values().toList().sort(false, better)
-                tuple(id, opts_id, ranked, (allScaffs ?: []).unique())
+                tuple(id, opts_id, ranked, (allScaffs ?: []).unique(), fresh)
             }
-            .set { sample_agg }  // (id, opts_id, ranked, [scaffAcc...])
-
-        // Genuine no-hit: every path was searched (sample_agg holds only complete
-        // samples) and none found anything. A sample with a crashed path never
-        // gets here, so it keeps the no-output write's Failed.
-        sample_agg
-            .filter { id, opts_id, ranked, scaffs -> !ranked }
-            .map { id, opts_id, ranked, scaffs ->
-                // so annotation does not compare it with an earlier run's reference
-                BlastRefs.clear("${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts_id}".toString())
-                tuple(params.blastNoHitMsg, id) }
-            .sqlInsert(statement: params.sqlWriteBlastNoHit, db: 'sqlite')
+            .set { sample_agg }  // (id, opts_id, ranked, [scaffAcc...], fresh)
 
         // Candidate list for the SQL writes (samples with at least one candidate).
         sample_agg
-            .filter { id, opts_id, ranked, scaffs -> ranked != null && ranked.size() > 0 }
-            .map { id, opts_id, ranked, scaffs -> tuple(id, opts_id, ranked) }
+            .filter { id, opts_id, ranked, scaffs, fresh -> ranked != null && ranked.size() > 0 }
+            .map { id, opts_id, ranked, scaffs, fresh -> tuple(id, opts_id, ranked) }
             .set { candidates_ch }  // (id, opts_id, [ [opts_id, acc, species, pident, qcovs, evalue], ... ])
 
         // Representative hit for the assemble table = the rank-1 candidate. Derived
@@ -550,24 +554,16 @@ workflow BLAST_GENBANK {
                 r ? tuple(r[1], r[1], r[2], r[3], r[4], r[5], id) : null
             }
             .filter { it != null }
-            .sqlInsert(statement: params.sqlWriteBlastHit, db: 'sqlite')
-
-        // Clear stale candidate rows before re-inserting (time-stamp gated, mirrors
-        // the assembly_blast delete pattern).
-        normalized_input
-            .map { id, asmb_list, opts_id -> tuple(id, params.ts) }
-            .sqlInsert(statement: params.sqlDeleteCandidates, db: 'sqlite')
-
-        // Per-scaffold candidate rows (kept separate per ID/path/scaffold).
-        scaffold_candidates
-            .sqlInsert(statement: params.sqlWriteCandidate, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteBlastHit, db: 'sqlite', batchSize: 1)
+            .map { r -> tuple(r[6], true) }
+            .set { top_hit_saved }
 
         // BLAST_REF_FETCH input: fetch the union of (a) the top-N candidate accessions
         // and (b) every scaffold's best-hit accession (needed for per-scaffold lineage
         // even when that hit ranks below N). is_top marks the per-sample rank-1 hit.
         // Streams per-sample from sample_agg (no cohort-wide groupTuple).
         sample_agg
-            .flatMap { id, opts_id, ranked, scaffaccs ->
+            .flatMap { id, opts_id, ranked, scaffaccs, fresh ->
                 ranked = ranked ?: []
                 scaffaccs = (scaffaccs ?: []).unique()
                 def topAcc = ranked ? ranked[0][1] : null
@@ -588,37 +584,96 @@ workflow BLAST_GENBANK {
         // hit accessions (top-N candidates + per-scaffold best hits). Streams per
         // sample (from sample_agg's groupKey) so each sample's reference fetch is
         // batched on its own and starts / re-runs independently of other samples.
+        // The top hit goes with it for the download's cache key; this run's time
+        // stamp makes a fresh search's download run anew.
         sample_agg
-            .map { id, opts_id, ranked, scaffaccs ->
+            .map { id, opts_id, ranked, scaffaccs, fresh ->
                 def accs = ((ranked ?: []).collect { it[1] } + (scaffaccs ?: []))
                     .findAll { it != null && it != 'NO HIT' }.unique()
-                tuple(id, opts_id, accs)
+                tuple(id, opts_id, accs, ranked ? ranked[0][1] : '', fresh ? params.ts : '')
             }
-            .filter { id, opts_id, accs -> accs.size() > 0 }
+            .filter { id, opts_id, accs, top, fresh -> accs.size() > 0 }
             .set { ref_fetch_batches }
 
         // Per-id list of "scaffold|accession|pident" for the assembled scaffolds,
         // passed to SCAFFOLD_JOIN so the reference choice / multi-ref mapping /
-        // conflicting-hit check use reliably-available channel data rather than a
-        // racy read of the per-scaffold assemblies.blast_accession (written above
-        // by an async sqlInsert with no happens-before vs scaffold_join).
+        // conflicting-hit check use channel data rather than reading
+        // assemblies.blast_accession from the database.
+        // Grouped per sample with groupKey(id, n_paths), as sample_agg is, so a
+        // sample goes on as soon as its own paths are searched.
         blast_records
-            .filter { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue -> kind == 'scaffold' }
-            .map { kind, id, opts_id, path, scaffold, accession, species, pident, qcovs, evalue ->
-                tuple(id, "${scaffold}|${accession}|${pident == null ? '' : pident}")
+            .filter { kind, id, opts_id, path, scaffold, hits, rows, pident, qcovs, evalue -> kind == 'hits' }
+            .map { kind, id, opts_id, path, scaffold, hits, rows, contig_rows, path_row, evalue ->
+                tuple(id, hits, rows, contig_rows, path_row) }
+            .combine(path_count_ch.map { id, n_paths, fresh -> tuple(id, n_paths) }, by: 0)
+            .map { id, hits, rows, contig_rows, path_row, n_paths ->
+                tuple(groupKey(id, n_paths), hits, rows, contig_rows, path_row) }
+            .groupTuple(remainder: true)
+            .multiMap { key, hits, rows, contig_rows, path_rows ->
+                hits: tuple(key.getGroupTarget(), hits.findAll { h -> h }.join(';'))
+                rows: tuple(key.getGroupTarget(), rows.collectMany { r -> r })
+                db: tuple(key.getGroupTarget(), contig_rows.collectMany { r -> r }, path_rows)
             }
-            .groupTuple()
-            .map { id, items -> tuple(id, items.join(';')) }
+            .set { per_sample_hits }
+        per_sample_hits.hits
+            .filter { id, hits -> hits }
             .set { scaffold_hits_ch }
+
+        // Each sample's search rows (per contig, per path, candidates) go in one
+        // transaction once all its paths are searched. Every sample sent here
+        // gets one, so a sample with no results still has its old rows cleared.
+        path_candidates
+            .combine(path_count_ch.map { id, n_paths, fresh -> tuple(id, n_paths) }, by: 0)
+            .map { id, out, n_paths -> tuple(groupKey(id, n_paths), out) }
+            .groupTuple(remainder: true)
+            .map { key, outs -> tuple(key.getGroupTarget(), outs.collectMany { out -> out.collectMany { rows -> rows } }) }
+            .set { sample_candidates }
+        normalized_input
+            .map { id, asmb_list, opts_id, fresh -> tuple(id, true) }
+            .join(per_sample_hits.db
+                .join(sample_candidates)
+                .map { id, contig_rows, path_rows, cands -> tuple(id, [contig_rows, path_rows, cands]) }, remainder: true)
+            .filter { id, sent, rows -> sent }
+            .map { id, sent, rows -> tuple(id, rows ?: [[], [], []]) }
+            .join(join_flags, remainder: true)
+            .filter { id, rows, joinable -> rows != null }
+            .map { id, rows, joinable -> [id, params.ts] + rows + [joinable == true && !rows[2]] }
+            .set { search_rows }
+        write_search_rows(search_rows)
+            .map { id -> tuple(id, true) }
+            .set { rows_saved }
+        // Only a sample whose rows are saved can go on to Success
+        top_hit_saved
+            .join(rows_saved)
+            .map { id, a, b -> id }
+            .set { hit_saved }
+
+        // Genuine no-hit: every path was searched (sample_agg holds only complete
+        // samples) and none found anything. A sample with a crashed path never
+        // gets here, so it keeps the no-output write's Failed. Written once its
+        // search rows are saved.
+        sample_agg
+            .filter { id, opts_id, ranked, scaffs, fresh -> !ranked }
+            .map { id, opts_id, ranked, scaffs, fresh ->
+                // so annotation does not compare it with an earlier run's reference
+                BlastRefs.clear("${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts_id}".toString())
+                tuple(id, params.blastNoHitMsg) }
+            .join(rows_saved)
+            .map { id, msg, saved -> tuple(msg, id) }
+            .sqlInsert(statement: params.sqlWriteBlastNoHit, db: 'sqlite', batchSize: 1)
 
     emit:
         // Downstream BLAST_REF_FETCH consumes this; filtered to real hits only.
         ref_input = ref_fetch_input
             .filter{ id, accession, species, evalue, opts_id, is_top -> accession != 'NO HIT' && accession != null }
-        // Per-sample accession batch (id, opts_id, [accessions]) for the fetch step.
+        // Per-sample accession batch (id, opts_id, [accessions], top, fresh) for the fetch step.
         ref_batches = ref_fetch_batches
         // (id, path, scaffold, accession) for per-scaffold lineage assignment.
         scaffold_map = scaffold_accession
+        // The same rows, per sample once all its paths are searched: (id, [[path, scaffold, accession], ...])
+        sample_scaffolds = per_sample_hits.rows
+        // IDs whose top hit (sqlWriteBlastHit) is saved
+        hit_saved
         // Consumed by SCAFFOLD_JOIN (per-scaffold hits as a ';'-joined string).
         scaffold_hits = scaffold_hits_ch
         // (id, path, scaffold, [accessions by rank]) for each scaffold with hits.

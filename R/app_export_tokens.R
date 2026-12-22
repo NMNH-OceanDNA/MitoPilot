@@ -66,7 +66,7 @@ export_token_groups <- function(data, sample_cols, ticked_keys) {
          n = nrow(ticked), id = if (nrow(ticked)) id_col)
   }
   pick_hint <- "Nothing ticked yet. Use Choose fields, or the Export column of the Metadata button."
-  csv <- setdiff(export_metadata_cols(sample_cols, character()), EXPORT_TOKEN_BASICS)
+  csv <- c(setdiff(export_metadata_cols(sample_cols, character()), EXPORT_TOKEN_BASICS), attr(data, "mapfile_col"))
   geome <- meta("geome", "GEOME_BCID")
   gbif <- meta("gbif", "GBIF_ID")
   ncbi <- meta("ncbi", "BioSample")

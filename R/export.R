@@ -409,6 +409,35 @@ export_files <- function(
 
   if (length(group) == 1) {
     units <- export_group_units(con, group)
+  } else {
+    units <- unit_src |>
+      dplyr::filter(ID %in% !!IDs) |>
+      dplyr::collect()
+    un <- auto_unpicked(con, unique(units$ID))
+    if (length(un)) message(export_skip_msg(length(un)))
+    units <- units[!units$ID %in% un, , drop = FALSE]
+  }
+
+  if (nrow(units) == 0) {
+    stop("No samples selected")
+  }
+
+  # A sample's other contigs may be exported in another group: their files stay
+  IDs <- unique(units$ID)
+  live <- export_unit_seqids(con, IDs)
+  units <- dplyr::semi_join(live, units, by = c("ID", "path", "scaffold"))
+  units$path_shown <- unit_path_shown(con, units$ID, units$path)
+
+  check_single_path(units)
+
+  same <- unique(units$seqid[duplicated(units$seqid)])
+  if (length(same)) {
+    stop("More than one contig would be exported under the same SeqID: ", paste(same, collapse = ", "),
+         ". Ignore the extra copies in the assembly details window, then export again.", call. = FALSE)
+  }
+
+  # Only now, so a refused export leaves the last one in place
+  if (length(group) == 1) {
     group_pth <- file.path(out_dir, "export", group)
     unlink(group_pth, recursive = TRUE)
     group_gff_pth <- file.path(group_pth, "GFFs")
@@ -420,30 +449,7 @@ export_files <- function(
       group_genes_pth <- file.path(group_pth, "genes")
       dir.create(group_genes_pth, recursive = TRUE, showWarnings = FALSE)
     }
-  } else {
-    units <- unit_src |>
-      dplyr::filter(ID %in% !!IDs) |>
-      dplyr::collect()
-    un <- auto_unpicked(con, unique(units$ID))
-    if (length(un)) message(export_skip_msg(length(un)))
-    units <- units[!units$ID %in% un, , drop = FALSE]
   }
-
-  # SeqID: plain ID unless the sample contributes >1 record to this export.
-  units <- units |>
-    dplyr::arrange(ID, path, scaffold) |>
-    dplyr::group_by(ID) |>
-    dplyr::mutate(n_units = dplyr::n()) |>
-    dplyr::ungroup() |>
-    dplyr::mutate(path_shown = unit_path_shown(con, ID, path),
-                  seqid = export_seqid(ID, path_shown, scaffold, n_units))
-  IDs <- unique(units$ID)
-
-  if (nrow(units) == 0) {
-    stop("No samples selected")
-  }
-
-  check_single_path(units)
 
   nmnh <- if (any(grepl("{nmnh_", c(fasta_header, if (gene_export) fasta_header_gene), fixed = TRUE))) {
     nmnh_resolve(con, IDs)
@@ -467,7 +473,7 @@ export_files <- function(
     )
 
     dir.create(export_path, recursive = TRUE, showWarnings = F)
-    export_clear_old_seqids(export_path, .x)
+    export_clear_old_seqids(export_path, .x, live$seqid[live$ID == .x])
 
     # debugging help
     message(paste0(.seqid, ":"))
@@ -524,6 +530,12 @@ export_files <- function(
     # agree exactly or table2asn rejects the submission.
     dat$seqid <- .seqid
     dat$path_shown <- units$path_shown[.i]
+    dat$contig_hash <- units$contig_hash[.i]
+    dat$length <- (dplyr::tbl(con, "annotate") |>
+      dplyr::filter(ID == !!.x & path == !!.path & scaffold == !!.scaffold) |>
+      dplyr::select(dplyr::any_of(c("ID", "length"))) |>
+      dplyr::collect() |>
+      as.data.frame())$length[1]
     if (!is.null(nmnh)) {
       i <- match(.x, nmnh$ID)
       dat$nmnh_specimen_voucher <- nmnh$nmnh_specimen_voucher[i] %|NA|% ""
@@ -1385,7 +1397,7 @@ export_files <- function(
               "specimen", "specimen_message", "specimen_icons")
     # seqid/path/scaffold lead: a sample can contribute several records, so the row
     # identity is the unit, not the ID.
-    core <- c("ID", "seqid", "path", "scaffold",
+    core <- c("ID", "seqid", "path", "scaffold", "contig_hash",
               "Taxon", "topology", "completeness", "partial", "length",
               "structure", "PCGCount", "tRNACount", "rRNACount", "ORFCount",
               "missing", "extra", "warnings", "blast_accession", "blast_species",
@@ -1511,12 +1523,9 @@ make_PCG_alignments <- function(
 #' @noRd
 get_export_PCG_annotations <- function(con, group) {
   # Units in the group, with the SeqID that labels each record downstream.
-  units <- export_group_units(con, group) |>
-    dplyr::arrange(ID, path, scaffold) |>
-    dplyr::group_by(ID) |>
-    dplyr::mutate(n_units = dplyr::n()) |>
-    dplyr::ungroup() |>
-    dplyr::mutate(seqid = export_seqid(ID, unit_path_shown(con, ID, path), scaffold, n_units))
+  units <- export_group_units(con, group)
+  units <- export_unit_seqids(con, unique(units$ID)) |>
+    dplyr::semi_join(units, by = c("ID", "path", "scaffold"))
 
   # PCGs per unit. Keyed on (ID, path, scaffold), not ID: two scaffolds of one
   # sample can each carry a gene of the same name, and an ID-only join would make

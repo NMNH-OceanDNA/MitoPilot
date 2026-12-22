@@ -17,13 +17,20 @@ export_db_to_csv <- function(
   # read tables
   # samples
   sample_table <- DBI::dbReadTable(con, "samples") |>
-    dplyr::select(-any_of("topology"))
+    dplyr::select(-any_of(c("topology", "contig_hash")))
   # preprocess
   pre_table <- DBI::dbReadTable(con, "preprocess")
   # assembly
   asmb_table <- DBI::dbReadTable(con, "assemble")
   # annotation
   annot_table <- DBI::dbReadTable(con, "annotate")
+  # one row per contig, so its hash joins the annotate rows
+  if ("contig_hash" %in% DBI::dbListFields(con, "assemblies")) {
+    annot_table <- annot_table |>
+      dplyr::left_join(DBI::dbGetQuery(con, "SELECT ID, path, scaffold, contig_hash FROM assemblies"),
+                       by = c("ID", "path", "scaffold")) |>
+      dplyr::relocate(contig_hash, .after = scaffold)
+  }
 
   # drop some unnecessary columns
   pre_table <- pre_table[,!names(pre_table) %in% c("R1", "R2", "hide_switch")]

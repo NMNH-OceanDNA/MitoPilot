@@ -24,6 +24,7 @@
 #'     "join_switch", "circularize_opts"/"circularize_notes",
 #'     "find_mito_opts"/"find_mito_notes", "maptoref_ref"/"maptoref_topology"
 #'     (the per-sample MapToRef reference and topology).
+#'   \item \code{assemblies}: "contig_hash", filled from the stored sequences.
 #'   \item \code{blast_opts}: "max_target_seqs", "taxids", "remote_blast",
 #'     "remote_fallback" (any parameter set carrying a non-default Entrez query is
 #'     switched to the remote search, with a warning, since the local database
@@ -230,6 +231,7 @@ backwards_compatibility <- function(
       "poor_blast_ref" %in% names(assemble_table) &&
       "join_notes" %in% names(assemble_table) &&
       "join_switch" %in% names(assemble_table) &&
+      "blast_switch" %in% names(assemble_table) &&
       "ID_verified" %in% names(annotate_table) &&
       "reviewed" %in% names(annotate_table) &&
       "blast_accession" %in% names(assemble_table) &&
@@ -270,6 +272,8 @@ backwards_compatibility <- function(
       "orf_opts" %in% DBI::dbListTables(con) &&
       "assembly_blast" %in% DBI::dbListTables(con) &&
       "edit_positions" %in% DBI::dbListFields(con, "assemblies") &&
+      "contig_hash" %in% DBI::dbListFields(con, "assemblies") &&
+      nrow(DBI::dbGetQuery(con, "SELECT 1 FROM assemblies WHERE contig_hash IS NULL AND sequence IS NOT NULL LIMIT 1")) == 0 &&
       isTRUE(tryCatch(
         all(c("genetic_code", "lineage", "topology") %in% names(DBI::dbReadTable(con, "blast_ref_sequences"))),
         error = function(e) FALSE
@@ -511,6 +515,10 @@ backwards_compatibility <- function(
   if (!("join_switch" %in% assemble_fields_early)) {
     message("added 'join_switch' column to assemble table")
     DBI::dbExecute(con, "ALTER TABLE assemble ADD COLUMN join_switch INTEGER")
+  }
+  if (!("blast_switch" %in% assemble_fields_early)) {
+    message("added 'blast_switch' column to assemble table")
+    DBI::dbExecute(con, "ALTER TABLE assemble ADD COLUMN blast_switch INTEGER")
   }
 
   # precomputed scaffold->reference mappings table (for the in-app join editor)
@@ -2126,6 +2134,14 @@ backwards_compatibility <- function(
     DBI::dbExecute(con, "ALTER TABLE assemblies ADD COLUMN edit_positions TEXT")
   }
 
+  # contig hashes, from the sequences as stored now
+  if (!("contig_hash" %in% DBI::dbListFields(con, "assemblies"))) {
+    message("added 'contig_hash' column to assemblies table")
+    DBI::dbExecute(con, "ALTER TABLE assemblies ADD COLUMN contig_hash TEXT")
+  }
+  n <- fill_contig_hashes(con)
+  if (n > 0) message("filled the contig hash of ", n, " contig(s)")
+
   # if the per-scaffold BLAST result columns don't exist in assemblies, add them.
   # A pre-existing assemblies table (created before these columns) never gets them
   # from the create branch above, yet the app (unit_ref_facts, the annotate/export
@@ -2490,6 +2506,12 @@ schema_gaps <- function(con) {
   }
   if (!has(all(c("join_notes", "join_switch") %in% DBI::dbListFields(con, "assemble")))) {
     gaps <- c(gaps, "the assemble table lacks the scaffold-join columns ('join_notes', 'join_switch')")
+  }
+  if (!has("blast_switch" %in% DBI::dbListFields(con, "assemble"))) {
+    gaps <- c(gaps, "the assemble table lacks the 'blast_switch' column")
+  }
+  if (!has("contig_hash" %in% DBI::dbListFields(con, "assemblies"))) {
+    gaps <- c(gaps, "the assemblies table lacks the 'contig_hash' column")
   }
   if (is_user_asmb(con) &&
       (!has(all(c("circularize_opts", "find_mito_opts", "mito_candidates") %in%

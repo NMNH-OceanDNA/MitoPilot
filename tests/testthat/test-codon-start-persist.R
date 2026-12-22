@@ -99,7 +99,7 @@ cs_export <- function(annotations) {
   DBI::dbWriteTable(con, "annotations", annotations)
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, ignore = 0L, topology = "circular",
-    sequence = cs_seq, stringsAsFactors = FALSE))
+    sequence = cs_seq, contig_hash = "00a1", stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, export_group = "g1",
     export_time_stamp = NA_integer_, stringsAsFactors = FALSE))
@@ -122,8 +122,8 @@ cs_export <- function(annotations) {
     group = "g1", out_dir = out_dir, generateAAalignments = FALSE,
     gene_export = FALSE, review = FALSE, summary_csv = FALSE
   )))
-  structure(readLines(file.path(out_dir, "s1", "export", "s1.tbl")),
-            gff = readLines(file.path(out_dir, "s1", "export", "s1.gff")))
+  structure(readLines(file.path(out_dir, "s1", "export", "s1_00a1.tbl")),
+            gff = readLines(file.path(out_dir, "s1", "export", "s1_00a1.gff")))
 }
 
 test_that("export writes codon_start 2 for an offset partial CDS", {

@@ -356,6 +356,7 @@ new_db <- function(
       poor_blast_ref TEXT,
       join_notes TEXT,
       join_switch INTEGER,
+      blast_switch INTEGER,
       auto_set TEXT,
       auto_pick TEXT,
       time_stamp INTEGER,
@@ -431,6 +432,7 @@ new_db <- function(
           poor_blast_ref = NA_character_,
           join_notes = NA_character_,
           join_switch = NA_integer_,
+          blast_switch = NA_integer_,
           maptoref_ref = if (is.null(refs)) NA_character_ else unname(refs[ID]),
           maptoref_topology = if (is.null(topo)) NA_character_ else unname(topo[ID]),
           time_stamp = NA_integer_
@@ -560,6 +562,7 @@ new_db <- function(
       blast_evalue REAL,
       blast_lineage TEXT,
       edit_positions TEXT,
+      contig_hash TEXT,
       time_stamp INTEGER,
       PRIMARY KEY (ID, path, scaffold)
     );"

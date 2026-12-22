@@ -39,7 +39,7 @@ run_topology_export <- function(scaffold_topology,
   DBI::dbWriteTable(con, "annotations", do.call(rbind, lapply(scafs, trow)))
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = as.integer(scafs), ignore = 0L,
-    topology = scaffold_topology, sequence = topo_seq, stringsAsFactors = FALSE))
+    topology = scaffold_topology, sequence = topo_seq, contig_hash = paste0("00a", scafs), stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = "s1", path = 1L, scaffold = as.integer(scafs), export_group = "g1",
     export_time_stamp = NA_integer_, stringsAsFactors = FALSE))
@@ -88,8 +88,8 @@ test_that("a mixed-topology sample gets each record's own topology", {
     annotate_topology = "fragmented"
   )
 
-  expect_match(defline_for(res, "s1_p1_c1"), "[topology=circular]", fixed = TRUE)
-  expect_match(defline_for(res, "s1_p1_c2"), "[topology=linear]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a1"), "[topology=circular]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a2"), "[topology=linear]", fixed = TRUE)
 
   # the joined string must never appear, in any defline or the group FASTA
   expect_false(any(grepl("circular;linear", res$deflines, fixed = TRUE)))
@@ -98,8 +98,8 @@ test_that("a mixed-topology sample gets each record's own topology", {
   expect_false(any(grepl("fragmented", res$deflines, fixed = TRUE)))
 
   # completeness follows the record, not the sample
-  expect_match(defline_for(res, "s1_p1_c1"), "complete genome", fixed = TRUE)
-  expect_match(defline_for(res, "s1_p1_c2"), "partial genome", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a1"), "complete genome", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a2"), "partial genome", fixed = TRUE)
 })
 
 test_that("the per-gene deflines carry the record's topology too", {
@@ -112,11 +112,11 @@ test_that("the per-gene deflines carry the record's topology too", {
   )
   expect_length(res$gene_deflines, 2L)
   expect_match(
-    grep("^s1_p1_c1_cox1 ", res$gene_deflines, value = TRUE),
+    grep("^s1_00a1_cox1 ", res$gene_deflines, value = TRUE),
     "[topology=circular]", fixed = TRUE
   )
   expect_match(
-    grep("^s1_p1_c2_cox1 ", res$gene_deflines, value = TRUE),
+    grep("^s1_00a2_cox1 ", res$gene_deflines, value = TRUE),
     "[topology=linear]", fixed = TRUE
   )
   expect_false(any(grepl("circular;linear", res$gene_deflines, fixed = TRUE)))
@@ -149,7 +149,7 @@ test_that("a single-scaffold sample is unchanged", {
     annotate_topology = "circular"
   )
   expect_length(res$deflines, 1L)
-  expect_match(defline_for(res, "s1"), "[topology=circular]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a1"), "[topology=circular]", fixed = TRUE)
 })
 
 test_that("the 'fragmented' annotate value still resolves to the kept scaffold", {
@@ -160,7 +160,7 @@ test_that("the 'fragmented' annotate value still resolves to the kept scaffold",
     scaffold_topology = "circular",
     annotate_topology = "fragmented"
   )
-  expect_match(defline_for(res, "s1"), "[topology=circular]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a1"), "[topology=circular]", fixed = TRUE)
   expect_false(any(grepl("fragmented", res$deflines, fixed = TRUE)))
 })
 
@@ -172,7 +172,7 @@ test_that("an unusable topology warns and never reaches the defline", {
     ),
     "no per-scaffold topology"
   )
-  expect_match(defline_for(res, "s1"), "[topology=linear]", fixed = TRUE)
+  expect_match(defline_for(res, "s1_00a1"), "[topology=linear]", fixed = TRUE)
   expect_false(any(grepl("circular;linear", res$deflines, fixed = TRUE)))
   expect_false(any(grepl("NA", res$deflines, fixed = TRUE)))
 })
@@ -223,7 +223,7 @@ userasmb_db <- function() {
   ))
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = 1:2, ignore = 0L,
-    topology = c("circular", "linear"), sequence = topo_seq,
+    topology = c("circular", "linear"), sequence = topo_seq, contig_hash = c("00a1", "00a2"),
     stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = "s1", path = 1L, scaffold = 1:2, export_group = "g1",
@@ -250,11 +250,11 @@ test_that("the outlier-review recompute survives a contig with no annotate row",
   # the two nad5 exons on the sibling contig merged into one starred record
   nad5 <- ann[ann$gene == "nad5", ]
   expect_equal(nrow(nad5), 1L)
-  expect_equal(nad5$seqid, "*s1_p1_c2")
+  expect_equal(nad5$seqid, "*s1_00a2")
   # 600 nt spliced -> 200 residues
   expect_equal(nchar(nad5$translation), 200L)
   # the single-exon gene on the annotated contig is untouched
-  expect_equal(ann$seqid[ann$gene == "cox1"], "s1_p1_c1")
+  expect_equal(ann$seqid[ann$gene == "cox1"], "s1_00a1")
 })
 
 # ---- Joined (spliced) genes in the outlier review / AA report ---------------
@@ -277,7 +277,7 @@ join_db <- function() {
   DBI::dbWriteTable(con, "annotations", ann)
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, ignore = 0L, topology = "circular",
-    sequence = topo_seq, stringsAsFactors = FALSE))
+    sequence = topo_seq, contig_hash = "00a1", stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, export_group = "g1",
     export_time_stamp = NA_integer_, stringsAsFactors = FALSE))
@@ -302,10 +302,10 @@ test_that("a note-joined gene reaches the review as one spliced record", {
 
   nad5 <- ann[ann$gene == "nad5", ]
   expect_equal(nrow(nad5), 1L)
-  expect_equal(nad5$seqid, "*s1")
+  expect_equal(nad5$seqid, "*s1_00a1")
   # 300 + 300 nt spliced -> 200 residues
   expect_equal(nchar(nad5$translation), 200L)
-  expect_equal(ann$seqid[ann$gene == "cox1"], "s1")
+  expect_equal(ann$seqid[ann$gene == "cox1"], "s1_00a1")
 })
 
 test_that("internal stop codons are collected per record", {
@@ -337,7 +337,7 @@ test_that("an internal stop codon is always flagged in the outlier review", {
   DBI::dbWriteTable(con, "annotations", ann)
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = c("s1", "s2"), path = 1L, scaffold = 1L, ignore = 0L,
-    topology = "circular", sequence = topo_seq, stringsAsFactors = FALSE))
+    topology = "circular", sequence = topo_seq, contig_hash = "00a1", stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = c("s1", "s2"), path = 1L, scaffold = 1L, export_group = "g1",
     export_time_stamp = NA_integer_, stringsAsFactors = FALSE))
@@ -356,7 +356,7 @@ test_that("an internal stop codon is always flagged in the outlier review", {
   res <- suppressMessages(flag_PCG_outliers(group = "g1", db = db))
 
   expect_equal(nrow(res$flags), 1L)
-  expect_equal(res$flags$label, "s2")
+  expect_equal(res$flags$label, "s2_00a1")
   expect_true(res$flags$internal_stop_flag)
   expect_equal(res$flags$internal_stops, 1L)
   expect_match(res$flags$issue, "internal stop")

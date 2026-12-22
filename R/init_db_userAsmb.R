@@ -329,6 +329,7 @@ new_db_userAsmb <- function(
       poor_blast_ref TEXT,
       join_notes TEXT,
       join_switch INTEGER,
+      blast_switch INTEGER,
       time_stamp INTEGER,
       PRIMARY KEY (ID)
     );"
@@ -355,6 +356,7 @@ new_db_userAsmb <- function(
           poor_blast_ref = NA_character_,
           join_notes = NA_character_,
           join_switch = NA_integer_,
+          blast_switch = NA_integer_,
           time_stamp = NA_integer_
         ),
       in_place = TRUE,
@@ -580,6 +582,7 @@ new_db_userAsmb <- function(
       ignore INTEGER,
       edited INTEGER,
       edit_positions TEXT,
+      contig_hash TEXT,
       blast_accession TEXT,
       blast_species TEXT,
       blast_pident REAL,

@@ -194,6 +194,7 @@ MP_COL_NAMES <- c(
   Taxon               = "Taxon",
   path                = "Path #",
   scaffold            = "Contig #",
+  contig_hash         = "Contig hash",
   seqid               = "SeqID",
   assembly            = "Input Assembly File",
   pre_opts            = "Preprocess Opts.",
@@ -257,8 +258,9 @@ MP_COL_NAMES <- c(
 MP_COL_TIPS <- c(
   assemble_switch     = "Pipeline state; hover a row icon for its meaning",
   annotate_switch     = "Pipeline state; hover a row icon for its meaning",
-  path                = "Assembly path number for this contig; 0 = scaffold built in MitoPilot by joining contigs, or a consensus built from several paths",
+  path                = "Assembly path number for this contig, or \"scaffold\" (built in MitoPilot by joining contigs) or \"consensus\" (built from several paths). Downloads and exported files write 0 for these two",
   scaffold            = "Contig number within the path; 0 for a scaffold or consensus built in MitoPilot",
+  contig_hash         = "Short code made from the assembled sequence; exported records are named <ID>_<contig hash>",
   seqid               = "Sequence identifier written to the exported FASTA",
   assembly            = "Assembly file you supplied for this sample",
   pre_opts            = "Named set of read preprocessing parameters",

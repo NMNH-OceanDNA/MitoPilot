@@ -31,7 +31,7 @@ run_export <- function(annotations, topology = "circular") {
   DBI::dbWriteTable(con, "annotations", annotations)
   DBI::dbWriteTable(con, "assemblies", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, ignore = 0L, topology = topology,
-    sequence = export_seq, stringsAsFactors = FALSE))
+    contig_hash = "00a1", sequence = export_seq, stringsAsFactors = FALSE))
   DBI::dbWriteTable(con, "export", data.frame(
     ID = "s1", path = 1L, scaffold = 1L, export_group = "g1",
     export_time_stamp = NA_integer_, stringsAsFactors = FALSE))
@@ -53,8 +53,8 @@ run_export <- function(annotations, topology = "circular") {
     gene_export = FALSE, review = FALSE, summary_csv = FALSE
   )))
   list(
-    tbl = readLines(file.path(out_dir, "s1", "export", "s1.tbl")),
-    gff = readLines(file.path(out_dir, "s1", "export", "s1.gff"))
+    tbl = readLines(file.path(out_dir, "s1", "export", "s1_00a1.tbl")),
+    gff = readLines(file.path(out_dir, "s1", "export", "s1_00a1.gff"))
   )
 }
 

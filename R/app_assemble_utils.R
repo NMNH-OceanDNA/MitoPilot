@@ -443,7 +443,7 @@ assemble_method_fields <- function(ns, current, methods, prefix) {
       "MitoFinder and MitoZ save their assembly of all reads. GetOrganelle only assembles reads that look mitochondrial, so its file holds those contigs.",
       "These files can be large.",
       "To find a sample's file: click its Details button in the Assemble table, then open the \"Files on disk\" section. From there you can download the file or open its folder.",
-      "A list of every saved contig file, for all samples, is written to all_contigs_index.csv in the project's \"out\" folder after each run.",
+      "When a run ends and there are saved contig files, a list of them for all samples is written to all_contigs_index.csv in the project's \"out\" folder.",
       label = "Keep all contigs"
     )
   )
@@ -805,7 +805,15 @@ blast_hits_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
     combos <- unique(cand[, c("path", "scaffold")])
     combos <- combos[order(combos$path, combos$scaffold), , drop = FALSE]
     multi <- nrow(combos) > 1
-    shown <- if (length(unique(combos$path %/% 100)) > 1) combos$path else unit_path_shown(con, id, combos$path)
+    where <- paste("Path", unit_path_shown(con, id, combos$path), "/ Contig", combos$scaffold)
+    # A multi-method sample with no pick: path numbers repeat between methods, so name the method
+    if (length(auto_unpicked(con, id))) {
+      m <- DBI::dbGetQuery(con, paste(
+        "SELECT c.block, c.assemble_opts, o.assembler FROM auto_candidates c",
+        "LEFT JOIN assemble_opts o ON o.assemble_opts = c.assemble_opts WHERE c.ID = ?"), params = list(id))
+      name <- opts_shown(m$assemble_opts, m$assembler)[match(combos$path %/% 100, m$block)]
+      where <- ifelse(is.na(name), where, paste(name, "/", where))
+    }
     lapply(seq_len(nrow(combos)), function(i) {
       p <- combos$path[i]; s <- combos$scaffold[i]
       sub <- cand[cand$path == p & cand$scaffold == s,
@@ -824,7 +832,7 @@ blast_hits_modal <- function(rv = NULL, session = getDefaultReactiveDomain()) {
         style = "margin-top: 12px;",
         tags$summary(
           style = "cursor: pointer; font-weight: bold;",
-          stringr::str_glue("Path {shown[i]} / Contig {s} ({mp_n(nrow(sub), 'hit')})")
+          paste0(where[i], " (", mp_n(nrow(sub), "hit"), ")")
         ),
         div(style = "margin-top: 8px;", tbl)
       )
@@ -1494,8 +1502,8 @@ assemble_state_modal <- function(ids, current = character(0),
 
 #' Count the annotation units a set of samples hands to WF2
 #'
-#' Locking advances every non-ignored (path, scaffold) unit, so the lock toast
-#' can say how much work the click created (theme T02).
+#' Called after the lock is written, so the lock toast can say how much work the
+#' click created (theme T02). Contigs already annotated do not run again.
 #'
 #' @param con database connection
 #' @param ids sample IDs
@@ -1503,10 +1511,7 @@ assemble_state_modal <- function(ids, current = character(0),
 #' @noRd
 count_annotate_units <- function(con, ids) {
   out <- tryCatch(
-    DBI::dbGetQuery(con, paste0(
-      "SELECT COUNT(*) FROM assemblies a WHERE a.ignore = 0 AND ", auto_kept_sql("a"),
-      " AND a.ID IN (", paste(DBI::dbQuoteString(con, as.character(ids)), collapse = ","), ")"
-    ))[[1]],
+    sum(annotate_queued_ids(con) %in% ids),
     error = function(e) NA_integer_
   )
   if (length(out) != 1 || is.na(out)) NA_integer_ else as.integer(out)
@@ -1540,7 +1545,7 @@ assemble_state_titles <- function(module) {
 assemble_lock_begin <- function(rv, rows, unit = "contig",
                                 session = getDefaultReactiveDomain()) {
   upd <- rv$data |>
-    dplyr::select(ID, assemble_lock, join_switch) |>
+    dplyr::select(ID, assemble_lock, join_switch, dplyr::any_of("blast_switch")) |>
     dplyr::slice(rows)
   # A mixed selection is already collapsed to one direction by majority.
   lock_current <- as.numeric(names(which.max(table(upd$assemble_lock))))
@@ -1619,6 +1624,7 @@ assemble_lock_begin <- function(rv, rows, unit = "contig",
   # toast counts only the rows whose value moved.
   changed <- upd |> dplyr::filter(!assemble_lock %in% 1)
   joins <- sum(changed$join_switch %in% 1, na.rm = TRUE)
+  searches <- sum(changed$blast_switch %in% 1)
   apply_assemble_lock(rv, upd |> dplyr::select(ID, assemble_lock), 1, session)
   # after the lock: a failed lock writes no choice; if this write fails, an unsaved choice
   # stays NULL, which the rule already reads as every method kept (auto_kept with no choice)
@@ -1628,7 +1634,8 @@ assemble_lock_begin <- function(rv, rows, unit = "contig",
   if (nrow(changed) > 0L) {
     mp_toast(
       assemble_lock_message(nrow(changed), units, unit, joins,
-                            carried = sum(changed$ID %in% carried), kept = kept),
+                            carried = sum(changed$ID %in% carried), kept = kept,
+                            n_searches = searches),
       type = "success", session = session
     )
   }
@@ -1669,6 +1676,7 @@ apply_assemble_lock <- function(rv, upd, lock, session = getDefaultReactiveDomai
   # and the flag would sit at 1 forever. Locking resolves it.
   if (lock == 1) {
     upd$join_switch <- NA_integer_
+    upd$blast_switch <- NA_integer_
   }
   upd$time_stamp <- as.integer(Sys.time())
   dplyr::tbl(session$userData$con, "assemble") |>
@@ -1676,7 +1684,14 @@ apply_assemble_lock <- function(rv, upd, lock, session = getDefaultReactiveDomai
       upd,
       unmatched = "ignore", in_place = TRUE, copy = TRUE, by = "ID"
     )
-  rv$data <- rv$data |> dplyr::rows_update(upd, by = "ID")
+  rv$data <- rv$data |> dplyr::rows_update(upd[names(upd) %in% names(rv$data)], by = "ID")
+  if (lock == 1) {
+    drop_requeue_note(session$userData$con, upd$ID)
+    if ("assemble_notes" %in% names(rv$data)) {
+      i <- rv$data$ID %in% upd$ID
+      rv$data$assemble_notes[i] <- sub(REQUEUE_SENTENCE, "", rv$data$assemble_notes[i], fixed = TRUE)
+    }
+  }
   trigger("update_assemble_table")
   trigger("refresh_annotate")
   trigger("refresh_export")
@@ -1689,20 +1704,25 @@ apply_assemble_lock <- function(rv, upd, lock, session = getDefaultReactiveDomai
 #'   annotation units that hands to the next step
 #' @param unit noun for one annotation unit
 #' @param n_joins how many queued scaffold joins the lock cleared
+#' @param n_searches how many queued GenBank searches the lock cleared
 #' @param carried,kept multi-method samples sent to Annotate unpicked, and their kept results
 #'
 #' @noRd
 assemble_lock_message <- function(n_samples, n_units, unit = "contig",
-                                  n_joins = 0, carried = 0L, kept = 0L) {
+                                  n_joins = 0, carried = 0L, kept = 0L, n_searches = 0) {
   msg <- paste0(mp_n(n_samples, "sample"), " locked")
   if (!is.na(n_units)) {
-    msg <- paste0(msg, " - ", mp_n(n_units, unit),
+    msg <- paste0(msg, " - ", if (n_units == 0) paste0("no ", unit, "s") else mp_n(n_units, unit),
                   " will be annotated on the next update")
   }
   msg <- paste0(msg, ".")
   if (n_joins > 0) {
     msg <- paste0(msg, " A queued join was cancelled for ",
                   mp_n(n_joins, "sample"), ".")
+  }
+  if (n_searches > 0) {
+    msg <- paste0(msg, " A queued GenBank search was cancelled for ",
+                  mp_n(n_searches, "sample"), ".")
   }
   if (carried > 0) {
     msg <- paste0(msg, " ", mp_n(carried, "multi-method sample"), " went to Annotate with ",
@@ -1914,4 +1934,54 @@ maptoref_ref_modal <- function(id, ref, topology, session = getDefaultReactiveDo
       footer = mp_footer(primary = actionButton(ns("update_maptoref_ref"), "Save"))
     )
   )
+}
+
+#' Say why none of the samples can search GenBank again
+#'
+#' @param plan [blast_redo_plan()] rows
+#' @param session current shiny session
+#'
+#' @noRd
+blast_redo_refused <- function(plan, session = getDefaultReactiveDomain()) {
+  mp_alert("Nothing to search", shiny::tags$ul(lapply(unique(plan$short), function(s) {
+    shiny::tags$li(paste0(paste(plan$ID[plan$short %in% s], collapse = ", "), ": ", s))
+  })), type = "info", html = TRUE, session = session)
+  invisible(NULL)
+}
+
+#' Ask to queue a fresh GenBank search for the selected samples
+#'
+#' @param rv the local reactive vals object
+#' @param rows row indices of the selection
+#' @param session current shiny session
+#'
+#' @noRd
+blast_redo_bulk_begin <- function(rv, rows, session = getDefaultReactiveDomain()) {
+  con <- session$userData$con
+  plan <- blast_redo_plan(con, session$userData$dir_out, rv$data$ID[rows])
+  ready <- plan$ID[plan$state == "ready"]
+  if (!length(ready)) return(blast_redo_refused(plan, session))
+  cf <- blast_redo_confirm(plan, blast_redo_context(con, ready))
+  rv$search_pending <- cf$ids
+  mp_confirm("search_again_confirm", title = cf$title, text = cf$text, action_label = "Search GenBank again",
+             danger = cf$danger, html = TRUE, session = session)
+}
+
+#' Queue the GenBank search the user confirmed
+#'
+#' @param rv the local reactive vals object
+#' @param session current shiny session
+#'
+#' @noRd
+blast_redo_bulk_finish <- function(rv, session = getDefaultReactiveDomain()) {
+  ids <- rv$search_pending
+  rv$search_pending <- NULL
+  if (!length(ids)) return(invisible(NULL))
+  done <- queue_blast_redo(session$userData$con, session$userData$dir_out, ids)
+  trigger("refresh_assemble")
+  if (!length(done)) {
+    return(blast_redo_refused(blast_redo_plan(session$userData$con, session$userData$dir_out, ids), session))
+  }
+  mp_toast(paste0("GenBank search queued for ", mp_n(length(done), "sample"), "."), type = "success",
+           session = session)
 }

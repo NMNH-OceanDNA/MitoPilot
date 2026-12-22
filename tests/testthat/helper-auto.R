@@ -44,6 +44,7 @@ auto_pick_db <- function(dir) {
     depth = c("10 10", "100 200", "50 50", "#40 #60", "20 20"), sequence = "ACGT"
   )
   DBI::dbAppendTable(con, "assemblies", asm)
+  fill_contig_hashes(con)
   DBI::dbAppendTable(con, "assembly_blast", data.frame(
     ID = c("S1", "S2", "S2", "S2"), path = c(1L, 101L, 102L, 201L),
     blast_accession = c("ACCS", "ACCS", "ACCS", "ACC2"),
@@ -124,6 +125,7 @@ auto_carry_db <- function(dir, shapes, annotated = FALSE, paths = list()) {
       asm <- data.frame(ID = id, path = rep(b * 100L + seq_len(np), each = k), scaffold = rep(seq_len(k), np),
                         topology = "circular", length = 16000L, ignore = 0L, depth = "10 10", sequence = "ACGT")
       DBI::dbAppendTable(con, "assemblies", asm)
+      fill_contig_hashes(con)
       DBI::dbAppendTable(con, "annotate", data.frame(
         ID = id, path = asm$path, scaffold = asm$scaffold, annotate_switch = 1L,
         annotate_lock = 0L, annotate_opts = "default"))

@@ -22,7 +22,7 @@ class BlastRefs {
         try {
             def conn = AutoPick.connect(db)
             try {
-                AutoPick.exec(conn, 'PRAGMA busy_timeout=30000')
+                AutoPick.exec(conn, 'PRAGMA busy_timeout=60000')
                 accs.each { acc ->
                     def d = new File(new File(base, acc.toString()), "ref_${acc}".toString())
                     if (written.containsKey(d.path)) { out << written[d.path]; return }
@@ -60,7 +60,42 @@ class BlastRefs {
         out
     }
 
-    // End of run: the copies are read only by the reference download, which is never cached
+    // When the top hit's usable stored copy was first stored, else ts
+    static String key(String db, String top, String base, String ts) {
+        if (!stored(db, [top], base)) return ts
+        try {
+            def conn = AutoPick.connect(db)
+            try {
+                def r = AutoPick.rows(conn, 'SELECT time_stamp FROM blast_ref_sequences WHERE accession = ?', [top])
+                return r ? (r[0].time_stamp?.toString() ?: ts) : ts
+            } finally {
+                conn.close()
+            }
+        } catch (Throwable e) {
+            return ts
+        }
+    }
+
+    // A download that gave no reference at all: remembered in the work folder,
+    // so its empty result is not reused
+    static void missed(String base, String id, String ts) {
+        new File(base).mkdirs()
+        new File(base, id).text = ts
+    }
+
+    // The last run whose download gave this sample no reference, or ''
+    static String missedIn(String base, String id) {
+        def f = new File(base, id)
+        f.isFile() ? f.text : ''
+    }
+
+    // The downloaded folders, then a stored copy for each accession the download missed
+    static List fill(String db, List accs, List got, String base) {
+        def have = got.collect { it.fileName.toString() }
+        got + stored(db, accs.findAll { !have.contains("ref_${it}".toString()) }, base)
+    }
+
+    // End of run: the copies are staged into this run's tasks only
     static void drop(String base) {
         new File(base).deleteDir()
     }

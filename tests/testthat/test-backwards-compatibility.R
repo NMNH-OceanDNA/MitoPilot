@@ -613,6 +613,31 @@ test_that("backwards_compatibility adds join_notes/join_switch to assemble and i
   )
 })
 
+test_that("backwards_compatibility adds blast_switch once, and schema_gaps names it when missing", {
+  td <- tempfile()
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE))
+  create_v1310_db(td)
+  make_config(td, version = "1.3.10")
+  suppressMessages(MitoPilot::backwards_compatibility(path = td, update_config = FALSE))
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(td, ".sqlite"))
+  expect_cols(con, "assemble", "blast_switch")
+  DBI::dbExecute(con, "ALTER TABLE assemble DROP COLUMN blast_switch")
+  expect_true(any(grepl("blast_switch", schema_gaps(con))))
+  DBI::dbDisconnect(con)
+
+  expect_message(MitoPilot::backwards_compatibility(path = td, update_config = FALSE),
+                 "added 'blast_switch' column to assemble table")
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(td, ".sqlite"))
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  expect_cols(con, "assemble", "blast_switch")
+  expect_false(any(grepl("blast_switch", schema_gaps(con))))
+  msgs <- testthat::capture_messages(MitoPilot::backwards_compatibility(path = td, update_config = FALSE))
+  expect_false(any(grepl("blast_switch", msgs)))
+  expect_true(any(grepl("nothing to update", msgs)))
+})
+
 test_that("backwards_compatibility migrates an unmodified default export template to {completeness}", {
   td <- tempfile()
   dir.create(td)
@@ -982,30 +1007,6 @@ test_that("backwards_compatibility moves export state onto per-unit table", {
   )
 })
 
-
-test_that("export_seqid suffixes only samples with more than one exported unit", {
-  # Single exported unit -> plain ID, so single-scaffold projects keep their names
-  expect_identical(export_seqid("S1", 1, 1, 1), "S1")
-  # More than one -> disambiguated by path and scaffold
-  expect_identical(
-    export_seqid(rep("S1", 3), c(1, 1, 1), c(1, 2, 3), rep(3, 3)),
-    c("S1_p1_c1", "S1_p1_c2", "S1_p1_c3")
-  )
-  # Vectorised across a mixed set
-  expect_identical(
-    export_seqid(c("A", "B", "B"), c(1, 1, 1), c(1, 1, 2), c(1, 2, 2)),
-    c("A", "B_p1_c1", "B_p1_c2")
-  )
-  # Scalar n_units must recycle, not collapse every unit onto the first SeqID
-  # (ifelse() returns a result the length of its test).
-  expect_identical(
-    export_seqid(rep("S1", 3), 1, c(1, 2, 3), 3L),
-    c("S1_p1_c1", "S1_p1_c2", "S1_p1_c3")
-  )
-  expect_identical(export_seqid("S1", 1, 1, 1L), "S1")
-})
-
-
 test_that("a user-assembly project gains the circularization and search schema", {
   # Regression: the new tables sat behind the "nothing to update" early exit, so
   # a project current on everything else never received them and the app then
@@ -1205,4 +1206,31 @@ test_that("schema_gaps flags blast_ref_annotations without the partial columns",
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   expect_false("the blast_ref_annotations table lacks the partial-end columns" %in%
                  schema_gaps(con))
+})
+
+test_that("backwards_compatibility adds and fills contig_hash once, and schema_gaps names it when missing", {
+  td <- withr::local_tempdir()
+  create_v1310_db(td)
+  make_config(td, version = "1.3.10")
+  up <- function() testthat::capture_messages(backwards_compatibility(path = td, update_config = FALSE))
+  up()
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(td, ".sqlite"))
+  withr::defer(DBI::dbDisconnect(con))
+  get <- function() DBI::dbGetQuery(con, "SELECT contig_hash FROM assemblies WHERE ID = 'H' ORDER BY path = 0, path, scaffold")[[1]]
+  DBI::dbExecute(con, "ALTER TABLE assemblies DROP COLUMN contig_hash")
+  expect_true(any(grepl("contig_hash", schema_gaps(con))))
+  # a scaffold equal to a contig, a repeated contig, and a row with no sequence
+  DBI::dbExecute(con, "INSERT INTO assemblies (ID, path, scaffold, sequence, ignore) VALUES
+    ('H', 0, 0, 'acgt', 0), ('H', 1, 1, 'ACGT', 1), ('H', 1, 2, 'ACGT', 1), ('H', 1, 3, NULL, 1)")
+  m <- up()
+  expect_true(any(grepl("added 'contig_hash' column to assemblies table", m)))
+  expect_true(any(grepl("filled the contig hash of", m)))
+  expect_identical(get(), c("f1f8", "f1f8f", NA, "f1f8"))
+  expect_false(any(grepl("contig_hash", schema_gaps(con))))
+  # a stored hash stays, a missing one is filled around it
+  DBI::dbExecute(con, "UPDATE assemblies SET contig_hash = NULL WHERE ID = 'H' AND scaffold = 1")
+  DBI::dbExecute(con, "UPDATE assemblies SET sequence = 'TTTT' WHERE ID = 'H' AND scaffold = 2")
+  up()
+  expect_identical(get(), c("f1f8", "f1f8f", NA, "f1f8"))
+  expect_true(any(grepl("nothing to update", up())))
 })

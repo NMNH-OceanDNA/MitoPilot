@@ -1,8 +1,8 @@
 # Package-default FASTA header templates for the Export modal. Used to seed the
 # export_opts DB row and as the fallback when no custom template is stored.
 # The leading token is {seqid}, not {ID}: a fragmented sample emits one record per
-# scaffold and GenBank needs each SeqID unique within a submission. seqid is the
-# plain ID for single-unit samples, so this is a no-op for unfragmented projects.
+# contig and GenBank needs each SeqID unique within a submission. seqid is
+# <ID>_<contig hash>.
 DEFAULT_FASTA_HEADER <- paste0(
   "{seqid} [organism={Taxon}] [topology={topology}] [mgcode={genetic_code}] ",
   "[location=mitochondrion] {Taxon} mitochondrion, {completeness}"
@@ -206,15 +206,14 @@ validate_fasta_header <- function(template, data = NULL, require_completeness = 
     if (identical(fmt$level, "error")) return(fmt)
     # A template without {seqid} gives every unit of a multi-assembly sample the
     # same defline, while the .tbl still carries the per-unit >Feature seqid. The
-    # two must agree exactly or table2asn rejects the submission. seqid is the
-    # plain ID for single-unit samples, so {seqid} is always the safe choice.
+    # two must agree exactly or table2asn rejects the submission.
     if (!grepl("\\{seqid\\}", template)) {
       multi_unit <- !is.null(data) && "ID" %in% names(data) && any(duplicated(data$ID))
       msg <- paste(
         "Header does not use {seqid}. Samples with more than one assembly",
         "will produce duplicate FASTA deflines that do not match the .tbl",
         ">Feature line, and table2asn will reject the submission. Use {seqid}",
-        "instead of {ID}: it is the plain ID for samples with one assembly."
+        "instead of {ID}: it is the sample ID and the contig hash."
       )
       if (multi_unit) {
         return(err(msg))
@@ -236,6 +235,11 @@ validate_fasta_header <- function(template, data = NULL, require_completeness = 
       }
     }
     if (!is.null(fmt)) return(fmt)
+    if (nzchar(attr(data, "mapfile_col") %||% "") && grepl("{contig}", template, fixed = TRUE)) {
+      return(list(ok = TRUE, level = "warn", message = paste(
+        "{contig} is MitoPilot's contig number, not the \"contig\" column of your mapping file.",
+        sprintf("Use {%s} for your column.", attr(data, "mapfile_col")))))
+    }
     if (has_data) {
       mf <- missing_fields(template, data)
       if (!is.null(mf)) return(list(ok = TRUE, level = "warn", message = mf))
@@ -297,57 +301,91 @@ duplicate_modifiers <- function(headers) {
   })
 }
 
-#' GenBank SeqID for an assembly unit
+#' GenBank SeqID for an assembly unit: `<ID>_<contig hash>`
 #'
-#' Plain `ID` when the sample contributes exactly one exported record, otherwise
-#' `ID_p<path>_c<contig>` (`_s` in earlier versions). `n_units` counts only exported (non-ignored) units, so
-#' the suffix appears only where there is a sibling record to disambiguate from and
-#' single-scaffold projects keep their existing names.
-#'
-#' @param ID,path,scaffold unit key (vectorised).
-#' @param n_units number of exported units for that unit's sample.
+#' @param ID,hash sample ID and stored contig hash (vectorised).
 #'
 #' @noRd
-export_seqid <- function(ID, path, scaffold, n_units) {
-  # Recycle n_units explicitly: ifelse() returns a result the length of its test, so
-  # a scalar n_units (e.g. dplyr::n() inside a grouped mutate) would otherwise
-  # collapse every unit to the first one's SeqID.
-  n <- rep_len(as.integer(n_units), length(ID))
-  ifelse(
-    n > 1L,
-    paste0(ID, "_p", path, "_c", scaffold),
-    as.character(ID)
-  )
+export_seqid <- function(ID, hash) {
+  if (anyNA(hash)) {
+    stop("These samples have contigs without a contig hash, which names the exported records: ",
+         paste(unique(ID[is.na(hash)]), collapse = ", "),
+         ". Close the app, run MitoPilot::backwards_compatibility(update_config = FALSE) ",
+         "in the project directory, then export again.", call. = FALSE)
+  }
+  paste0(ID, "_", hash, recycle0 = TRUE)
+}
+
+#' Every contig of the samples that is not ignored, with its SeqID
+#' @noRd
+export_unit_seqids <- function(con, IDs) {
+  u <- dplyr::tbl(con, "assemblies") |>
+    dplyr::filter(ignore == 0, ID %in% !!IDs) |>
+    dplyr::select(ID, path, scaffold, dplyr::any_of("contig_hash")) |>
+    dplyr::arrange(ID, path, scaffold) |>
+    dplyr::collect() |>
+    as.data.frame()
+  u$seqid <- export_seqid(u$ID, if ("contig_hash" %in% names(u)) u$contig_hash else rep(NA, nrow(u)))
+  u
 }
 
 #' Columns for a file MitoPilot writes: the database's "scaffold" names become
-#' "contig" (a same-named mapping-file column gives way), and `path` is the number
-#' users see. Apply only to the copy being written.
+#' "contig" (a same-named mapping-file column gets "_mapfile" added), and `path` is
+#' what users see. Apply only to the copy being written.
 #' @noRd
 mp_output_names <- function(df) {
   if ("path_shown" %in% names(df)) df$path <- df$path_shown
   df$path_shown <- NULL
   new <- sub("^scaffold(s?)(_n|_ignored)?$", "contig\\1\\2", names(df))
-  keep <- !(new == names(df) & new %in% new[new != names(df)])
-  df <- df[keep]
-  names(df) <- new[keep]
+  clash <- new == names(df) & new %in% new[new != names(df)]
+  if (any(clash)) {
+    free <- mapfile_names(new[clash], c(names(df), new))
+    message("Renamed mapping file columns, because MitoPilot has its own column of that name: ",
+            paste0(new[clash], " is written as ", free, collapse = ", "), ".")
+    new[clash] <- free
+  }
+  names(df) <- new
   df
 }
 
+#' `cols` with "_mapfile" added, plus a number where that name is taken
+#' @noRd
+mapfile_names <- function(cols, taken) {
+  utils::tail(make.unique(c(unique(taken), paste0(cols, "_mapfile")), sep = "_"), length(cols))
+}
+
 #' Header-template data: `{contig}` is the contig number (an alias of
-#' `scaffold`, winning over a mapping-file column) and `{path}` the number users see
+#' `scaffold`; a mapping-file column of that name becomes `{contig_mapfile}`) and
+#' `{path}` the number users see. The "mapfile_col" attribute marks converted data
+#' and holds the mapping-file column's new name, or "".
 #' @noRd
 template_data <- function(d) {
-  if (!is.null(d) && "scaffold" %in% names(d)) d$contig <- d$scaffold
-  if (!is.null(d) && "path_shown" %in% names(d)) d$path <- d$path_shown
+  if (is.null(d) || !is.null(attr(d, "mapfile_col"))) return(d)
+  free <- ""
+  if ("scaffold" %in% names(d)) {
+    if ("contig" %in% names(d)) {
+      free <- mapfile_names("contig", names(d))
+      d[[free]] <- d$contig
+    }
+    d$contig <- d$scaffold
+  }
+  if ("path_shown" %in% names(d)) d$path <- d$path_shown
+  attr(d, "mapfile_col") <- free
   d
 }
 
-#' Delete a sample's export files named with the old `_p<n>_s<n>` SeqID
+#' Delete a sample's export files under SeqIDs it no longer has: other contig
+#' hashes, and the names of earlier versions (`ID`, `ID_p<path>_s<n>`)
+#' @param dir the sample's own export folder
+#' @param seqids SeqIDs of the sample's contigs that are not ignored
 #' @noRd
-export_clear_old_seqids <- function(dir, ID) {
+export_clear_old_seqids <- function(dir, ID, seqids) {
   f <- list.files(dir)
-  old <- startsWith(f, ID) & grepl("^_p[0-9]+_s[0-9]+([._]|$)", substring(f, nchar(ID) + 1L))
+  genes <- c(MITO_PCG_GENES, MITO_EXTRA_PCG_GENES, MITO_RRNA_GENES, "rrn12", "rrn16")
+  rx <- paste0("^(|_[0-9a-f]{4,32}(_.+)?|(_p[0-9]+)?_[sc][0-9]+(_.+)?|_(",
+               paste(genes, collapse = "|"), ")([.][0-9]+)?)[.](fasta|tbl|gff)$")
+  live <- vapply(f, function(x) any(startsWith(x, paste0(seqids, ".")) | startsWith(x, paste0(seqids, "_"))), NA)
+  old <- startsWith(f, ID) & grepl(rx, substring(f, nchar(ID) + 1L)) & !live
   unlink(file.path(dir, f[old]))
 }
 
@@ -365,7 +403,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
   db <- con %||% session$userData$con
 
   samples <- dplyr::tbl(db, "samples") |>
-    dplyr::select(-dplyr::any_of("topology"))
+    dplyr::select(-dplyr::any_of(c("topology", "contig_hash")))
 
   # ORF count per annotate unit, blanked when ORF finding is disabled. annotate and
   # annotations are keyed (ID, path, scaffold), so both the grouping and the joins
@@ -397,7 +435,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
   # the summary CSV. Matches what export_files() writes to the defline.
   unit_topology <- dplyr::tbl(db, "assemblies") |>
     dplyr::filter(ignore != 1) |>
-    dplyr::select(ID, path, scaffold, scaffold_topology = topology) |>
+    dplyr::select(ID, path, scaffold, scaffold_topology = topology, dplyr::any_of("contig_hash")) |>
     dplyr::collect()
 
   out <- dplyr::tbl(db, "assemble")
@@ -443,6 +481,7 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
   if (!"linear_complete" %in% names(out)) out$linear_complete <- NA_integer_
   if (!"partial" %in% names(out)) out$partial <- NA_character_
   if (!"annotate_switch" %in% names(out)) out$annotate_switch <- NA_integer_
+  if (!"contig_hash" %in% names(out)) out$contig_hash <- NA_character_
 
   out |>
     dplyr::mutate(
@@ -481,14 +520,11 @@ fetch_export_data <- function(con = NULL, session = getDefaultReactiveDomain(),
     ) |>
     dplyr::select(-use_orffinder, -scaffold_topology,
                   -dplyr::any_of("linear_complete")) |>
-    # The SeqID this unit will export under. Counted within (ID, export_group) to
-    # mirror export_files(): a sample is only suffixed when it contributes more than
-    # one record to the same submission. Also what {seqid} resolves to when the
-    # Export modal previews a header template.
-    dplyr::group_by(ID, export_group) |>
-    dplyr::mutate(seqid = export_seqid(ID, path_shown, scaffold, dplyr::n())) |>
-    dplyr::ungroup() |>
-    dplyr::relocate(path, scaffold, seqid, .after = ID) |>
+    # The SeqID this unit will export under, also what {seqid} resolves to when
+    # the Export modal previews a header template. Empty, not an error, for a
+    # contig without a hash, so the table still opens.
+    dplyr::mutate(seqid = dplyr::if_else(is.na(contig_hash), NA_character_, paste0(ID, "_", contig_hash))) |>
+    dplyr::relocate(path, scaffold, contig_hash, seqid, .after = ID) |>
     dplyr::relocate(ORFCount, .after = rRNACount) |>
     dplyr::relocate(blast_ref_status, .after = blast_accession) |>
     # State leads, like the other tables; Export Group is pinned right, so

@@ -80,13 +80,12 @@ test_that("a signal death of an Auto member stays a task failure", {
   expect_false(grepl("!{task.attempt}", nf, fixed = TRUE))
 })
 
-test_that("depth writes wait for the assemblies upsert to commit", {
+test_that("depth writes wait for the sample's contig rows to commit", {
   wf <- paste(nf_text("assemble_workflow.nf"), collapse = "\n")
-  expect_match(wf, ".sqlInsert(statement: params.sqlWriteAssemblies, db: 'sqlite')\n            .count()\n            .set { rows_done }", fixed = TRUE)
-  cov <- paste(nf_text("coverage_workflow.nf"), collapse = "\n")
-  expect_match(cov, ".combine(rows_done)\n            .map { it -> it[0..-2] }\n            .sqlInsert(statement: params.sqlWrite", fixed = TRUE)
+  expect_match(wf, "record_assembly(pass_ch.db_write.mix(over_limit, empty_asm))", fixed = TRUE)
+  expect_match(sub("^[\\s\\S]*emit:", "", wf, perl = TRUE), "cov   = saved_asm", fixed = TRUE)
   main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
-  expect_match(main, "COVERAGE(ASSEMBLE.out.cov, ASSEMBLE.out.rows_done)", fixed = TRUE)
+  expect_match(main, "COVERAGE(ASSEMBLE.out.cov)", fixed = TRUE)
 })
 
 test_that("a join redo reads only the sample's current assembly paths", {
@@ -95,10 +94,8 @@ test_that("a join redo reads only the sample's current assembly paths", {
                fixed = TRUE)
   expect_match(wf, "tuple(id, opts, join_scaffolds, blast_accession, paths)", fixed = TRUE)
   sj <- paste(nf_text("scaffold_join_workflow.nf"), collapse = "\n")
-  expect_match(sj, 'keep.collect { p -> "${id}_assembly_${p}.fasta".toString() }', fixed = TRUE)
-  expect_match(sj, 'keep.collect { p -> "${id}_assembly_${p}_coverageStats.csv".toString() }', fixed = TRUE)
-  # user-assembly redo rows still have four fields
-  expect_match(sj, "row.size() > 4 ? row[4] : null", fixed = TRUE)
+  # the file lookup itself is run in test-blast-redo-nf.R; user-assembly redo rows still have four fields
+  expect_match(sj, 'id.toString(), "${opts}", row.size() > 4 ? row[4]?.toString() : null)', fixed = TRUE)
 })
 
 test_that("multi-method checks run per unit and are written in one transaction", {
@@ -112,7 +109,7 @@ test_that("multi-method checks run per unit and are written in one transaction",
   expect_match(chk, "seq_id = '!{id}.!{path}.!{scaffold}'", fixed = TRUE)
   w <- sub("^[\\s\\S]*process write_auto_checks", "", nf, perl = TRUE)
   for (s in c("executor 'local'", "maxForks 1", "errorStrategy 'ignore'", "cache false",
-              "PRAGMA busy_timeout=30000", "setAutoCommit(false)", "rollback()",
+              "PRAGMA busy_timeout=60000", "setAutoCommit(false)", "rollback()",
               "params.sqlWriteAutoChecks", "params.sqlWriteAutoAlignment")) {
     expect_match(w, s, fixed = TRUE)
   }
@@ -166,7 +163,7 @@ test_that("each unit is aligned to all of its fetched GenBank references in one 
   bg <- paste(nf_text("blast_genbank_workflow.nf"), collapse = "\n")
   emit <- sub("^[\\s\\S]*emit:", "", bg, perl = TRUE)
   expect_match(emit, "candidates = unit_candidates", fixed = TRUE)
-  expect_match(bg, "unit_candidates.flatMap { rows -> rows }.set { scaffold_candidates }", fixed = TRUE)
+  expect_match(bg, "path_candidates.flatMap { id, out -> out }.set { unit_candidates }", fixed = TRUE)
   main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
   wf1 <- sub("workflow WF1_userAsmb[\\s\\S]*$", "", main, perl = TRUE)
   expect_match(wf1, "BLAST_GENBANK.out.candidates", fixed = TRUE)
@@ -198,7 +195,7 @@ test_that("multi-method results are compared per sample and written in one trans
   expect_match(x, "MitoPilot::compute_auto_cross(strsplit('!{fastas}', ' ')[[1]], 'cross.csv')", fixed = TRUE)
   w <- sub("^[\\s\\S]*process write_auto_cross", "", nf, perl = TRUE)
   for (s in c("executor 'local'", "maxForks 1", "cache false", "tuple val(id), val(cross)",
-              "PRAGMA busy_timeout=30000", "setAutoCommit(false)", "rollback()",
+              "PRAGMA busy_timeout=60000", "setAutoCommit(false)", "rollback()",
               "params.sqlDeleteAutoCross", "params.sqlWriteAutoCross")) {
     expect_match(w, s, fixed = TRUE)
   }

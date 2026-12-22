@@ -178,6 +178,36 @@ test_that("left-out reasons come from the automatic layout in the approved words
                      "too little matches the GenBank reference"))
 })
 
+test_that("a scaffold built by hand keeps the pipeline's reasons for contigs left out", {
+  set.seed(6)
+  ids <- as.character(1:6)
+  df <- data.frame(scaffold = ids, sequence = vapply(ids, function(i) jn_bp(200), ""),
+                   depth = "5", gc = "0.4", errors = "0")
+  auto <- data.frame(scaffold = ids, include = c(TRUE, TRUE, FALSE, FALSE, FALSE, FALSE),
+                     exclude_reason = c(NA, NA, EXCLUDE_UNMAPPED, EXCLUDE_LOW_COVER,
+                                        paste0(EXCLUDE_CONTAINED, "2"), EXCLUDE_COVERED),
+                     qcov = c(1, 1, 0, 0.34, 0.95, 0.95), stringsAsFactors = FALSE)
+  build <- function(inc, ...) {
+    lay <- jn_lay(ids, ifelse(seq_along(ids) > 1, 50, NA))
+    lay$include <- ids %in% inc
+    jn_lines(assemble_from_layout(df, lay, ref_seq = NULL, ...)$note)
+  }
+  n <- build(c("1", "2"), auto_layout = auto)
+  expect_identical(n[1], "Joined 2 contigs in this order: 1, 2.")
+  expect_identical(n[2:6], c(
+    "Contig 3 was left out: it does not match the GenBank reference.",
+    "Contig 4 was left out: only 34% of it matches the GenBank reference.",
+    "Contig 5 was left out: its sequence is already contained in contig 2.",
+    "Contig 6 was left out: its sequence is already covered by a longer contig.",
+    "Check the BLAST hits of left-out contigs in the assembly details."))
+  # contig 2 left out by hand, 4 put back: no reason for 2, and none that rests on it
+  n <- build(c("1", "4"), auto_layout = auto)
+  expect_identical(n[1:3], c("Joined 2 contigs in this order: 1, 4.", "Contigs 2, 5, and 6 were left out.",
+                             "Contig 3 was left out: it does not match the GenBank reference."))
+  # without the automatic layout the note is as before
+  expect_identical(build(c("1", "2"))[2], "Contigs 3, 4, 5, and 6 were left out.")
+})
+
 test_that("A17 to A20: circle lines", {
   skip_if_not_installed("pwalign")
   set.seed(170)
@@ -273,4 +303,29 @@ test_that("join notes never contain ']' so the app wrapper pattern keeps working
   expect_identical(strip_edit_note(boxed), "Kept note.")
   old <- "[Assembly edited: Joined 3 scaffolds: 1(rc) -> 2 -> 3; 1310 N gap bases.] Kept."
   expect_identical(strip_edit_note(old), "Kept.")
+})
+
+test_that("Redo join is refused while a GenBank search waits or runs, not for a flag left on a finished sample", {
+  con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+  withr::defer(DBI::dbDisconnect(con))
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INTEGER, blast_switch INTEGER, join_switch INTEGER,
+    blast_accession TEXT, assemble_opts TEXT)")
+  DBI::dbExecute(con, "CREATE TABLE assemble_opts (assemble_opts TEXT, join_scaffolds INTEGER)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INTEGER, scaffold INTEGER)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('S', 2, NULL, NULL, 'A.1', 'default')")
+  DBI::dbExecute(con, "INSERT INTO assemble_opts VALUES ('default', 1)")
+  DBI::dbExecute(con, "INSERT INTO assemblies VALUES ('S', 1, 1), ('S', 1, 2)")
+  d <- withr::local_tempdir()
+  dir.create(file.path(d, "S", "assemble", "default"), recursive = TRUE)
+  state <- function(state, flag) {
+    DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = ?, blast_switch = ?", params = list(state, flag))
+    redo_join_status(con, d, "S")$state
+  }
+  expect_equal(state(2L, 1L), "search_queued")
+  expect_equal(state(3L, 1L), "search_queued")
+  expect_equal(state(4L, 2L), "search_queued")
+  # the run was cut off after the search finished
+  expect_false(state(2L, 2L) == "search_queued")
+  expect_equal(state(2L, 2L), state(2L, NA))
+  expect_equal(state(3L, 2L), state(3L, NA))
 })

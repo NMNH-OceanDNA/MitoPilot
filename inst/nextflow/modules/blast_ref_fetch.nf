@@ -1,19 +1,13 @@
-// Fetch the NCBI reference for one accession exactly once. Cross-sample dedup is
-// done at the channel level (see blast_ref_fetch_workflow.nf): the workflow feeds
-// this process the set of UNIQUE accessions, and the per-sample fan-out / metadata
-// stamping happens downstream in blast_ref_stamp. This removes the previous
-// filesystem cache, which required a shared writable mount (the publishDir), and
-// broke on HPC setups where that path is read-only inside the container.
+// Fetch one sample's NCBI references. The per-sample fan-out / metadata stamping
+// happens downstream in blast_ref_stamp. Cached; `key` (see the workflow) changes
+// each run while the top hit has no usable copy in the project, after a download
+// that gave nothing, and for Search GenBank again.
 process blast_ref_fetch {
 
     executor params.blast_gb.executor
     container params.blast_gb.container
 
     maxForks params.blast_gb.maxForks
-
-    // A batch where some downloads fail still exits 0, and stored copies are read
-    // anew each run; never replay it from the cache
-    cache false
 
     // One Rscript doing HTTP: network-bound, never CPU-bound. Deliberately NOT
     // tied to params.blast_gb.cpus, which now sizes the local blastn search;
@@ -43,8 +37,8 @@ process blast_ref_fetch {
     // 'ignore' keeps other batches running when this one times out. Failed tasks are
     // NOT cached as successful, so -resume re-executes this step. Within a batch,
     // fetch_blast_refs writes one ref_<accession>/ dir per accession it can fetch and
-    // simply omits the rest, so a dropped accession produces no fan-out and every
-    // sample whose top hit was that accession is flagged as a fetch failure downstream
+    // simply omits the rest; the workflow fills gaps from the copies stored in the
+    // project, and a sample whose top hit has neither is flagged as a fetch failure
     // (see the all_top_ids join in the workflow).
     // Exit 140 (128+12, SIGUSR2) is an SGE resource kill, and 137 (128+9) an OOM
     // kill. Both are deterministic: the same task on the same node fails the same
@@ -53,17 +47,15 @@ process blast_ref_fetch {
                     : (task.attempt <= 3 ? 'retry' : 'ignore') }
     maxRetries 3
 
-    // No task tag: with a tag, Nextflow's ANSI progress truncates this process's
-    // name differently in the tagged (running) frame vs the untagged placeholder
-    // frame, which the app's progress parser then keys as two separate lines.
-    // Omitting the tag keeps a single, consistently-named progress line.
+    tag "${id}"
 
     input:
-        // stored: ref_<accession> copies of references already in the project
-        tuple val(id), val(opts_id), val(accessions), path(stored, stageAs: 'stored/*')
+        tuple val(id), val(opts_id), val(accessions), val(key)
 
     output:
-        tuple val(id), val(opts_id), path("ref_*", type: 'dir', optional: true)
+        // arity, not optional: inside a tuple Nextflow ignores a path's own
+        // `optional`. No reference downloaded is an empty list, not a failed task.
+        tuple val(id), path("ref_*", type: 'dir', arity: '0..*')
 
     shell:
     // One Rscript per SAMPLE: fetch_blast_refs makes 1 GFF3 + 1 FASTA request for
@@ -90,15 +82,6 @@ process blast_ref_fetch {
     # Accession-derived data only; per-sample blast_species/blast_evalue are stamped
     # later by blast_ref_stamp via MitoPilot::patch_blast_ref_meta.
     Rscript -e "MitoPilot::fetch_blast_refs(strsplit('!{acc_csv}', ',')[[1]], '.')"
-    # A reference the download missed is taken from the copy stored in the project
-    for d in stored/ref_*; do
-        [ -d "$d" ] || continue
-        a="${d#stored/}"
-        if [ ! -d "$a" ]; then
-            cp -rL "$d" "$a"
-            echo "[blast_ref_fetch] ${a#ref_}: download failed, using the copy stored in the project" >&2
-        fi
-    done
     '''
 }
 

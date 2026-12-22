@@ -1,4 +1,5 @@
 include { scaffold_join } from './scaffold_join.nf'
+include { redo_db } from './blast_redo_workflow.nf'
 
 // Upsert the joined Path 0 row; ignore the original scaffold rows; mirror the
 // consensus metadata into the annotate row (as the app's persist_path0 does).
@@ -7,8 +8,8 @@ include { scaffold_join } from './scaffold_join.nf'
 // those described a single scaffold and are meaningless for the joined assembly.
 params.sqlUpsertJoined = '''INSERT OR REPLACE INTO assemblies
     (ID, path, scaffold, topology, length, length_raw, sequence, depth, gc, errors, ignore, edited, time_stamp,
-     blast_accession, blast_species, blast_lineage, blast_pident, blast_qcovs, blast_evalue)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+     contig_hash, blast_accession, blast_species, blast_lineage, blast_pident, blast_qcovs, blast_evalue)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
      (SELECT blast_accession FROM assemble WHERE ID = ?),
      (SELECT blast_species FROM assemble WHERE ID = ?),
      (SELECT blast_lineage FROM assemble WHERE ID = ?),
@@ -77,7 +78,19 @@ params.sqlWriteJoinNoRef = 'UPDATE assemble SET join_notes = CASE WHEN ' +
     '(SELECT o.join_scaffolds FROM assemble_opts o WHERE o.assemble_opts = assemble.assemble_opts) = 1 ' +
     'THEN ? ELSE NULL END, join_switch = NULL WHERE ID = ?'
 params.joinNoRefMsg = "Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.\n" +
-    "The reason is in the sample's Notes. The contigs can be locked and annotated as they are."
+    "The reason is in the sample's Notes. The contigs can be locked and annotated as they are. Use Search GenBank again to look for a reference."
+
+// The same write, [statement, values], for the search to save with the sample's
+// own rows, before its Success. Only while In progress: a sample already Failed
+// for missing coverage keeps that note.
+def joinNoRefWrite(String id) {
+    [params.sqlWriteJoinNoRef + ' AND assemble_switch = 4', [params.joinNoRefMsg, id]]
+}
+
+// Per-contig hits of the path a join-only redo joins, read by the driver: the
+// join task runs where the project database may not be mounted
+params.sqlReadRedoHits = 'SELECT scaffold, blast_accession, blast_pident FROM assemblies ' +
+    'WHERE ID = ? AND path = ? ORDER BY scaffold'
 
 // A redo whose inputs are not on disk. Nothing ran, so the note is recorded
 // and the state is left as it was.
@@ -92,13 +105,6 @@ def andList(String s) {
     def x = s.split(', ') as List
     if (x.size() < 3) return x.join(' and ')
     return x[0..-2].join(', ') + ', and ' + x[-1]
-}
-
-// Nextflow's file() returns a single Path for one match and a List for many.
-// The redo path below always wants a list, empty when nothing matched.
-def asFileList(x) {
-    if (x == null) return []
-    return (x instanceof List) ? x : [x]
 }
 
 // Precomputed scaffold->reference mappings (one row per ID/scaffold/ref) so the
@@ -141,7 +147,7 @@ process write_scaffold_mappings {
 
     try {
         conn.autoCommit = false
-        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=60000"); pragma.execute(); pragma.close()
 
         def del = conn.prepareStatement("DELETE FROM scaffold_mappings WHERE ID = ?")
         del.setString(1, id.toString()); del.executeUpdate(); del.close()
@@ -215,6 +221,9 @@ workflow SCAFFOLD_JOIN {
         // app queued for a join-only redo (assemble.join_switch = 1). paths: the
         // sample's current path numbers, comma-separated (absent for user assemblies).
         redo
+        // IDs whose reference verdict from this run's search is saved
+        // (BLAST_REF_FETCH held_saved); join-only redos have none
+        held_saved
 
     main:
         // Redo path: rebuild the join's inputs from the PUBLISHED outputs of the
@@ -230,27 +239,16 @@ workflow SCAFFOLD_JOIN {
         redo
             .map { row ->
                 def (id, opts, join_scaffolds, blast_accession) = row
-                // Only the recorded paths: older files of the same set may share the folder
-                def keep = (row.size() > 4 ? row[4] : null)?.toString()?.tokenize(',')
                 def dir = "${workflow.launchDir}/${params.publishDir}/${id}/assemble/${opts}"
                 def base = file(dir)
-                def fastas = []
-                def covs = []
+                // Only the recorded paths: older files of the same set may share
+                // the folder. assembly_0 is a PREVIOUS join's output; the redo
+                // re-joins the original fragmented assembly.
+                def (fastas, covs) = RedoInputs.files(workflow.launchDir.toString(), params.publishDir.toString(),
+                                                      id.toString(), "${opts}", row.size() > 4 ? row[4]?.toString() : null)
                 def ref_fa = null
-                // Globbing a directory that is not there throws, and a missing
-                // directory is precisely the case this has to report, so nothing
-                // below runs until the directory is known to exist.
+                def hits = ''
                 if (base.exists()) {
-                    // assembly_0 is a PREVIOUS join's output; the redo re-joins
-                    // the original fragmented assembly, so both globs exclude it.
-                    fastas = asFileList(file("${dir}/${id}_assembly_*.fasta"))
-                        .findAll { f -> f.name != "${id}_assembly_0.fasta" }
-                        .findAll { f -> !keep || keep.collect { p -> "${id}_assembly_${p}.fasta".toString() }.contains(f.name) }
-                        .sort { f -> f.name }
-                    covs = asFileList(file("${dir}/${id}_assembly_*_coverageStats.csv"))
-                        .findAll { f -> f.name != "${id}_assembly_0_coverageStats.csv" }
-                        .findAll { f -> !keep || keep.collect { p -> "${id}_assembly_${p}_coverageStats.csv".toString() }.contains(f.name) }
-                        .sort { f -> f.name }
                     // The published reference cache is the per-accession JSON
                     // bundle (blast_ref_sequence.txt never leaves the task work
                     // directory), so the reference FASTA the join wants is
@@ -273,7 +271,10 @@ workflow SCAFFOLD_JOIN {
                     }
                 }
                 def missing = []
-                if (!fastas) missing << 'the assembly FASTA'
+                if (fastas) {
+                    def p = (fastas[0].fileName.toString() =~ /_assembly_(\d+)\.fasta$/)[0][1] as Integer
+                    hits = RedoInputs.hits("${workflow.launchDir}/.sqlite".toString(), params.sqlReadRedoHits, id.toString(), p)
+                } else missing << 'the assembly FASTA'
                 if (!covs)   missing << 'the coverage statistics'
                 // No accession is a different fault from an accession whose
                 // cached reference is gone: nothing is missing from disk, the
@@ -283,11 +284,9 @@ workflow SCAFFOLD_JOIN {
                         ? 'the saved GenBank reference'
                         : 'a GenBank reference (none was ever chosen for this sample)')
                 }
-                // Empty scaffold_hits: run_scaffold_join() then reads the
-                // per-scaffold hits from the assemblies table, which a redo can
-                // trust because BLAST committed them in an earlier run.
+                // Hits committed by BLAST in an earlier run
                 tuple(id, fastas ? fastas[0] : null, opts, join_scaffolds,
-                      covs, ref_fa, '', missing.join(', '), dir)
+                      covs, ref_fa, hits, missing.join(', '), dir)
             }
             .branch { row ->
                 ready:   row[7] == ''
@@ -313,11 +312,25 @@ workflow SCAFFOLD_JOIN {
             }
             .sqlInsert(statement: params.sqlWriteJoinRedoMissing, db: 'sqlite')
 
+        // Stamped with this run, so the run report lists them
+        redo_db(redo.map { row -> tuple(row[0], 'stamp', '') })
+
         // One channel from here on, so nothing downstream (the join process, the
         // crash detection, the state writes) knows which route a sample took.
         input.mix(redo_input).set { join_in }
 
         scaffold_join(join_in)
+
+        // A sample's search results are saved before its join outcome: the
+        // normal route waits for its reference verdict, a join-only redo did
+        // no search this run
+        input
+            .map { it -> tuple(it[0], true) }
+            .join(held_saved.map { id -> tuple(id, true) })
+            .map { id, a, b -> id }
+            .mix(redo_input.map { it -> it[0] })
+            .map { id -> tuple(id, true) }
+            .set { search_saved }
 
         // Always-present mappings: clear stale rows and insert the fresh set
         // in one driver-side transaction (see write_scaffold_mappings).
@@ -326,6 +339,8 @@ workflow SCAFFOLD_JOIN {
                 .join(scaffold_join.out.junctions)
                 .map { id, csv, junc -> tuple(id, csv.toString(), junc.toString()) }
         )
+            .map { id -> tuple(id, true) }
+            .set { mappings_saved }
 
         // Joined Path 0 row is emitted only when auto-join built it; the channel
         // is simply empty otherwise, so these branches are no-ops in that case.
@@ -334,29 +349,55 @@ workflow SCAFFOLD_JOIN {
             .splitCsv(header: true)
             .set { joined_rows }
 
+        // waits for the search results: the row takes its reference from them
         joined_rows
-            .map { r -> tuple(r.ID, r.path, r.scaffold, r.topology, r.length, r.length_raw,
+            .map { r -> tuple(r.ID, r) }
+            .join(search_saved)
+            .map { id, r, saved -> tuple(r.ID, r.path, r.scaffold, r.topology, r.length, r.length_raw,
                               r.sequence, r.depth, r.gc, r.errors, r.ignore, r.edited, r.time_stamp,
+                              SampleRows.contigHash(r.sequence, [] as Set),
                               r.ID, r.ID, r.ID) }
-            .sqlInsert(statement: params.sqlUpsertJoined, db: 'sqlite')
+            .sqlInsert(statement: params.sqlUpsertJoined, db: 'sqlite', batchSize: 1)
+            .map { r -> tuple(r[0], true) }
+            .set { upsert_saved }
 
         // path>0 update never touches the path=0 joined row, so order vs the
         // upsert above does not matter. Driven off the (optional) joined row so
         // originals are ignored ONLY when a Path 0 was actually built.
         scaffold_join.out.row
             .map { id, row -> tuple(id) }
-            .sqlInsert(statement: params.sqlIgnoreOriginals, db: 'sqlite')
-
-        joined_rows
-            .map { r -> tuple(r.ID, r.topology, r.length as Integer,
-                              (r.topology == 'circular') ? 'no' : 'yes',
-                              r.ID, r.ID, r.ID, params.ts) }
-            .sqlInsert(statement: params.sqlSyncAnnotateJoin, db: 'sqlite')
+            .sqlInsert(statement: params.sqlIgnoreOriginals, db: 'sqlite', batchSize: 1)
+            .map { r -> tuple(r[0], true) }
+            .set { ignore_saved }
 
         // Independent of the state write below: disjoint columns on the same row.
         joined_rows
             .map { r -> tuple(r.length as Integer, r.ID) }
-            .sqlInsert(statement: params.sqlWriteJoinedSummary, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteJoinedSummary, db: 'sqlite', batchSize: 1)
+            .map { r -> tuple(r[1], true) }
+            .set { summary_saved }
+
+        // The joined unit's annotate row goes once the joined assembly rows, the
+        // search results, and the contig mappings are saved; the joined state
+        // goes after it
+        upsert_saved
+            .join(ignore_saved)
+            .join(summary_saved)
+            .join(mappings_saved)
+            .map { id, a, b, c, d -> tuple(id, true) }
+            .set { joined_companions }
+        joined_rows
+            .map { r -> tuple(r.ID, r) }
+            .join(search_saved)
+            .map { id, r, saved -> tuple(id, r) }
+            .join(joined_companions, remainder: true)
+            .filter { id, r, saved -> r != null }
+            .map { id, r, saved -> tuple(r.ID, r.topology, r.length as Integer,
+                                              (r.topology == 'circular') ? 'no' : 'yes',
+                                              r.ID, r.ID, r.ID, params.ts) }
+            .sqlInsert(statement: params.sqlSyncAnnotateJoin, db: 'sqlite', batchSize: 1)
+            .map { r -> tuple(r[0], true) }
+            .set { joined_saved }
 
         // Outcome -> state. Mapped by the status VALUE, never by the note text.
         scaffold_join.out.outcome
@@ -377,13 +418,39 @@ workflow SCAFFOLD_JOIN {
             }
             .set { outcome_ch }
 
+        // Each outcome waits for what belongs with it; one whose companions
+        // never arrive goes at the end of the stage, as before, but never
+        // before its search results are saved
         outcome_ch.verdict
-            .map { id, status, note -> tuple(note, id) }
-            .sqlInsert(statement: params.sqlWriteJoinDone, db: 'sqlite')
+            .branch { id, status, note ->
+                joined: status == 'joined'
+                other:  true
+            }
+            .set { verdict_ch }
+
+        // the note is wrapped so a null note is not read as a missing outcome
+        verdict_ch.joined
+            .map { id, status, note -> tuple(id, [note]) }
+            .join(search_saved)
+            .map { id, note, saved -> tuple(id, note) }
+            .join(joined_saved, remainder: true)
+            .mix(verdict_ch.other
+                .map { id, status, note -> tuple(id, [note]) }
+                .join(search_saved)
+                .map { id, note, saved -> tuple(id, note) }
+                .join(mappings_saved, remainder: true))
+            .filter { id, note, saved -> note != null }
+            .map { id, note, saved -> tuple(note[0], id) }
+            .sqlInsert(statement: params.sqlWriteJoinDone, db: 'sqlite', batchSize: 1)
 
         outcome_ch.skipped
-            .map { id, status, note -> tuple(id) }
-            .sqlInsert(statement: params.sqlWriteJoinSkipped, db: 'sqlite')
+            .map { id, status, note -> tuple(id, true) }
+            .join(search_saved)
+            .map { id, skipped, saved -> tuple(id, true) }
+            .join(mappings_saved, remainder: true)
+            .filter { id, skipped, saved -> skipped }
+            .map { id, skipped, saved -> tuple(id) }
+            .sqlInsert(statement: params.sqlWriteJoinSkipped, db: 'sqlite', batchSize: 1)
 
         // Entered but produced no outcome file: the task crashed (errorStrategy
         // 'ignore' emits nothing). Same idiom as the ref-fetch failure detection.
@@ -400,7 +467,7 @@ workflow SCAFFOLD_JOIN {
             .join(join_outcome.map { id, status, note -> tuple(id, true) }, remainder: true)
             .filter { id, entered, reported -> entered != null && reported == null }
             .map    { id, entered, reported -> tuple(params.joinCrashedMsg, id) }
-            .sqlInsert(statement: params.sqlWriteJoinFailed, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteJoinFailed, db: 'sqlite', batchSize: 1)
 
         // Never reached the join at all: an upstream step failed for the sample.
         // Without this the sample simply vanished from the channel and kept the
@@ -413,6 +480,8 @@ workflow SCAFFOLD_JOIN {
             }
             .set { dropped_by }
 
+        // A searched sample's note was already saved before its Success
+        // (joinNoRefWrite); this one covers the rest, such as a crashed search
         dropped_by.no_ref
             .map { id, missing, no_cov -> tuple(params.joinNoRefMsg, id) }
             .sqlInsert(statement: params.sqlWriteJoinNoRef, db: 'sqlite')
@@ -423,5 +492,5 @@ workflow SCAFFOLD_JOIN {
                       andList(missing) + '.\n' +
                       "Check this sample's assembly notes, then run the update again.", id)
             }
-            .sqlInsert(statement: params.sqlWriteJoinFailed, db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteJoinFailed, db: 'sqlite', batchSize: 1)
 }

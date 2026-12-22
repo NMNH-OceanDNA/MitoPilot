@@ -15,11 +15,11 @@ seed_sql <- function() {
   nf <- nf_lines("coverage_userAsmb_workflow.nf")
   start <- grep("'''INSERT INTO annotate", nf, fixed = TRUE)
   expect_length(start, 1L)
-  end <- grep("''', db: 'sqlite')", nf, fixed = TRUE)
-  end <- end[end >= start][1]
+  end <- grep("'''$", nf)
+  end <- end[end > start][1]
   block <- nf[start:end]
   block[1] <- sub("^.*'''", "", block[1])
-  block[length(block)] <- sub("''',[[:space:]]*db:.*$", "", block[length(block)])
+  block[length(block)] <- sub("'''$", "", block[length(block)])
   paste(block, collapse = "\n")
 }
 
@@ -35,17 +35,16 @@ seed_db <- function() {
   con
 }
 
-# One row of assemblies_ch, the channel the seeder is fed from:
+# One contig row, as SampleRows.contigs() makes it for the seeder:
 # (ID, path, scaffold, length, length_raw, topology, time_stamp, sequence, ignore)
 asmb_row <- function(scaffold, topology = "linear", ignore = 0L, ID = "s1") {
   list(ID, 1L, as.integer(scaffold), 16000L, 16000L, topology, 1L, "ACGT",
        as.integer(ignore))
 }
 
-# R MIRROR of the Groovy channel logic in COVERAGE_userAsmb_WRITE: the
-# `.filter { row -> row[8] == 0 }` and the partial rule in the following `.map`.
-# Groovy cannot be run from here, so this is a mirror of the predicate, not the
-# real channel; the source-text assertions below pin the mirror to the module.
+# R MIRROR of the Groovy logic in SampleRows.save(): the ignore filter and the
+# partial rule. The held-sample tests in test-streaming-nf.R run the real one;
+# the source-text assertions below pin the mirror to it.
 channel_units <- function(rows, linear_complete = 0L) {
   keep <- Filter(function(r) r[[9]] == 0L, rows)
   lapply(keep, function(r) {
@@ -56,7 +55,7 @@ channel_units <- function(rows, linear_complete = 0L) {
   })
 }
 
-# nf-sqldb runs the statement once per emitted tuple.
+# The statement runs once per contig.
 run_seed <- function(con, units) {
   sql <- seed_sql()
   for (u in units) {
@@ -118,7 +117,7 @@ test_that("re-running WF1 neither duplicates rows nor resets worked-on units", {
   expect_equal(worked$partial, "no")
 })
 
-test_that("an ignored contig seeds no row (mirror of the channel filter)", {
+test_that("an ignored contig seeds no row (mirror of the filter)", {
   con <- seed_db()
   on.exit(DBI::dbDisconnect(con))
   # two contigs, the second ignored: over-seeding here creates a zombie unit,
@@ -135,14 +134,12 @@ test_that("an ignored contig seeds no row (mirror of the channel filter)", {
   expect_equal(out2$scaffold, 2L)
 })
 
-test_that("the module still filters on the assemblies_ch ignore slot", {
+test_that("the pipeline still filters on the ignore slot of the contig rows", {
   # pins the R mirror above to the real predicate; deliberately narrow, so a
   # change to the filter fails here rather than drifting unnoticed
-  nf <- nf_lines("coverage_userAsmb_workflow.nf")
-  filt <- grep("^\\s*\\.filter \\{ row -> row\\[8\\] == 0 \\}", nf)
-  expect_length(filt, 1L)
-  # it must be filtering assemblies_ch, whose slot 8 is the ignore flag
-  expect_match(nf[filt - 1L], "^\\s*assemblies_ch\\s*$")
+  g <- paste(nf_lines("../lib/SampleRows.groovy"), collapse = "\n")
+  expect_match(g, "contigs.findAll { r -> r[8] == 0 }.each { r ->", fixed = TRUE)
+  expect_match(g, "seq.toString(), n < (minLen as Integer) ? 1 : 0]", fixed = TRUE)
 })
 
 test_that("the only live contig can be scaffold 2, not scaffold 1", {

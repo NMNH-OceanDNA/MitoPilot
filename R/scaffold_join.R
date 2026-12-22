@@ -1469,12 +1469,16 @@ spacer_intervals <- function(spacer, junction_info = NULL) {
 #'   [derive_scaffold_layout()] or edited by the user.
 #' @param gap_len default N-gap length.
 #' @param circular whether the joined molecule is circular.
+#' @param auto_layout the automatic layout `layout` was edited from, whose
+#'   reasons for leaving contigs out are kept in the note; NULL when `layout` has
+#'   its own.
 #' @return list(seq, depth, gc, errors, layout, note, topology, join_quality)
 #'   (`join_quality` from [summarize_join_quality()]).
 #' @noRd
 assemble_from_layout <- function(scaffolds_df, layout, gap_len = 100L,
                                  circular = FALSE, ref_seq = NULL,
-                                 minimap2 = getOption("MitoPilot.minimap2", "minimap2")) {
+                                 minimap2 = getOption("MitoPilot.minimap2", "minimap2"),
+                                 auto_layout = NULL) {
   seqs <- stats::setNames(as.character(scaffolds_df$sequence),
                           as.character(scaffolds_df$scaffold))
   cov <- stats::setNames(lapply(seq_len(nrow(scaffolds_df)), function(i) {
@@ -1542,7 +1546,7 @@ assemble_from_layout <- function(scaffolds_df, layout, gap_len = 100L,
 
   topology <- if (is_circular) "circular" else "linear"
   join_quality <- summarize_join_quality(joined, layout)
-  note <- compose_join_note(layout, joined, join_quality, circ_note)
+  note <- compose_join_note(carry_left_out(layout, auto_layout), joined, join_quality, circ_note)
 
   list(seq = seq, depth = depth, gc = gc, errors = errors,
        layout = layout, note = note, topology = topology,
@@ -1841,7 +1845,7 @@ unsized_join_note <- function(unsized, junction_info = NULL, app = FALSE) {
 #' @param ID sample ID
 #'
 #' @return list(state, message) where state is "ready", "queued",
-#'   "not_eligible", "missing_output", "join_off" or "no_ref"
+#'   "not_eligible", "search_queued", "missing_output", "join_off" or "no_ref"
 #'
 #' @noRd
 redo_join_status <- function(con, dir_out, ID) {
@@ -1855,6 +1859,13 @@ redo_join_status <- function(con, dir_out, ID) {
   if (length(redo_join_eligible_ids(ID, asmb)) == 0L) {
     return(out("not_eligible",
                "This sample cannot be joined: a join needs more than one contig in a single path."))
+  }
+  # 2 on a finished sample is left over from a run that was cut off
+  search <- q(DBI::dbGetQuery(con, "SELECT 1 FROM assemble WHERE ID = ? AND (blast_switch = 1 OR
+                                    (blast_switch = 2 AND assemble_switch = 4))", params = list(ID)), data.frame())
+  if (nrow(search) > 0) {
+    return(out("search_queued",
+               "A GenBank search is queued for this sample; its contigs are joined again after the search."))
   }
 
   row <- q(DBI::dbGetQuery(
@@ -1882,7 +1893,7 @@ redo_join_status <- function(con, dir_out, ID) {
   if (length(redo_join_no_ref_ids(ID, row)) > 0L) {
     return(out("no_ref", paste(
       "This sample has no GenBank reference recorded, and the join needs one",
-      "to order the contigs."
+      "to order the contigs. Use Search GenBank again to look for a reference."
     )))
   }
   if (nrow(row) > 0 && isTRUE(as.integer(row$join_switch[1]) == 1L)) {
@@ -2304,6 +2315,25 @@ format_join_quality <- function(q) {
 join_contigs_used <- function(layout, joined) {
   inc <- if ("include" %in% names(layout)) layout[layout$include, , drop = FALSE] else layout
   inc$scaffold[!inc$scaffold %in% joined$dropped]
+}
+
+#' Copy the automatic layout's reasons for contigs a hand-edited layout also
+#' leaves out
+#'
+#' A reason that rests on another contig is copied only while the contigs it
+#' rests on are still in the join.
+#' @noRd
+carry_left_out <- function(layout, auto_layout) {
+  if (is.null(auto_layout$exclude_reason) || is.null(layout$include)) return(layout)
+  m <- match(layout$scaffold, auto_layout$scaffold)
+  r <- auto_layout$exclude_reason[m]
+  used <- layout$scaffold[layout$include]
+  held <- startsWith(r, EXCLUDE_CONTAINED) & !sub(EXCLUDE_CONTAINED, "", r, fixed = TRUE) %in% used
+  covered <- r == EXCLUDE_COVERED & !all(auto_layout$scaffold[auto_layout$include] %in% used)
+  r[layout$include | held | covered] <- NA
+  layout$exclude_reason <- r
+  layout$qcov <- auto_layout$qcov[m]
+  layout
 }
 
 #' Plain-language note describing a join, one sentence group per line

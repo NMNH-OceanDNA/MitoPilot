@@ -16,6 +16,7 @@ app_server <- function(input, output, session) {
     )
   }
   session$userData$con <- DBI::dbConnect(RSQLite::SQLite(), dbname = db)
+  RSQLite::sqliteSetBusyHandler(session$userData$con, 10000L)
   .meta_ensure_tables(session$userData$con)
   session$onSessionEnded(function() {
     message("Session ended. Closing DB connection.")
@@ -175,6 +176,9 @@ app_server <- function(input, output, session) {
   #init("lock")
   observeEvent(input$lock, {
     trigger("lock")
+  })
+  observeEvent(input$search_again, {
+    trigger("search_again")
   })
   # Run
   init("run_modal")

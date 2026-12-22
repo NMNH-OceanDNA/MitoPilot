@@ -105,7 +105,7 @@ auto_compare_help <- function() {
       "Error: average read error rate against the assembly.",
       "Compared with other results: how this result differs from each other result, as base pair differences, small gaps, and large gaps (stretches it has extra or is missing). Blank when no comparison was saved.",
       "Checks not available: no checks were saved for this result, so only its topology counts toward the suggestion.",
-      "GenBank reference: a row's details show its alignment to the closest GenBank reference. When the search found more references, pick one from this list to see that alignment instead. This only changes the view."
+      "GenBank reference: open \"Alignment to GenBank reference\" below the table to see the results lined up on a GenBank reference. When there are several references, pick one from the list there. This only changes the view."
     ),
     keep = paste(
       "Tick the methods whose results should be annotated, then save. Only a method that gave one contig can be kept;",
@@ -123,7 +123,7 @@ auto_compare_help <- function() {
       "Internal stops: protein-coding genes with a stop codon inside them. Blank means unknown (no protein was saved for this contig).",
       "Warnings: how many annotation warnings the method's contig carries.",
       "Tinted cells are worse than the best method in that column.",
-      "Recommended here weighs, in order: circular if expected, right length, fewest missing genes, fewest internal stops, then repeats, coverage, and error.",
+      "Recommended here weighs, in order: circular if expected, right length, fewest missing genes, fewest internal stops, then repeats, coverage, and error. If results still tie, the one with the fewest Extra genes, then the fewest Warnings, is recommended.",
       "A method whose annotation did not finish has blank columns and cannot be selected."
     ),
     genes = "Show or hide the genes under each row (PCG, rRNA, tRNA; red outline: internal stop)",
@@ -144,13 +144,25 @@ assemble_shape_help <- function() {
       "Single contig or scaffold: one contig, a scaffold MitoPilot built by joining contigs, or a consensus built from several paths.",
       "Fragmented: at least one path is in several contigs.",
       "Multiple paths: the assembler gave more than one version of the genome.",
-      "Other: no assembly yet, failed, or a multi-method sample with no result picked.",
+      "Other: any sample that is not at Success, such as not run yet, running, or failed. Also a sample with all of its contigs ignored, and a multi-method sample with no result picked.",
       "Ignored contigs and paths are not counted. A sample that is both fragmented and has several paths shows under either choice."
     ),
     contigs = "The assembly is in several contigs. In Details, join them into a scaffold or ignore the ones you do not want, or keep them as separate records",
     paths = "The assembler gave several versions of the genome (paths). Keep one in Details",
     scaffold = "Scaffold built in MitoPilot by joining contigs",
     consensus = "Consensus built in MitoPilot from several paths"
+  )
+}
+
+#' Help popover for Search GenBank again in the assembly details window
+#' @noRd
+blast_redo_help <- function() {
+  mp_help_bullets(
+    "Searches GenBank again for this sample's contigs and downloads the best match as its GenBank reference. If the assembly is in several contigs and joining is on, the contigs are then joined using that reference.",
+    "Nothing is assembled again: contigs, edits, and ignore choices are kept, unless the sample has a scaffold or is joined into one.",
+    "It runs on the next update. A scaffold the sample already has is deleted when you confirm. When the search starts, the sample's GenBank reference is cleared, even one you chose by hand; if nothing is found, the sample is left with no reference.",
+    "To search for several samples, select them in the Assemble table and use Search GenBank again in the toolbar.",
+    "Saving new BLAST options does not do this: it sets the samples to Ready to run, and the next update assembles them again."
   )
 }
 

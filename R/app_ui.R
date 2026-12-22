@@ -49,6 +49,11 @@ app_ui <- function(request) {
                 title = MP_LOCK_DEF("assemble"),
                 needs_selection = TRUE
               ),
+              mp_toolbar_button(
+                "search_again", "Search GenBank again",
+                title = "Search GenBank again for the selected samples, without assembling them again",
+                needs_selection = TRUE
+              ),
               shinyjs::hidden(mp_toolbar_button(
                 "gene_names", "Gene names", icon = mp_icon("tags"),
                 title = "Review imported gene name mapping"

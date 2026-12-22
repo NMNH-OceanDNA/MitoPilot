@@ -75,23 +75,35 @@ workflow FIND_MITO_userAsmb {
             .map { id, assembly, topology, opts_id, copts, gcode, fopts ->
                 tuple(missing_db_note(), params.ts, id)
             }
-            .sqlInsert(statement: params.sqlFailFindMito, db: 'sqlite')
+            .sqlInsert(statement: params.sqlFailFindMito, db: 'sqlite', batchSize: 1)
 
         br.no_db
             .map { id, assembly, topology, opts_id, copts, gcode, fopts -> tuple(id) }
-            .sqlInsert(statement: params.sqlFailFindMitoUnits, db: 'sqlite')
+            .sqlInsert(statement: params.sqlFailFindMitoUnits, db: 'sqlite', batchSize: 1)
 
         // Chunked fan-out: the FASTA is split into files of chunk_size contigs
         // so a draft genome is searched in parallel and never read whole.
+        def chunk_size = params.find_mito?.chunk_size ?: 50000
         br.run
             .map { id, assembly, topology, opts_id, copts, gcode, fopts ->
                 tuple(id, assembly, fopts)
             }
-            .splitFasta(by: params.find_mito?.chunk_size ?: 50000, file: true, elem: 1)
+            .splitFasta(by: chunk_size, file: true, elem: 1)
             .set { chunks }
 
+        // Chunks per sample, counted by the same splitter, so each sample is
+        // picked as soon as its own chunks are screened
+        br.run
+            .map { id, assembly, topology, opts_id, copts, gcode, fopts ->
+                tuple(id, assembly.countFasta(by: chunk_size) as Integer)
+            }
+            .set { n_chunks }
+
         find_mito_screen(chunks)
-            .groupTuple()
+            .combine(n_chunks, by: 0)
+            .map { id, hits, n -> tuple(groupKey(id, n), hits) }
+            .groupTuple(remainder: true)
+            .map { key, hits -> tuple(key.getGroupTarget(), hits) }
             .set { hits_by_id }
 
         br.run
@@ -147,11 +159,11 @@ workflow FIND_MITO_userAsmb {
             .map { id, fasta, status_f, note_f, cand_f, opts_id, log_f ->
                 tuple(note_f.text.trim(), params.ts, id)
             }
-            .sqlInsert(statement: params.sqlFailFindMito, db: 'sqlite')
+            .sqlInsert(statement: params.sqlFailFindMito, db: 'sqlite', batchSize: 1)
 
         picked.empty
             .map { id, fasta, status_f, note_f, cand_f, opts_id, log_f -> tuple(id) }
-            .sqlInsert(statement: params.sqlFailFindMitoUnits, db: 'sqlite')
+            .sqlInsert(statement: params.sqlFailFindMitoUnits, db: 'sqlite', batchSize: 1)
 
         // Confirmed: swap the trimmed FASTA in and carry on with the rest of WF1.
         br.run

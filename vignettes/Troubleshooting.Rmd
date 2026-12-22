@@ -133,3 +133,20 @@ native install) has no MitoZ. Images older than the release that added MitoZ do
 not include it. Update the container image to the version matching your
 MitoPilot package, or for a native install re-run the installer without
 `--no-optional`. Other samples in the same run are not affected.
+
+### Sample has no GenBank reference
+
+A sample can finish at **Success** with its contigs but no GenBank reference:
+BLAST found no match, or the reference could not be downloaded from NCBI (often
+a short NCBI outage). Its **Notes** say which, after the tag `[blast]` or
+`[ref]`, and the run report lists it under **No GenBank reference**. To try
+again without assembling the sample again, select it in the Assemble table and
+click **Search GenBank again** in the toolbar, or use the button of the same
+name in its **Details**, then run the update. Your contigs, edits, and ignore
+choices are kept, unless the sample has a scaffold or is joined into one. If
+BLAST found no match but one was expected, check the sample's BLAST options,
+such as the taxon filter, before searching again. Saving BLAST options sets the
+sample to **Ready to run**, so set its state back to **Success** or **Failed**
+with **State** in the Assemble toolbar first; otherwise the next update
+assembles it again. See
+[samples with no GenBank reference](Difficult-Assemblies.html#samples-with-no-genbank-reference).

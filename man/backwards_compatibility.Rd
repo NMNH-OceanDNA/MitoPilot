@@ -44,6 +44,7 @@ others:
     "join_switch", "circularize_opts"/"circularize_notes",
     "find_mito_opts"/"find_mito_notes", "maptoref_ref"/"maptoref_topology"
     (the per-sample MapToRef reference and topology).
+  \item \code{assemblies}: "contig_hash", filled from the stored sequences.
   \item \code{blast_opts}: "max_target_seqs", "taxids", "remote_blast",
     "remote_fallback" (any parameter set carrying a non-default Entrez query is
     switched to the remote search, with a warning, since the local database

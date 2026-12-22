@@ -673,6 +673,17 @@ assemble_server <- function(id) {
       if (isTRUE(input$lock_confirm)) assemble_lock_finish(rv)
     })
 
+    # Search GenBank again ----
+    init("search_again")
+    on("search_again", {
+      req(session$userData$mode == "Assemble")
+      if (!need_selection(length(selected()))) return()
+      blast_redo_bulk_begin(rv, selected())
+    })
+    observeEvent(input$search_again_confirm, {
+      if (isTRUE(input$search_again_confirm)) blast_redo_bulk_finish(rv)
+    })
+
 
     # Set Pre-process Opts ----
     observeEvent(input$set_pre_opts, {

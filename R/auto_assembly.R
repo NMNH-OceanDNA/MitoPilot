@@ -132,6 +132,33 @@ unit_path_shown <- function(con, ID, path) {
   shown_path(path, a$auto_set[match(ID, a$ID)])
 }
 
+# What users read for a path: its shown number, or "scaffold" / "consensus" for the
+# sequence built in MitoPilot (stored as path 0)
+unit_path_label <- function(con, ID, path) {
+  out <- unit_path_shown(con, ID, path)
+  zero <- path %in% 0
+  if (!any(zero)) return(out)
+  a <- DBI::dbGetQuery(con, "SELECT ID, path FROM assemblies WHERE path > 0")
+  a <- a[a$ID %in% ID[zero], , drop = FALSE]
+  joined <- redo_join_eligible_ids(unique(ID[zero]), a)
+  out[zero] <- ifelse(ID[zero] %in% joined, "scaffold", "consensus")
+  out
+}
+
+# "path 1 contig 2", or "scaffold" / "consensus"
+unit_words <- function(con, ID, path, scaffold) {
+  p <- unit_path_label(con, ID, path)
+  ifelse(path %in% 0, p, paste("path", p, "contig", scaffold))
+}
+
+# Copy for a table on screen: Path # sorts on the number shown, not the stored key,
+# and reads .path_label. Files keep the number.
+screen_paths <- function(con, d) {
+  d$.path_label <- unit_path_label(con, d$ID, d$path)
+  d$path <- d$path_shown
+  d
+}
+
 # Of ids, the samples still on their Auto set with no pick
 auto_unpicked <- function(con, ids) {
   if (!auto_has_cols(con) || !length(ids)) return(character(0))
@@ -538,6 +565,8 @@ auto_unpick <- function(con, id, allow_locked = FALSE) {
                      params = list(b$keep$keep[i], id, b$keep$block[i]))
     }
     DBI::dbExecute(con, "DELETE FROM auto_pick_backup WHERE ID = ?", params = list(id))
+    # a pick made before the project was upgraded was saved without hashes
+    if ("contig_hash" %in% DBI::dbListFields(con, "assemblies")) fill_contig_hashes(con, id)
   })
   invisible(TRUE)
 }

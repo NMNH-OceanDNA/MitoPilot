@@ -2,12 +2,11 @@
 #' @noRd
 ZOOM_WINDOW_MAX_BP <- 1000L
 
-#' Alignment row names: path as the details table shows it (method = one multi-method
-#' result, numbered within the method), plus the contig when the path has several rows
+#' Alignment row names: path as the details table shows it, plus the contig when the
+#' path has several rows
 #' @noRd
-align_row_labels <- function(path, contig, method = FALSE) {
-  shown <- if (method) path %% 100 else path
-  lab <- ifelse(shown == 0, "Consensus", paste("Path", shown))
+align_row_labels <- function(path, contig) {
+  lab <- ifelse(path == 0, "Consensus", paste("Path", path))
   many <- duplicated(path) | duplicated(path, fromLast = TRUE)
   lab[many] <- paste0(lab[many], ", contig ", contig[many])
   make.unique(lab)
@@ -86,7 +85,8 @@ assembly_coverage_details_server <- function(id, rv) {
       rv$focal_assembly <- dplyr::tbl(session$userData$con, "assemblies") |>
         dplyr::filter(ID == !!rv$updating$ID) |>
         dplyr::select(
-          ignore, ID, path, scaffold, topology, length_raw, length, sequence, depth, gc, errors,
+          ignore, ID, path, scaffold, dplyr::any_of("contig_hash"),
+          topology, length_raw, length, sequence, depth, gc, errors,
           dplyr::any_of(c("blast_accession", "blast_species", "blast_pident", "blast_qcovs", "blast_evalue", "blast_lineage"))
         ) |>
         dplyr::collect() |>
@@ -94,6 +94,14 @@ assembly_coverage_details_server <- function(id, rv) {
           view_coverage = NA_character_
         )
       if (!is.null(meth)) rv$focal_assembly <- auto_details_rows(rv$focal_assembly, meth$block)
+      # No reference on the sample: show no hits on its contigs either
+      ref <- DBI::dbGetQuery(session$userData$con, "SELECT blast_accession FROM assemble WHERE ID = ?",
+                             params = list(rv$updating$ID))$blast_accession
+      if (is.null(meth) && all(is.na(ref))) {
+        old <- startsWith(names(rv$focal_assembly), "blast_")
+        # a consensus keeps the hit it was built with
+        rv$focal_assembly[old] <- lapply(rv$focal_assembly[old], function(x) replace(x, rv$focal_assembly$path != 0, NA))
+      }
 
       # Multi-scaffold guard. A single fragmented path is "join eligible" (the
       # scaffold-join tools handle it); multiple competing fragmented paths stay
@@ -116,7 +124,8 @@ assembly_coverage_details_server <- function(id, rv) {
       # Auto-run reference-guided mapping on open so the layout + mapping plot show
       # without an extra click; the Auto-layout button re-runs after edits.
       if (isTRUE(rv$asmb_join_eligible)) {
-        compute_join_layout(choose_reference(raw_asmb), notify = FALSE)
+        rv$join_ref_seen <- choose_reference(raw_asmb)
+        compute_join_layout(rv$join_ref_seen, notify = FALSE)
       }
       rv$asmb_dir <- file.path(
         session$userData$dir_out, rv$updating$ID, "assemble",
@@ -209,6 +218,7 @@ assembly_coverage_details_server <- function(id, rv) {
             tool_help_icon("assembly_paths", label = "choosing an assembly path")
           )
         },
+        if (is.null(meth)) uiOutput(ns("blast_redo_ui")),
         div(class = "mp-coverage-table", reactableOutput(ns("table"), width = "100%")),
         uiOutput(ns("consensus_admin")),
         maptoref_viewer_ui(ns("maptoref_viewer")),
@@ -333,7 +343,7 @@ assembly_coverage_details_server <- function(id, rv) {
     maptoref_viewer_server("maptoref_viewer", rv)
 
     # Render table ----
-    output$table <- renderReactable({
+    details_tbl <- function() {
       # Bases that are not A/C/G/T, per contig: join spacers, or ambiguity codes
       # that came in with a user-supplied or consensus assembly. Column hides
       # itself when every contig is clean.
@@ -342,7 +352,11 @@ assembly_coverage_details_server <- function(id, rv) {
           ambiguous_bases = vapply(sequence, ambiguous_base_count, integer(1)),
           .after = "length"
         )
-      tbl$path <- unit_path_shown(session$userData$con, tbl$ID, tbl$path)
+      tbl$path <- unit_path_label(session$userData$con, tbl$ID, tbl$path)
+      tbl
+    }
+    output$table <- renderReactable({
+      tbl <- details_tbl()
       tbl |>
         reactable(
           compact = TRUE,
@@ -379,11 +393,12 @@ assembly_coverage_details_server <- function(id, rv) {
             ),
             ID = colDef(name = "ID", align = "left", minWidth = mp_fit_width(tbl$ID)),
             path = colDef(
-              name = "Path", width = 45, align = "center"
+              name = "Path", width = if (is.character(tbl$path)) 90 else 45, align = "center"
             ),
             scaffold = colDef(
               name = "Contig", width = 74, align = "center"
             ),
+            contig_hash = colDef(name = MP_COL_NAMES[["contig_hash"]], width = 80, align = "center"),
             path_flags = colDef(
               name = "Flags", minWidth = 100, resizable = TRUE, align = "left",
               html = TRUE, cell = rt_longtext()
@@ -578,13 +593,13 @@ assembly_coverage_details_server <- function(id, rv) {
       rv$data <- rv$data |> dplyr::rows_update(summ_update, by = "ID")
       reactable::updateReactable(
         "table",
-        data = rv$focal_assembly,
+        data = details_tbl(),
         selected = selected()
       )
 
       unit <- if (length(unique(rv$focal_assembly$path)) > 1) {
-        sprintf("Path %s contig %s", unit_path_shown(session$userData$con, rv$updating$ID[1], rv$focal_assembly$path[row]),
-                rv$focal_assembly$scaffold[row])
+        stringr::str_to_sentence(unit_words(session$userData$con, rv$updating$ID[1], rv$focal_assembly$path[row],
+                                            rv$focal_assembly$scaffold[row]))
       } else {
         sprintf("Contig %s", rv$focal_assembly$scaffold[row])
       }
@@ -1684,6 +1699,7 @@ assembly_coverage_details_server <- function(id, rv) {
       )
       bl <- blast_cols(blast_row)
       a <- joined_assemblies_row(ID, seq_str, depth_vec, gc_vec, err_vec, topology)
+      a$contig_hash <- contig_hashes(seq_str)
       if (!is.null(bl)) a <- cbind(a, bl)
       dplyr::tbl(session$userData$con, "assemblies") |>
         dplyr::rows_upsert(a, by = c("ID", "path", "scaffold"), copy = T, in_place = T)
@@ -1707,10 +1723,11 @@ assembly_coverage_details_server <- function(id, rv) {
         dplyr::rows_update(update, by = "ID", copy = T, in_place = T,
                            unmatched = "ignore")
       sync_consensus_annotate(ID, nchar(seq_str), topology)
+      cancelled <- cancel_queued(ID)
       rv$updating <- rv$data |> dplyr::filter(ID == !!ID)
       trigger("coverage_modal")
-      mp_toast(if (isTRUE(rv$asmb_join_eligible)) "Scaffold saved. The sample is now locked."
-               else "Consensus saved. The sample is now locked.", type = "message")
+      mp_toast(paste0(if (isTRUE(rv$asmb_join_eligible)) "Scaffold saved. The sample is now locked."
+                      else "Consensus saved. The sample is now locked.", cancelled), type = "message")
     }
 
     # Multi-scaffold join editor (single-path fragmented assemblies) ----
@@ -1748,7 +1765,7 @@ assembly_coverage_details_server <- function(id, rv) {
       if (is.na(ref_seq)) {
         if (notify) mp_alert(
           title = "No GenBank reference sequence",
-          text = "The chosen GenBank reference has no saved sequence. Run BLAST first.",
+          text = "The chosen GenBank reference has no saved sequence. Use Search GenBank again to get one.",
           type = "warning")
         return(invisible(FALSE))
       }
@@ -1799,13 +1816,18 @@ assembly_coverage_details_server <- function(id, rv) {
       accs <- unique(rows$blast_accession[!is.na(rows$blast_accession) & nzchar(rows$blast_accession) &
                                             rows$blast_accession != "NO HIT"])
       if (all(is.na(vapply(accs, join_reference_seq, "")))) {
+        rv$blast_redo_tick
+        search <- blast_redo_plan(session$userData$con, session$userData$dir_out, rv$updating$ID[1])$state
         return(div(
           class = "mp-panel-info",
           tags$b("Join contigs into a scaffold"),
           div(class = "mp-coverage-caption",
               tags$b("No GenBank reference for this sample."),
-              paste("The join needs one to put the contigs in order, so they stay separate.",
-                    "You can lock and annotate them as they are."))
+              paste("The join needs a reference to put the contigs in order, so they stay separate.",
+                    switch(search,
+                           queued = "GenBank search queued. It runs on the next update.",
+                           interrupted = "",
+                           "Use Search GenBank again to look for one, or lock and annotate the contigs as they are.")))
         ))
       }
       default_ref <- choose_reference(rows)
@@ -1951,6 +1973,100 @@ assembly_coverage_details_server <- function(id, rv) {
       rv$join_redo_tick <- (rv$join_redo_tick %||% 0L) + 1L
       trigger("update_assemble_table")
     })
+
+    # Search GenBank again for this sample; a queued search is cancelled the same way
+    output$blast_redo_ui <- renderUI({
+      rv$blast_redo_tick
+      req(rv$updating$ID)
+      con <- session$userData$con
+      ID <- rv$updating$ID
+      st <- blast_redo_plan(con, session$userData$dir_out, ID)
+      ref <- DBI::dbGetQuery(con, paste("SELECT blast_accession, blast_species, assemble_notes, join_notes",
+                                        "FROM assemble WHERE ID = ?"), params = list(ID))
+      has <- function(x) length(x) == 1L && !is.na(x) && nzchar(x) && x != "NO HIT"
+      queued <- st$state == "queued"
+      line <- if (queued) {
+        "GenBank search queued. It runs on the next update."
+      } else if (!is.na(sample_ref(ref$blast_accession, ref$assemble_notes))) {
+        paste0("GenBank reference: ", ref$blast_accession,
+               if (has(ref$blast_species)) paste0(" (", gb_species(ref$blast_species), ")"))
+      } else {
+        "No GenBank reference."
+      }
+      btn <- actionButton(ns("blast_redo"), if (queued) "Cancel GenBank search" else "Search GenBank again",
+                          icon = icon(if (queued) "xmark" else "magnifying-glass"), class = "btn-sm")
+      ok <- st$state %in% c("ready", "queued")
+      div(
+        style = "margin-bottom: 8px;",
+        div(style = "display: flex; align-items: center; gap: 10px;",
+            span(class = "mp-coverage-caption", style = "margin-top: 0;", line),
+            if (ok) btn else shinyjs::disabled(btn),
+            mp_help_tip(blast_redo_help(), label = "Search GenBank again")),
+        if (!ok) div(class = "mp-coverage-caption", st$message),
+        if (has(ref$join_notes)) {
+          div(class = "mp-coverage-caption", tags$b(paste0(MP_COL_NAMES[["join_notes"]], ":")),
+              span(style = "white-space: pre-line;", ref$join_notes))
+        }
+      )
+    })
+
+    observeEvent(input$blast_redo, {
+      con <- session$userData$con
+      ID <- rv$updating$ID
+      st <- blast_redo_plan(con, session$userData$dir_out, ID)
+      if (st$state == "queued") {
+        cancel_blast_redo(con, ID)
+        blast_redo_sync(ID)
+      } else if (st$state == "ready") {
+        cf <- blast_redo_confirm(st, blast_redo_context(con, ID))
+        mp_confirm("blast_redo_confirm", title = cf$title, text = cf$text,
+                   action_label = "Search GenBank again", danger = cf$danger, html = TRUE)
+      } else {
+        blast_redo_refused(st, session)
+      }
+    })
+
+    observeEvent(input$blast_redo_confirm, {
+      req(isTRUE(input$blast_redo_confirm))
+      ID <- rv$updating$ID
+      scaffold <- any(rv$focal_assembly$path == 0, na.rm = TRUE)
+      if (!length(queue_blast_redo(session$userData$con, session$userData$dir_out, ID))) {
+        blast_redo_refused(blast_redo_plan(session$userData$con, session$userData$dir_out, ID), session)
+        blast_redo_sync(ID)
+        return()
+      }
+      blast_redo_sync(ID)
+      if (scaffold && !any(DBI::dbGetQuery(session$userData$con, "SELECT path FROM assemblies WHERE ID = ?",
+                                           params = list(ID))$path == 0)) {
+        trigger("coverage_modal")
+      }
+    })
+
+    # A hand-built sequence locks the sample, which cancels a queued search or join.
+    # Returns the sentences for the toast, or NULL.
+    cancel_queued <- function(ID) {
+      con <- session$userData$con
+      q <- DBI::dbGetQuery(con, "SELECT join_switch, blast_switch FROM assemble WHERE ID = ?", params = list(ID))
+      if (!any(unlist(q) %in% 1)) return(NULL)
+      DBI::dbExecute(con, "UPDATE assemble SET join_switch = NULL WHERE ID = ?", params = list(ID))
+      cancel_blast_redo(con, ID)
+      blast_redo_sync(ID)
+      paste0(if (q$join_switch %in% 1) " A queued join was cancelled for 1 sample.",
+             if (q$blast_switch %in% 1) " A queued GenBank search was cancelled for 1 sample.")
+    }
+
+    # Copy the queue's writes into the table data and redraw the line
+    blast_redo_sync <- function(ID) {
+      upd <- DBI::dbGetQuery(session$userData$con, paste(
+        "SELECT ID, blast_switch, join_switch, paths, scaffolds, assemble_notes, join_notes",
+        "FROM assemble WHERE ID = ?"), params = list(ID))
+      upd <- upd[intersect(names(upd), names(rv$data))]
+      rv$data <- dplyr::rows_update(rv$data, upd, by = "ID")
+      rv$updating <- rv$data[rv$data$ID == ID, , drop = FALSE]
+      rv$blast_redo_tick <- (rv$blast_redo_tick %||% 0L) + 1L
+      rv$join_redo_tick <- (rv$join_redo_tick %||% 0L) + 1L
+      trigger("update_assemble_table")
+    }
 
     # Reference-mapping visualization (shown once Auto-layout has run).
     output$join_map_div <- renderUI({
@@ -2126,7 +2242,10 @@ assembly_coverage_details_server <- function(id, rv) {
       # observer again and would pop the alert the modal-open path deliberately
       # suppressed with notify = FALSE. If the dropdown already agrees with the
       # accession the layout was built from, there is nothing to recompute.
-      if (identical(input$join_reference, rv$join_ref_accession)) return()
+      # rv$join_ref_seen covers a default reference that has no layout to compare with.
+      seen <- identical(input$join_reference, rv$join_ref_seen)
+      rv$join_ref_seen <- input$join_reference
+      if (seen || identical(input$join_reference, rv$join_ref_accession)) return()
       ok <- compute_join_layout(input$join_reference, notify = TRUE)
       # Only snap back to a target the new sample actually offers; reverting to a
       # previous sample's accession would blank the control.
@@ -2236,7 +2355,8 @@ assembly_coverage_details_server <- function(id, rv) {
           # molecule circularizes (end-overlap trim) only when the user checks Circular.
           res <- assemble_from_layout(scaffolds_df, layout, gap_len = 100L,
                                       circular = circular,
-                                      ref_seq = NULL)
+                                      ref_seq = NULL,
+                                      auto_layout = rv$join_layout)
           if (count_ambiguities(res$seq) > 0) {
             res$note <- paste0(res$note, "\nThe scaffold contains Ns or ambiguity codes, which ",
                                "annotation tools such as MITOS handle poorly. Check the annotations near them.")
@@ -2308,42 +2428,45 @@ assembly_coverage_details_server <- function(id, rv) {
     observeEvent(input$delete_consensus_confirm, {
       req(isTRUE(input$delete_consensus_confirm))
       ID <- rv$updating$ID
-
-      # Remove Path 0 from the DB and its files; un-ignore all remaining paths.
-      DBI::dbExecute(
-        session$userData$con,
-        stringr::str_glue("DELETE FROM assemblies WHERE ID = '{ID}' AND path = 0;")
-      )
-      DBI::dbExecute(
-        session$userData$con,
-        stringr::str_glue("UPDATE assemblies SET ignore = 0 WHERE ID = '{ID}';")
-      )
-      dir <- file.path(session$userData$dir_out, ID, "assemble",
-                       rv$updating$assemble_opts)
-      unlink(file.path(dir, c(paste0(ID, "_assembly_0.fasta"),
-                              paste0(ID, "_assembly_0_coverageStats.csv"))))
-
       # Number of paths/scaffolds remaining (excludes the just-deleted Path 0).
       n_remaining <- sum(rv$focal_assembly$path != 0, na.rm = TRUE)
-      new_notes <- (rv$updating$assemble_notes %|NA|% "") |>
-        strip_edit_note() |>
-        stringr::str_trim()
 
-      # The consensus those intervals described is gone.
-      store_scaffold_junctions(session$userData$con, ID, NULL)
-      summ <- refresh_assemble_summary(session$userData$con, ID)
-      update <- data.frame(
-        ID = ID,
-        paths = abs(rv$updating$paths),
-        assemble_lock = 0L,
-        length = summ$length, scaffolds = summ$scaffolds,
-        assemble_notes = new_notes
-      )
-      if (isTRUE(rv$asmb_join_eligible)) update$join_notes <- NA_character_
+      if (isTRUE(rv$asmb_join_eligible)) {
+        update <- delete_scaffold(session$userData$con, session$userData$dir_out, ID)
+      } else {
+        # Remove Path 0 from the DB and its files; un-ignore all remaining paths.
+        DBI::dbExecute(
+          session$userData$con,
+          stringr::str_glue("DELETE FROM assemblies WHERE ID = '{ID}' AND path = 0;")
+        )
+        DBI::dbExecute(
+          session$userData$con,
+          stringr::str_glue("UPDATE assemblies SET ignore = 0 WHERE ID = '{ID}';")
+        )
+        dir <- file.path(session$userData$dir_out, ID, "assemble",
+                         rv$updating$assemble_opts)
+        unlink(file.path(dir, c(paste0(ID, "_assembly_0.fasta"),
+                                paste0(ID, "_assembly_0_coverageStats.csv"))))
+
+        new_notes <- (rv$updating$assemble_notes %|NA|% "") |>
+          strip_edit_note() |>
+          stringr::str_trim()
+
+        # The consensus those intervals described is gone.
+        store_scaffold_junctions(session$userData$con, ID, NULL)
+        summ <- refresh_assemble_summary(session$userData$con, ID)
+        update <- data.frame(
+          ID = ID,
+          paths = abs(rv$updating$paths),
+          assemble_lock = 0L,
+          length = summ$length, scaffolds = summ$scaffolds,
+          assemble_notes = new_notes
+        )
+        dplyr::tbl(session$userData$con, "assemble") |>
+          dplyr::rows_update(update, by = "ID", copy = T, in_place = T,
+                             unmatched = "ignore")
+      }
       rv$data <- rv$data |> dplyr::rows_update(update, by = "ID")
-      dplyr::tbl(session$userData$con, "assemble") |>
-        dplyr::rows_update(update, by = "ID", copy = T, in_place = T,
-                           unmatched = "ignore")
       rv$updating <- rv$data |> dplyr::filter(ID == !!ID)
       trigger("coverage_modal")
       mp_toast(if (isTRUE(rv$asmb_join_eligible)) {
@@ -2529,6 +2652,7 @@ assembly_coverage_details_server <- function(id, rv) {
         edited = 1,
         time_stamp = as.numeric(Sys.time())
       )
+      trimmed_assembly$contig_hash <- contig_hashes(trimmed_assembly$sequence)
       if (!is.null(bl)) trimmed_assembly <- cbind(trimmed_assembly, bl)
       dplyr::tbl(session$userData$con, "assemblies") |>
         dplyr::rows_upsert(
@@ -2562,12 +2686,13 @@ assembly_coverage_details_server <- function(id, rv) {
           unmatched = "ignore"
         )
       sync_consensus_annotate(rv$updating$ID, trimmed@ranges@width, topology)
+      cancelled <- cancel_queued(rv$updating$ID)
 
       rv$updating <- rv$data |>
         dplyr::filter(ID == !!rv$updating$ID)
 
       trigger("coverage_modal")
-      mp_toast("Trimmed consensus saved. The sample is now locked.",
+      mp_toast(paste0("Trimmed consensus saved. The sample is now locked.", cancelled),
                type = "message")
       } # end finalize_trim
 

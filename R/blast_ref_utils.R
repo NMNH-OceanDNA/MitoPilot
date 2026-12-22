@@ -40,6 +40,15 @@ resolve_unit_blast_ref <- function(con, id, pth, scf) {
   }
 }
 
+#' Species name from a GenBank record title
+#'
+#' @param x titles, e.g. "Danio rerio voucher X mitochondrion, complete genome"
+#' @noRd
+gb_species <- function(x) {
+  # ponytail: cuts at known qualifier words, so any other qualifier (e.g. "clone") stays
+  sub(" (voucher|isolate|strain|breed|haplo|genome|mitochondri).*|,.*", "", x)
+}
+
 #' Per-unit reference facts for every non-ignored assembly unit
 #'
 #' Vectorised form of [resolve_unit_blast_ref] that also carries the metadata

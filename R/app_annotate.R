@@ -131,7 +131,7 @@ annotate_server <- function(id) {
       rv$data <- fetch_data()
       updateReactable(
         "table",
-        data = filtered_data()
+        data = screen_paths(session$userData$con, filtered_data())
       )
     })
     meta_ver <- reactiveVal(0L)
@@ -204,7 +204,7 @@ annotate_server <- function(id) {
     # clearing the range restores all rows).
     observeEvent(input$date_filter, {
       req(rv$data)
-      updateReactable("table", data = filtered_data())
+      updateReactable("table", data = screen_paths(session$userData$con, filtered_data()))
     }, ignoreNULL = FALSE, ignoreInit = TRUE)
 
     # Mirror the column-group picker so NULL (= user cleared all) is
@@ -289,7 +289,7 @@ annotate_server <- function(id) {
       tbl_data <- isolate(filtered_data())
       meta_cols <- meta_view_table_defs(session$userData$con, tbl_data)
       reactable(
-        data = tbl_data,
+        data = screen_paths(session$userData$con, tbl_data),
         compact = TRUE,
         striped = TRUE,
         language = reactable::reactableLang(
@@ -377,13 +377,15 @@ annotate_server <- function(id) {
             show = TRUE, name = .nm("path"), header = .hd("path"),
             class = "mp-col-path",
             headerClass = "mp-col-path", width = 90, align = "center", filterable = FALSE,
-            cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['path_shown']; }")
+            cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['.path_label']; }")
           ),
           scaffold = colDef(
             show = TRUE, name = .nm("scaffold"), header = .hd("scaffold"),
             class = "mp-col-scaffold",
             headerClass = "mp-col-scaffold", width = 90, align = "center", filterable = FALSE
           ),
+          contig_hash = colDef(show = TRUE, name = .nm("contig_hash"), header = .hd("contig_hash"),
+                               width = 90, align = "center"),
           Taxon = colDef(
             show = TRUE,
             name = .nm("Taxon"),
@@ -637,7 +639,7 @@ annotate_server <- function(id) {
       {
         reactable::updateReactable(
           "table",
-          data = filtered_data(),
+          data = screen_paths(session$userData$con, filtered_data()),
           page = reactable::getReactableState("table", "page"),
           selected = reactable::getReactableState("table", "selected")
         )
@@ -651,7 +653,7 @@ annotate_server <- function(id) {
       reactable::updateReactable(
         "table",
         # data = rv$data |>
-        data = filtered_data() |>
+        data = screen_paths(session$userData$con, filtered_data()) |>
           annotate_row_actions(auto_undo_ids(session$userData$con, locked = TRUE)),
         selected = reactable::getReactableState("table", "selected"),
         page = reactable::getReactableState("table", "page")

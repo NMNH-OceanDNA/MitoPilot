@@ -110,7 +110,7 @@ process write_auto_checks {
     def conn = driverClass.getDeclaredConstructor().newInstance()
         .connect("jdbc:sqlite:${workflow.launchDir}/.sqlite", new java.util.Properties())
     try {
-        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
+        def pragma = conn.prepareStatement("PRAGMA busy_timeout=60000"); pragma.execute(); pragma.close()
         conn.setAutoCommit(false)
         try {
             ((own_aln ? [[params.sqlDeleteAutoAlignment, key[0..2]]] : []) + [[params.sqlWriteAutoChecks, check_row]] +

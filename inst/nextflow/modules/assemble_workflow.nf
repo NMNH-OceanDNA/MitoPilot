@@ -49,32 +49,14 @@ params.sqlClearJoinSwitch = 'UPDATE assemble SET join_switch = NULL WHERE ID = ?
 
 params.sqlDeleteAssemblies =  'DELETE FROM assemblies WHERE ID = ? AND time_stamp != ?'
 
-// Upsert, NOT `INSERT OR REPLACE`: REPLACE is delete-then-insert, so every column
-// missing from the list below is reset to NULL, including all six blast_* plus
-// depth/gc/errors/edit_positions. That is a live data-loss race, not a
-// theoretical one: nf-sqldb's InsertHandler batches (default 10 rows) and commits
-// per batch with autocommit off, so this channel and the per-scaffold BLAST
-// UPDATE in blast_genbank_workflow.nf commit in an order nothing guarantees. When
-// a sample's assemblies row lands in a later batch than its BLAST update, the
-// REPLACE silently wipes the committed hit. Observed on one sample of 14.
-// DO UPDATE touches only the columns this channel owns, so commit order stops
-// mattering. Same placeholder arity as before, so callers are unchanged.
-// Column notes for the DO UPDATE below:
-//   depth/gc/errors/edit_positions/blast_lineage describe the OLD sequence this
-//   row is replacing, so they are cleared. INSERT OR REPLACE cleared them as a
-//   side effect; an upsert has to say so. Stale edit_positions is the worst of
-//   them, since the app would highlight edits at coordinates in a sequence that
-//   no longer exists. depth/gc/errors are recomputed by coverage, and
-//   blast_lineage is rewritten by BLAST_REF_FETCH later in the run.
-//   The blast_* hit is kept ONLY when the existing row carries this run's
-//   time_stamp, which is the point of the upsert: the BLAST channel may commit
-//   first. A row still holding a previous run's time_stamp describes a
-//   superseded assembly, so its hit is cleared exactly as REPLACE used to.
+// Runs right after sqlDeleteAssemblies in the same transaction. depth, gc,
+// errors, edit_positions, and blast_* describe the sequence a row held before,
+// so they are cleared, unless the row already carries this run's time stamp.
 // No SQL `--` comments inside the statement: if the string is ever flattened,
 // everything after one would be silently commented out.
 params.sqlWriteAssemblies = '''INSERT INTO assemblies
-    (ID, path, scaffold, length, length_raw, topology, time_stamp, sequence, ignore, edited)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    (ID, path, scaffold, length, length_raw, topology, time_stamp, sequence, ignore, contig_hash, edited)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     ON CONFLICT(ID, path, scaffold) DO UPDATE SET
       length     = excluded.length,
       length_raw = excluded.length_raw,
@@ -82,6 +64,7 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
       time_stamp = excluded.time_stamp,
       sequence   = excluded.sequence,
       ignore     = excluded.ignore,
+      contig_hash = excluded.contig_hash,
       edited     = 0,
       depth          = NULL,
       gc             = NULL,
@@ -101,6 +84,12 @@ params.sqlWriteAssemblies = '''INSERT INTO assemblies
 
 params.sqlWriteAssemble =   'UPDATE assemble SET paths=?, scaffolds=?, length=?, topology=?, ' +
                             'assemble_switch=?, assemble_notes=?, time_stamp=?, poor_blast_ref=NULL, join_notes=NULL WHERE ID=?'
+
+// A re-assembly starts annotation of the contig over, keeping the option sets
+params.sqlSeedAnnotate = '''INSERT OR REPLACE INTO annotate
+    (ID, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts,
+     annotate_switch, annotate_lock, reviewed)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'no')'''
 
 // Auto samples: same columns as sqlRead, one row per (sample, non-Auto option
 // set); it[1] is the option set, it[-2] the sample's Auto set, it[-1] its
@@ -162,10 +151,10 @@ def asmOpts(it, maptoref_placeholder, path_offset = 0) {
     )
 }
 
-// Writes one passing sample's assemble row and commits before the sample moves
-// on. Later steps promote the state with their own writes (4 -> 2, or 3), and
-// sqlInsert operators commit in no fixed order, so on a fully cached rerun the
-// promotion could land first and this write then left the sample at 4.
+// Saves one assembled sample in one transaction: its last assembly's rows are
+// deleted, then this run's contigs, assemble row, and annotate rows go in.
+// Everything downstream (depth, search, join) is released by its output, so
+// those later writes always find the rows and are never undone by these.
 process record_assembly {
 
     executor 'local'
@@ -175,36 +164,25 @@ process record_assembly {
     maxForks 1
     cache false
     errorStrategy 'ignore'
-    tag "${row[7]}"
+    tag "${row[0]}"
 
     input:
-    val(row)        // sqlWriteAssemble placeholders, ID last
+    val(row)        // [ID, sqlWriteAssemble values, contig rows, []]; no contig rows for a failed sample
 
     output:
     val(id)
 
     exec:
-    id = row[7]
-    def driverClass = null
-    try {
-        def pcl = nextflow.plugin.Plugins.manager?.getPluginClassLoader('nf-sqldb')
-        if (pcl) driverClass = pcl.loadClass("org.sqlite.JDBC")
-    } catch (Throwable ignored) {}
-    if (driverClass == null) {
-        try { driverClass = Class.forName("org.sqlite.JDBC") } catch (Throwable ignored) {}
-    }
-    if (driverClass == null)
-        throw new RuntimeException("Could not load org.sqlite.JDBC from the nf-sqldb plugin or the classpath")
-    def conn = driverClass.getDeclaredConstructor().newInstance()
-        .connect("jdbc:sqlite:${workflow.launchDir}/.sqlite", new java.util.Properties())
-    try {
-        def pragma = conn.prepareStatement("PRAGMA busy_timeout=30000"); pragma.execute(); pragma.close()
-        def st = conn.prepareStatement(params.sqlWriteAssemble)
-        row.eachWithIndex { v, i -> st.setObject(i + 1, v instanceof CharSequence ? v.toString() : v) }
-        st.executeUpdate(); st.close()
-    } finally {
-        conn.close()
-    }
+    id = row[0]
+    SampleRows.save("${workflow.launchDir}/.sqlite".toString(), row,
+        [delete: params.sqlDeleteAssemblies, contig: params.sqlWriteAssemblies,
+         assemble: params.sqlWriteAssemble, annotate: params.sqlSeedAnnotate])
+}
+
+// One path in more than one contig: the scaffold join applies. Auto samples
+// never join before the pick. The one test for both the join and its flag.
+def joinable(n_paths, n_scaffolds, assembler) {
+    n_paths == 1 && n_scaffolds > 1 && assembler != 'Auto'
 }
 
 // "1=default;2=MitoFinder_default" -> [[1, 'default'], [2, 'MitoFinder_default']]
@@ -249,8 +227,7 @@ workflow ASSEMBLE {
         channel.fromQuery(params.sqlRead, db: 'sqlite')
             .multiMap { it ->
                 opts: asmOpts(it, maptoref_placeholder)
-                min_len_scaffolds: tuple(it[0], it[13] == null ? 500 : (it[13] as Integer)) // ID, min_assembly_length (for per-scaffold ignore flag)
-                min_len_summary:   tuple(it[0], it[13] == null ? 500 : (it[13] as Integer)) // ID, min_assembly_length (for per-sample all-short check)
+                min_len_summary:   tuple(it[0], it[13] == null ? 500 : (it[13] as Integer)) // ID, min_assembly_length
                 run_blast_lookup:  tuple(it[0], it[14] == null ? 1 : (it[14] as Integer))   // ID, run_blast (NULL -> 1, i.e. BLAST by default)
                 join_lookup:       tuple(it[0], it[15] == null ? 0 : (it[15] as Integer))   // ID, join_scaffolds toggle (NULL -> 0, off)
                 // Redo request: join_switch = 1 means "redo only the scaffold
@@ -269,7 +246,6 @@ workflow ASSEMBLE {
             .set { query_ch }
 
         query_ch.opts.filter { it[2].assembler != 'Auto' }.set { assemble_opts }
-        query_ch.min_len_scaffolds.set { min_len_lookup }
         query_ch.min_len_summary.set { min_len_summary }
         query_ch.run_blast_lookup.set { run_blast_lookup }
         query_ch.join_lookup.set { join_lookup }
@@ -432,16 +408,6 @@ workflow ASSEMBLE {
 
         assemble_out[0].mix(auto_merged.merged).set { asm_out }
 
-        // Clear old assemblies from db (per-sample, fires as each completes)
-        asm_out
-          .map { it ->
-            tuple(
-              it[0],
-              params.ts
-            )
-          }
-          .sqlInsert( statement: params.sqlDeleteAssemblies, db: 'sqlite')
-
         // Per-sample summary: count paths, max scaffolds-per-path, lengths, topologies
         asm_out
             .filter{ it[1] ==~ /^(?!.*assembly_0\.fasta$).*$/ }    // exclude empty assemblies
@@ -487,7 +453,7 @@ workflow ASSEMBLE {
             .set { summarized }
 
         // Apply user-configured thresholds: split into pass / fail branches.
-        // Combine with min_len_summary (per-sample all-short check) and
+        // Combine with min_len_summary (minimum contig length) and
         // run_blast_lookup (state=2 finalization for run_blast=0 samples).
         summarized
             .combine(min_len_summary, by: 0)
@@ -543,53 +509,15 @@ workflow ASSEMBLE {
                 if (status == '4' && (run_blast as Integer) == 0) {
                     status = '2'
                 }
-                tuple(id, n_paths, n_scaffolds, length_str, topo_str, raw, status, notes)
+                tuple(id, n_paths, n_scaffolds, length_str, topo_str, raw, status, notes,
+                      SampleRows.contigs(id.toString(), raw[1], min_assembly_length, params.ts))
             }
-            .multiMap { id, n_paths, n_scaffolds, length_str, topo_str, raw, status, notes ->
-                db_write:   tuple(n_paths, n_scaffolds, length_str, topo_str, status, notes, params.ts, id)
-                fasta:      tuple(id, raw[1])
-                downstream: tuple(raw, status)
+            .multiMap { id, n_paths, n_scaffolds, length_str, topo_str, raw, status, notes, contigs ->
+                db_write:   [id, [n_paths, n_scaffolds, length_str, topo_str, status, notes, params.ts, id], contigs, []]
+                downstream: tuple(id, raw, status)
                 join_meta:  tuple(id, n_paths, n_scaffolds, status, raw[1], raw[4], raw[7])
             }
             .set { pass_ch }
-
-        // Live per-sample UPDATE of the assemble table
-        record_assembly(pass_ch.db_write)
-            .map { id -> tuple(id, true) }
-            .set { recorded }
-
-        // Per-scaffold rows (still live; no groupTuple). Kept in a channel because
-        // the annotate seed below needs the same per-unit records: they are written
-        // to assemblies by this run, and channel.fromQuery snapshots the database at
-        // session start, so a query would not see them until the NEXT run.
-        pass_ch.fasta
-            .map { id, files -> files }
-            .flatten()
-            .splitFasta(record: [id: true, desc: true, seqString: true])
-            .map { record ->
-                tuple(
-                    record.id.split('\\.'),             // ID, path, scaffold
-                    record.seqString.length(),          // length
-                    record.seqString.length(),          // length_raw (preserved; curate updates length only)
-                    record.desc,                        // topology
-                    params.ts,                          // time stamp
-                    record.seqString                    // sequence
-                ).flatten()
-            }
-            .combine(min_len_lookup, by: 0)             // append per-sample min_assembly_length
-            .map { it ->                                // mark short assemblies
-                def min_len = it[8] as Integer
-                it[8] = (it[3] < min_len) ? 1 : 0     // replace min_len slot with ignore flag
-                return it
-            }
-            .set { scaffold_rows }
-
-        // INSERT into assemblies table. The output closes only after the final
-        // commit, so depth writes (which this upsert clears) wait on rows_done.
-        scaffold_rows
-            .sqlInsert(statement: params.sqlWriteAssemblies, db: 'sqlite')
-            .count()
-            .set { rows_done }
 
         // FAIL (too many paths/scaffolds): write status=3 with reason, drop from downstream
         branched.fail
@@ -602,23 +530,27 @@ workflow ASSEMBLE {
                 } else {
                     msg = "${n_scaffolds} contigs, exceeds limit (${max_scaffolds})"
                 }
-                tuple(n_paths, n_scaffolds, length_str, topo_str, '3', msg, params.ts, id)
+                [id, [n_paths, n_scaffolds, length_str, topo_str, '3', msg, params.ts, id], [], []]
             }
-            .sqlInsert(statement: params.sqlWriteAssemble, db: 'sqlite')
+            .set { over_limit }
 
         // Empty assemblies (assembly_0.fasta)
         asm_out
             .filter{ it[1] ==~ /(.*assembly_0\.fasta)$/ }
-            .map { it ->
-                tuple(
-                    null, null, null, null,
-                    '3',
-                    'failed assembly',
-                    params.ts,
-                    it[0]
-                )
-            }
-            .sqlInsert(statement: params.sqlWriteAssemble , db: 'sqlite')
+            .map { it -> [it[0], [null, null, null, null, '3', 'failed assembly', params.ts, it[0]], [], []] }
+            .set { empty_asm }
+
+        // Every assembled sample, failed ones too (their old contigs go)
+        record_assembly(pass_ch.db_write.mix(over_limit, empty_asm))
+            .map { id -> tuple(id, true) }
+            .set { recorded }
+
+        // Usable assemblies whose rows are saved
+        pass_ch.downstream
+            .filter { id, raw, status -> status == '4' || status == '2' }
+            .join(recorded)
+            .map { id, raw, status, saved -> tuple(raw, status) }
+            .set { saved_asm }
 
         // Samples with too few reads
         input
@@ -638,41 +570,7 @@ workflow ASSEMBLE {
                     it[0][0]
                 )
             }
-            .sqlInsert(statement: params.sqlWriteAssemble , db: 'sqlite')
-
-        // Seed one annotate row PER non-ignored unit (ID, path, scaffold). Each
-        // retained scaffold is its own annotation unit; topology/partial come
-        // from that scaffold (partial rule matches validate: circular or
-        // linear_complete -> "no", else "yes"). VALIDATE later recomputes
-        // topology/partial per unit.
-        //
-        // The unit list comes from scaffold_rows (this run's own records), NOT from
-        // a query on assemblies: fromQuery runs once at session ignition, before any
-        // task, so a query cannot see rows this run writes and the seed would lag a
-        // run behind, leaving every unit but the init-seeded (1,1) with no annotate
-        // row and silently dropped by WF2's inner join.
-        //
-        // Options (annotate/curate/orf) and linear_complete ARE safe to query: they
-        // are user-set before launch, so the session-start snapshot is current. They
-        // are inherited from the sample's existing annotate rows (min-path row) so a
-        // re-assembly preserves the user's option choices.
-        channel.fromQuery(
-                'SELECT an.ID, an.annotate_opts, an.curate_opts, an.orf_opts, ' +
-                'COALESCE(co.linear_complete, 0) ' +
-                'FROM (SELECT ID, annotate_opts, curate_opts, orf_opts, MIN(path) ' +
-                      'FROM annotate GROUP BY ID) an ' +
-                'LEFT JOIN curate_opts co ON co.curate_opts = an.curate_opts;', db: 'sqlite')
-            .set { unit_opts }
-
-        scaffold_rows
-            .filter { it[8] == 0 }                          // non-ignored units only
-            .map { tuple(it[0], it[1], it[2], it[5]) }      // ID, path, scaffold, topology
-            .combine(unit_opts, by: 0)                      // + opts, linear_complete
-            .map { id, path, scaffold, topology, annotate_opts, curate_opts, orf_opts, linear_complete ->
-                def partial = (topology == 'circular' || (linear_complete as Integer) == 1) ? 'no' : 'yes'
-                tuple(id, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts)
-            }
-            .sqlInsert(statement: 'INSERT OR REPLACE INTO annotate (ID, path, scaffold, topology, partial, annotate_opts, curate_opts, orf_opts, annotate_switch, annotate_lock, reviewed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, "no")', db: 'sqlite')
+            .sqlInsert(statement: params.sqlWriteAssemble, db: 'sqlite', batchSize: 1)
 
         // Single-path multi-scaffold samples eligible for scaffold joining,
         // carrying the per-sample join_scaffolds toggle. Built once here so the
@@ -681,10 +579,12 @@ workflow ASSEMBLE {
         // Auto samples never join before the pick.
         pass_ch.join_meta
             .filter { id, n_paths, n_scaffolds, status, fasta, opts, assembler ->
-                (status == '4' || status == '2') && n_paths == 1 && n_scaffolds > 1 && assembler != 'Auto' }
+                (status == '4' || status == '2') && joinable(n_paths, n_scaffolds, assembler) }
             .map    { id, n_paths, n_scaffolds, status, fasta, opts, assembler ->
                 tuple(id, fasta, opts, status) }
             .join(join_lookup)
+            .join(recorded)                 // only samples whose rows are saved
+            .map { row -> row[0..4] }
             .set { join_eligible_meta }
 
     emit:
@@ -694,20 +594,18 @@ workflow ASSEMBLE {
         //           coverageStats.csv get populated for ANNOTATE.
         //   blast - status=4 only (excludes no_blast and failed assemblies).
         //           Auto samples: one item per usable member instead (AutoFull).
-        cov   = pass_ch.downstream
-                    .filter { raw, status -> (status == '4' || status == '2') && raw[7] != 'Auto' }
+        // Both are released only once the sample's rows are committed: every
+        // later write to them sits downstream of here.
+        cov   = saved_asm
+                    .filter { raw, status -> raw[7] != 'Auto' }
                     .map    { raw, status -> raw }
-                    .mix(pass_ch.downstream
-                        .filter { raw, status -> (status == '4' || status == '2') && raw[7] == 'Auto' }
+                    .mix(saved_asm
+                        .filter { raw, status -> raw[7] == 'Auto' }
                         .map    { raw, status -> tuple(raw[0]) }
                         .combine(member_ok, by: 0))
-        //           Released only once the sample's assemble row is committed
-        //           (recorded): every later state write sits downstream of here.
-        blast = pass_ch.downstream
+        blast = saved_asm
                     .filter { raw, status -> status == '4' }
-                    .map    { raw, status -> tuple(raw[0], raw) }
-                    .join(recorded)
-                    .map    { id, raw, done -> raw }
+                    .map    { raw, status -> raw }
         // Single-path multi-scaffold samples eligible for scaffold joining. The
         // mapping precompute runs for ALL eligible samples; the join_scaffolds
         // toggle (joined in here) only gates the automatic Path 0 BUILD downstream.
@@ -723,11 +621,16 @@ workflow ASSEMBLE {
         join_expected = join_eligible_meta
                     .filter { id, fasta, opts, status, join_scaffolds -> status == '4' }
                     .map    { id, fasta, opts, status, join_scaffolds -> id }
+        // tuple(id, in join_expected) for every sample sent to the search, so
+        // the reference fetch need not wait for the end of the stage to learn
+        // a sample is not expected at the join
+        join_flag = pass_ch.join_meta
+                    .filter { id, n_paths, n_scaffolds, status, fasta, opts, assembler -> status == '4' }
+                    .map    { id, n_paths, n_scaffolds, status, fasta, opts, assembler ->
+                        tuple(id, joinable(n_paths, n_scaffolds, assembler)) }
         // Join-only redo requests, for SCAFFOLD_JOIN to resolve against the
         // published outputs of the run that assembled the sample.
         // tuple(id, assemble_opts, join_scaffolds, blast_accession, paths)
         join_redo = join_redo_ch
-        // Signal: this run's assemblies rows are committed.
-        rows_done
 
 }

@@ -87,7 +87,7 @@ files_on_disk_server <- function(id, sample, hide = reactive(character(0))) {
       root <- file.path(dir_out(), sample(), "assemble")
       tagList(
         p(class = "text-muted mp-help-text",
-          "Everything the assembly step saved for this sample. Tick files to download them."),
+          "Files the assembly step saved for this sample. Tick files to download them. Files in subfolders are not listed; open the folder to see them."),
         lapply(unique(d$folder), function(s) {
           pth <- normalizePath(file.path(root, s), mustWork = FALSE)
           div(

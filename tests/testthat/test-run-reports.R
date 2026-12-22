@@ -412,6 +412,64 @@ test_that("a task that ends cleanly without its results is labelled as a likely 
   expect_match(t$cause, "time limit")
 })
 
+test_that("a scheduler is blamed only for its own jobs, and a task index is not a sample", {
+  d <- withr::local_tempdir()
+  log <- file.path(d, "x.nextflow.log")
+  wd <- file.path(d, "wd")
+  dir.create(wd)
+  writeLines("Failed to connect to eutils.ncbi.nlm.nih.gov", file.path(wd, ".command.err"))
+  facts <- function(job, workdir, tag = "2", ids = NULL) {
+    writeLines(c(
+      paste0("Dec-22 00:54:03.100 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[",
+             job, "id: 2; name: WF1:BLAST_REF_FETCH:blast_ref_fetch (", tag, "); status: COMPLETED; exit: 0; error: -; workDir: ",
+             workdir, "]"),
+      paste0("Dec-22 00:54:03.118 [TaskFinalizer-1] INFO  nextflow.processor.TaskProcessor - [a7/430bae] NOTE: Missing output file(s) `ref_*` expected by process `WF1:BLAST_REF_FETCH:blast_ref_fetch (",
+             tag, ")` -- Error is ignored")), log)
+    nf_log_facts(log, ids)$tasks
+  }
+  none <- file.path(d, "gone")
+  local <- facts("", none)
+  expect_equal(local$cause, "the tool ended without writing its results")
+  expect_equal(local$sample, "-")
+  expect_match(facts("jobId: 7; ", none)$cause, "time limit")
+  # a job that says what went wrong was not cut off
+  expect_equal(facts("jobId: 7; ", wd)$cause, "the tool ended without writing its results")
+  expect_equal(facts("", none, "S1", "S1")$sample, "S1")
+  expect_equal(facts("", none, "2", c("S1", "2"))$sample, "2")
+})
+
+test_that("a failed R task shows its error, not 'Execution halted'", {
+  d <- withr::local_tempdir()
+  err <- function(...) { writeLines(c(...), file.path(d, ".command.err")); task_err_tail(d) }
+  expect_equal(err("Loading", "Error in f(x) : ", "  unused argument (cmd = \"y\")", "Calls: <Anonymous> -> g",
+                   "Execution halted"), "Error in f(x) : unused argument (cmd = \"y\")")
+  expect_equal(err("Error in `dplyr::filter()`:", "i In argument: `type`.", "Caused by error:",
+                   "! object 'type' not found", "Backtrace:", "  1. a::b()", "Warning message:", "In h() : odd",
+                   "Execution halted"),
+               "Error in `dplyr::filter()`: i In argument: `type`. Caused by error: ! object 'type' not found")
+  # an earlier, handled error is not the one that ended the task
+  expect_equal(err("Error: first", "went on", "Error: no seed reads found", "Execution halted"), "Error: no seed reads found")
+  expect_equal(err("stopped here", "Execution halted"), "stopped here")
+  expect_equal(err("Execution halted"), "Execution halted")
+  expect_equal(err("Error: old", "tool gave up"), "tool gave up")
+  expect_lt(nchar(err(paste("Error:", strrep("x", 2000)), "Execution halted")), 510)
+  # any other last line is cut the same way
+  expect_equal(err(strrep("x", 2000)), paste0(strrep("x", 500), "..."))
+})
+
+test_that("samples that only had a queued search cleared are not counted", {
+  d <- withr::local_tempdir()
+  log <- file.path(d, "x.nextflow.log")
+  sub <- function(p) paste0("Dec-22 02:05:02.763 [Task submitter] INFO  nextflow.Session - [c8/6e3ca4] Submitted process > WF1:", p)
+  writeLines(c(sub("BLAST_REDO:redo_db (DONE1)"), sub("BLAST_REDO:redo_db (S1)"), sub("BLAST_REDO:redo_db (S2)"),
+    sub("BLAST_GENBANK:blast_genbank (S1.1)"),
+    "Dec-22 02:09:08.708 [main] INFO  nextflow.Nextflow - Searched GenBank again: S1, S2"), log)
+  f <- nf_log_facts(log)
+  # S2's search was stopped before its first task
+  expect_equal(f$samples, c("S1", "S2"))
+  expect_equal(f$searched, c("S1", "S2"))
+})
+
 test_that("the Hydra template asks for the medium queues", {
   txt <- readLines(system.file("config.NMNH_Hydra", package = "MitoPilot"))
   opts <- grep("-l mres=${opts.memory", txt, fixed = TRUE, value = TRUE)
@@ -458,6 +516,10 @@ test_that("run_join_samples lists joined samples with their note's first line an
 test_that("a crashed join reads join_notes in the failed samples", {
   con <- join_db()
   expect_match(run_failed_samples(con, "assemble", 100, 500)$note, "no outcome file")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES
+    ('CRASH', 3, '[blast] BLAST produced no output.', 'Not joined: this sample has no GenBank reference.', 200)")
+  f <- run_failed_samples(con, "assemble", 100, 500)
+  expect_equal(f$note[f$ID == "CRASH"], "[blast] BLAST produced no output.")
 })
 
 test_that("run report has Joined and Not joined sections only when needed", {
@@ -516,12 +578,6 @@ test_that("run report has a No GenBank reference section only when needed", {
   expect_equal(r$meta$result, "finished")
 })
 
-nf_sql <- function(file, name) {
-  x <- paste(readLines(file.path(test_path("..", "..", "inst", "nextflow", "modules"), file)), collapse = "\n")
-  m <- regmatches(x, regexec(paste0("params\\.", name, "\\s*=\\s*((?:'[^'\n]*'\\s*\\+?\\s*\n?\\s*)+)"), x, perl = TRUE))[[1]][2]
-  paste(vapply(regmatches(m, gregexpr("'[^'\n]*'", m))[[1]], function(s) substr(s, 2, nchar(s) - 1), ""), collapse = "")
-}
-
 test_that("an assemble write clears a stale join note; a later join note stays", {
   for (f in c("assemble_workflow.nf", "coverage_userAsmb_workflow.nf")) {
     w <- nf_sql(f, "sqlWriteAssemble")
@@ -529,7 +585,7 @@ test_that("an assemble write clears a stale join note; a later join note stays",
     con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
     DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, paths INT, scaffolds INT, length INT, topology TEXT,
       assemble_switch INT, assemble_notes TEXT, time_stamp INT, poor_blast_ref TEXT, join_notes TEXT)")
-    DBI::dbExecute(con, "INSERT INTO assemble (ID, join_notes) VALUES ('A', 'Old join note.'), ('B', 'Old join note.')")
+    DBI::dbExecute(con, "INSERT INTO assemble (ID, assemble_switch, join_notes) VALUES ('A', 1, 'Old join note.'), ('B', 4, 'Old join note.')")
     DBI::dbExecute(con, w, params = list(NA, NA, NA, NA, 3L, "Insufficient sequencing depth", 100L, "A"))
     DBI::dbExecute(con, w, params = list(1L, 3L, 9000L, "linear", 4L, "", 100L, "B"))
     r <- DBI::dbGetQuery(con, "SELECT * FROM assemble ORDER BY ID")
@@ -545,4 +601,97 @@ test_that("a declined sample whose note starts with a blank line is still listed
   con <- join_db()
   DBI::dbExecute(con, "UPDATE assemble SET join_notes = '\nNot joined: reason' WHERE ID = 'DEC'")
   expect_equal(run_join_samples(con, 100, 500)$left$note, "Not joined: reason")
+})
+
+# The clean fixture log with the end-of-run line of a Search GenBank again run
+search_log <- function(d, line = "Searched GenBank again: S1, S2, S3") {
+  log <- file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log")
+  x <- readLines(log)
+  bye <- grep("Execution complete -- Goodbye", x)[1]
+  stamp <- substr(x[bye], 1, 19)
+  writeLines(append(x, paste0(stamp, " [main] INFO  nextflow.Nextflow - ", line), after = bye - 1L), log)
+  log
+}
+
+search_db <- function(d, start) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(d, ".sqlite"))
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INT, assemble_notes TEXT,
+    join_notes TEXT, time_stamp INT, blast_accession TEXT, blast_species TEXT, poor_blast_ref TEXT, blast_lineage TEXT)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INT, scaffold INT, ignore INT)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES
+    ('S1', 2, NULL, NULL, ?, 'MN1', 'Danio rerio voucher USNM:FISH:1 mitochondrion, complete genome', 'good', NULL),
+    ('S2', 2, '[blast] No GenBank reference: BLAST found no match in GenBank for any of this sample''s contigs. More.', NULL, ?, NULL, NULL, NULL, NULL),
+    ('S3', 3, '[blast] BLAST produced no output. More.', NULL, ?, NULL, NULL, 'failed', NULL)",
+    params = list(start + 2, start + 2, start + 2))
+  con
+}
+
+test_that("nf_log_facts reads the samples searched again from the end-of-run line", {
+  d <- local_runs_project(c(assemble_2026 = "clean"))
+  expect_equal(nf_log_facts(file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log"))$searched,
+               character(0))
+  expect_equal(nf_log_facts(search_log(d))$searched, c("S1", "S2", "S3"))
+})
+
+test_that("run_search_samples gives each searched sample's result", {
+  d <- withr::local_tempdir()
+  con <- search_db(d, 100)
+  withr::defer(DBI::dbDisconnect(con))
+  s <- run_search_samples(con, c("S1", "S2", "S3"))
+  expect_equal(s$ID, c("S1", "S2", "S3"))
+  expect_equal(s$note, c("GenBank reference MN1 (Danio rerio)", "no GenBank reference", "Failed; see Failed samples"))
+  expect_equal(nrow(run_search_samples(con, character(0))), 0L)
+  expect_equal(nrow(run_search_samples(NULL, "S1")), 0L)
+})
+
+test_that("a searched sample whose reference download failed is reported as in No GenBank reference", {
+  d <- withr::local_tempdir()
+  con <- search_db(d, 100)
+  withr::defer(DBI::dbDisconnect(con))
+  DBI::dbExecute(con, "UPDATE assemble SET assemble_switch = 4 WHERE ID = 'S1'")
+  DBI::dbExecute(con, nf_sql("blast_ref_fetch_workflow.nf", "sqlWriteBlastRefFetchFailed"),
+                 params = list(nf_sql("blast_ref_fetch_workflow.nf", "refFetchFailedMsg"), "MN1", "S1"))
+  why <- "BLAST matched MN1, but its sequence could not be downloaded from NCBI."
+  expect_equal(run_search_samples(con, "S1")$note, paste("no GenBank reference:", why))
+  n <- run_noref_samples(con, 100, 500)
+  expect_equal(n$note[n$ID == "S1"], why)
+  expect_equal(DBI::dbGetQuery(con, "SELECT blast_accession FROM assemble WHERE ID = 'S1'")[[1]], "MN1")
+})
+
+test_that("gb_species shortens a GenBank title to the species", {
+  expect_equal(
+    gb_species(c("Xyrichtys novacula voucher USNM:FISH:454742 mitochondrion, complete genome",
+                 "Meles leucurus amurensis isolate Meles_leucurus_KOR001 mitochondrion, complete genome",
+                 "Ovis orientalis breed Asian mouflon mitochondrion, complete genome",
+                 "Danio rerio", NA)),
+    c("Xyrichtys novacula", "Meles leucurus amurensis", "Ovis orientalis", "Danio rerio", NA))
+})
+
+test_that("run report has a Searched GenBank again section only when the log names samples", {
+  d <- local_runs_project(c(assemble_2026 = "clean"))
+  log <- file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log")
+  start <- as.numeric(nf_log_facts(log)$started)
+  con <- search_db(d, start)
+  withr::defer(DBI::dbDisconnect(con))
+  expect_false(grepl("Searched GenBank again", run_report(d, log, con = con)$text, fixed = TRUE))
+  r <- run_report(d, search_log(d, "Searched GenBank again: S1, S2"), con = con)
+  expect_match(r$text, paste0("\nSearched GenBank again (sample | result):\n",
+                              "S1 | GenBank reference MN1 (Danio rerio)\nS2 | no GenBank reference"), fixed = TRUE)
+  expect_match(r$text, "No GenBank reference (sample | reason):\nS2 |", fixed = TRUE)
+})
+
+test_that("a join-only redo stamped with the run's time and joined is listed under Joined into a scaffold", {
+  d <- local_runs_project(c(assemble_2026 = "clean"))
+  log <- file.path(run_dir(d, "nextflow"), "assemble_2026.nextflow.log")
+  start <- as.numeric(nf_log_facts(log)$started)
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(d, ".sqlite"))
+  withr::defer(DBI::dbDisconnect(con))
+  DBI::dbExecute(con, "CREATE TABLE assemble (ID TEXT, assemble_switch INT, assemble_notes TEXT,
+    join_notes TEXT, time_stamp INT)")
+  DBI::dbExecute(con, "CREATE TABLE assemblies (ID TEXT, path INT, scaffold INT, ignore INT)")
+  DBI::dbExecute(con, "INSERT INTO assemble VALUES ('REDO', 2, NULL, 'Joined 2 contigs in this order: 1, 2.', 50)")
+  DBI::dbExecute(con, "INSERT INTO assemblies VALUES ('REDO', 0, 0, 0), ('REDO', 1, 1, 1), ('REDO', 1, 2, 1)")
+  DBI::dbExecute(con, nf_sql("blast_redo_workflow.nf", "sqlRedoStamp"), params = list(start + 2, "REDO"))
+  expect_match(run_report(d, log, con = con)$text,
+               "Joined into a scaffold (sample | note):\nREDO | Joined 2 contigs in this order: 1, 2.", fixed = TRUE)
 })

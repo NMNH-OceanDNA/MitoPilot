@@ -798,7 +798,12 @@ annotations_details_server <- function(id, rv, table_id = NULL) {
       keys <- unit_key(o); cur <- unit_key(u); i <- match(cur, keys)
       req(!is.na(i))
       multi <- any(duplicated(o$ID))
-      labels <- if (multi) paste0(o$ID, " (", unit_path_shown(session$userData$con, o$ID, as.numeric(o$path)), ".", o$scaffold, ")") else o$ID
+      labels <- if (multi) {
+        p <- unit_path_label(session$userData$con, o$ID, as.numeric(o$path))
+        paste0(o$ID, " (", ifelse(o$path == "0", p, paste0(p, ".", o$scaffold)), ")")
+      } else {
+        o$ID
+      }
       arrow <- function(id, dir, off, title) {
         b <- actionButton(ns(id), NULL, icon = icon(paste0("chevron-", dir)), class = "btn-sm", title = title)
         if (off) shinyjs::disabled(b) else b

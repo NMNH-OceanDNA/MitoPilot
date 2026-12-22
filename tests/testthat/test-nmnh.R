@@ -208,7 +208,7 @@ test_that("export writes NMNH values and drops the empty modifier", {
     anticodon = NA_character_, partial_start = 0L, partial_stop = 0L, notes = NA_character_,
     refHits = "{}", warnings = NA_character_))
   DBI::dbWriteTable(con, "assemblies", data.frame(ID = "s1", path = 1L, scaffold = 1L, ignore = 0L,
-                                                  topology = "circular", sequence = sq))
+                                                  topology = "circular", sequence = sq, contig_hash = "00a1"))
   DBI::dbWriteTable(con, "export", data.frame(ID = "s1", path = 1L, scaffold = 1L,
                                               export_group = "g1", export_time_stamp = NA_integer_))
   DBI::dbWriteTable(con, "annotate", data.frame(annotate_lock = 1L, ID = "s1", path = 1L, scaffold = 1L, topology = "circular",

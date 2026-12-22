@@ -312,12 +312,15 @@ queued and joined again on the next update, using the GenBank reference and
 settings on record rather than the layout in the panel. The button then reads
 **Cancel queued pipeline join**. It is greyed out, with the reason below it,
 when the sample is locked, when **Automatically join contigs into a scaffold**
-is off for the sample's options, when the sample has no GenBank reference, or
-when its assembly files are not on disk.
+is off for the sample's options, when the sample has no GenBank reference, when
+its assembly files are not on disk, or when a GenBank search is queued for it
+(the search joins the contigs itself).
 
 A sample with no GenBank reference cannot be joined at all; the panel then
 says "No GenBank reference for this sample." (see
 [samples with no GenBank reference](#samples-with-no-genbank-reference)).
+To look for one without assembling the sample again, use **Search GenBank
+again** (see [searching GenBank again](#searching-genbank-again)).
 
 ## Reading a join note
 
@@ -476,7 +479,7 @@ is on):
 
 ```
 Not joined: this sample has no GenBank reference, which the join needs to put the contigs in order.
-The reason is in the sample's Notes. The contigs can be locked and annotated as they are.
+The reason is in the sample's Notes. The contigs can be locked and annotated as they are. Use Search GenBank again to look for a reference.
 ```
 
 Two notes mean the join step itself went wrong, and they mark the sample
@@ -506,9 +509,9 @@ annotated and validated on its own. A single-copy gene present once per
 molecule is therefore not mistaken for a duplicate, but genes that sit on the
 sample's other contigs are listed as **Missing** for that contig.
 
-**At export**, each contig becomes its own GenBank record. A sample with more
-than one record gets sequence IDs ending in the path and contig number, such as
-`ID_p1_c1` and `ID_p1_c2`, and export asks you to confirm before writing them;
+**At export**, each contig becomes its own GenBank record, named with the sample
+ID and the contig hash, such as `S1_3f9a` and `S1_c07e`. For a sample with more
+than one record, export asks you to confirm before writing them;
 see [exporting](#exporting). GenBank accepts several sequences under one
 BioSample.
 
@@ -564,11 +567,11 @@ a sample ends at **Success**, and its **Notes** say which happened, after the
 tag `[blast]` or `[ref]`:
 
 ```
-[blast] No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter.
+[blast] No GenBank reference: BLAST found no match in GenBank for any of this sample's contigs. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. If a match was expected, check this sample's BLAST options, such as the taxon filter. To search again without assembling again, use Search GenBank again.
 ```
 
 ```
-[ref] No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected.
+[ref] No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected. To try the download again, use Search GenBank again; the assembly is kept.
 ```
 
 The contigs are kept and can be locked and annotated as they are. They cannot
@@ -576,9 +579,114 @@ be joined, neither by the pipeline nor by hand, because the join needs a
 reference to put them in order. The run report lists these samples under
 **No GenBank reference**, so a batch hit by an NCBI outage is easy to spot. A
 BLAST search that crashed is different: it marks the sample **Failed**, with a
-note starting "[blast] BLAST produced no output."
+note starting "[blast] BLAST produced no output." and ending "To retry, use
+Search GenBank again; the assembly is kept."
 
-<!-- SEARCH GENBANK AGAIN: passage to add -->
+### Searching GenBank again
+
+**Search GenBank again** retries the search for a finished sample without
+assembling it again. On the next update, the pipeline searches GenBank again
+for the sample's contigs and downloads the best match as its GenBank reference.
+If the assembly is one path in several contigs and **Automatically join contigs
+into a scaffold** is on, it then joins them using that reference. Nothing is
+assembled again: your contigs, edits, and ignore choices are kept. Setting the
+sample to **Ready to run** instead runs its whole assembly step again, which
+undoes your edits and ignore choices.
+
+A sample that has a scaffold, or is joined into one, is the exception. Deleting
+its old scaffold brings back all of its contigs, including ones you had ignored.
+A scaffold the pipeline builds is made from the contigs as they were first
+assembled, so it does not carry edits you made in the app, and it can use
+contigs you had ignored.
+
+A consensus keeps the GenBank reference it had when it was built. To use the new
+one, build the consensus again after the search.
+
+There are two ways to ask for it:
+
+- **One sample**: in the sample's **Details**, the line above the contig table
+  shows its reference ("GenBank reference: MN123456 (Danio rerio)" or "No
+  GenBank reference.") and a **Search GenBank again** button. Once the search
+  is queued, the line reads "GenBank search queued. It runs on the next
+  update." and the button becomes **Cancel GenBank search**.
+- **Several samples**: select them in the Assemble table and click **Search
+  GenBank again** in the toolbar. The confirm window lists the samples that
+  will not be queued and why; when none can be, a "Nothing to search" message
+  lists the reasons instead. Samples already queued are left as they are.
+
+<!-- FIGURE PENDING: the Assembly details window with the GenBank reference line and the Search GenBank again button above the contig table -->
+
+Before anything is queued, a confirm window says what will happen:
+
+- When the search starts, the sample's current GenBank reference is cleared,
+  including one you chose by hand. If nothing is found, the sample is left with
+  no reference.
+- A scaffold the sample already has is deleted when you confirm, because it
+  was built on the old reference; the window is shown as a warning first. With
+  the automatic join on, the pipeline builds a new scaffold from the new
+  reference if it can. The contigs stay separate when no reference is found,
+  when they match different references, or when the size of a gap between them
+  cannot be estimated. With the automatic join off, build a new scaffold by hand
+  after the search. Cancelling the search does not bring the scaffold back.
+- A queued **Redo join in pipeline** is cancelled; the search joins the
+  contigs itself.
+- A sample that was annotated before should be annotated again after the
+  search.
+
+<!-- FIGURE PENDING: the Search GenBank again confirm window for a sample with a scaffold, shown as a warning -->
+
+While a search is queued, the Assemble table shows a grey "GenBank search
+queued" tag beside the sample, which keeps its state until the run starts. The
+Update window counts these samples, for example "2 of these only search
+GenBank again; nothing is assembled again for them.", so a project whose only
+work is a search can still be updated. To cancel one search, use **Cancel
+GenBank search** in its **Details**; locking a sample also cancels its queued
+search. Building a scaffold or a consensus by hand locks the sample, so it
+cancels a queued search or a queued **Redo join in pipeline** too.
+
+The button is greyed out, with the reason below it, when the sample is locked,
+is not finished (only samples at **Success** or **Failed** can search again),
+has no contigs, has no assembly files on disk, has BLAST turned off in its
+BLAST options, has no contig that reaches the minimum assembly length, or is a
+multi-method sample with no result picked yet. It is also greyed out when the
+sample's last search was cut off partway; that search runs again on the next
+update.
+
+The result is written as in a normal run: a new GenBank reference, a
+"No GenBank reference" note, or, when the search crashes, **Failed** with its
+note. The run report lists the searched samples in their own section, as well as
+in any other section that fits:
+
+```
+Searched GenBank again (sample | result):
+S1 | GenBank reference MN123456 (Danio rerio)
+S2 | no GenBank reference
+S3 | Failed; see Failed samples
+S4 | no GenBank reference: BLAST matched MN654321, but its sequence could not be downloaded from NCBI.
+```
+
+If a run ends before a sample's search finishes, the next update searches for
+that sample again, without assembling it again. What you see until then depends
+on how the run ended:
+
+- **Nextflow could shut down**, after **Stop / Interrupt** in the Update window,
+  an error, or Ctrl-C in a terminal: the sample is marked **Failed** and queued
+  again, with the note "[blast] The GenBank search was stopped before it
+  finished, so this sample has no GenBank reference. It is queued again and runs
+  on the next update." The run report lists it with the other searched samples.
+- **The run was cut off**, because the Update window or the app was closed during
+  the run, Nextflow or the computer crashed, or the run was still going 30
+  seconds after **Stop / Interrupt**: the sample stays **In progress**, and its
+  **Details** say "The last GenBank search for this sample was stopped before it
+  finished. It runs again on the next update." That run's report has no section
+  for searched samples.
+- **The sample's search had not started yet**: the sample keeps its state and
+  its GenBank reference, and stays queued.
+
+Saving new BLAST options for a sample still sets it to **Ready to run**, so the
+next update assembles it again. To use new options without assembling again,
+save them, set the sample's state back to **Success** or **Failed** with
+**State** in the Assemble toolbar, then use **Search GenBank again**.
 
 ## Reducing read depth
 
@@ -661,11 +769,19 @@ If the slow search also finds nothing, check these, in order:
 Export behaves differently for the two cases, matching the biology.
 
 **Multiple contigs export as separate records.** A sample contributing more
-than one contig produces one GenBank record per contig. To keep SeqIDs unique
-within a submission, MitoPilot adds a suffix `ID_p<path>_c<contig>` (a
-sample with one sequence keeps its plain `ID`). Earlier versions of MitoPilot
-wrote `_s<n>` in place of `_c<n>`, so a record already submitted under the old
-name will not match a new export by name. Because a sample split across contigs
+than one contig produces one GenBank record per contig. Every record, also that
+of a sample with one contig, is named `<ID>_<contig hash>`. The contig hash is a
+short code made from the assembled sequence. It stays the same when you edit the
+contig or change its export group. Assembling the sample again with the same
+result gives the same hash, except in the rare case that two contigs of one
+result start with the same 4 characters, where one gets a longer hash. In a
+project made with an earlier version of MitoPilot, the hashes come from the
+sequences stored when you upgraded it. Annotation may have rotated or flipped
+those, so assembling such a sample again can change its hash once. Find it in the **Contig hash** column of the Annotate and
+Export tables and in the assembly details window. Earlier versions of MitoPilot
+used the plain `ID`, or added the path and contig numbers (`_p<path>_s<n>`), so
+a record already submitted under an old name will not match a new export by
+name. Because a sample split across contigs
 *could* instead be one fragmented genome, export asks you to confirm.
 
 **Multiple paths cannot be exported.** Exporting every path would submit several

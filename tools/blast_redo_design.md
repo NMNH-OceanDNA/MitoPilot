@@ -11,7 +11,7 @@ place: a sample with contigs whose search finds no hit, or whose reference
 download fails, ends at Success with a note; a crashed BLAST task stays Failed;
 a fragmented sample with no reference is left unjoined at Success with a join
 note; the run report gains a "No GenBank reference" section; the reference
-download step (`blast_ref_fetch`) is never cached. This design reuses every one
+download step (`blast_ref_fetch`) caches only a good download. This design reuses every one
 of those writes unchanged.
 
 ## Intent
@@ -101,28 +101,32 @@ sample at a time in the details window, or by locking.
 Title: **Search GenBank again** (one sample) or **Search GenBank again for 12
 samples**. Action button: "Search GenBank again"; the other button: "Cancel".
 Shown as a warning (danger style) when a scaffold will be deleted or a
-hand-chosen reference may be replaced.
+hand-chosen reference will be cleared.
 
 One sample, always:
 
 > On the next update, the pipeline searches GenBank again for the contigs of
 > S1 and downloads the best match as its GenBank reference. If the assembly is
-> in several contigs, it then joins them using that reference. Nothing is
-> assembled again: your contigs, edits, and ignore choices are kept.
+> in several contigs and joining is on, it then joins them using that reference.
+> Nothing is assembled again: your contigs, edits, and ignore choices are kept, unless the
+> sample has a scaffold or is joined into one.
 >
 > When the search starts, the sample's current GenBank reference (MN123456) is
 > cleared. If nothing is found, the sample is left with no reference.
 
-("(MN123456)" is left out when there is none.) Then, only when they apply:
+("(MN123456)" is left out when there is none, or when its download failed.) Then, only when they apply:
 
 - Hand-chosen reference: "You chose MN123456 as this sample's reference by
-  hand. If the search finds a match, the best match replaces it."
-- Scaffold, joining on: "This sample has a scaffold. It is deleted now, and
-  the pipeline builds a new one from the new GenBank reference. If no reference
-  is found, or the contigs cannot be joined, they stay separate. Cancelling the
+  hand. It is cleared when the search starts, even if nothing is found."
+  (Several: "You chose MN1 and MN2 as this sample's references by hand. They are
+  cleared when the search starts, even if nothing is found.")
+- Scaffold, joining on: "This sample has a scaffold. It is deleted now, which
+  brings back all of its contigs, including ones you had ignored. The pipeline
+  builds a new one from the new GenBank reference. If no reference is found, or the contigs cannot be joined, they stay separate. Cancelling the
   search does not bring the scaffold back."
 - Scaffold, joining off: "This sample has a scaffold. It is deleted now,
-  because it was built on the current GenBank reference. Joining is turned off
+  because it was built on the current GenBank reference. This brings back all of
+  its contigs, including ones you had ignored. Joining is turned off
   in this sample's assembly settings, so build a new scaffold by hand after the
   search. Cancelling the search does not bring the scaffold back."
 - Join queued: "The queued pipeline join is cancelled; the search joins the
@@ -134,19 +138,21 @@ Several samples, always:
 
 > On the next update, the pipeline searches GenBank again for the contigs of
 > 12 samples and downloads each best match as the sample's GenBank reference.
-> Samples whose assembly is in several contigs are then joined using that
-> reference. Nothing is assembled again: contigs, edits, and ignore choices
-> are kept.
+> Samples whose assembly is in several contigs, and that have joining on, are
+> then joined using that reference. Nothing is assembled again: contigs, edits, and ignore choices
+> are kept, unless a sample has a scaffold or is joined into one.
 >
 > When the search starts, each sample's current GenBank reference is cleared.
 > A sample with no match is left with no reference.
 
 Then, only when they apply (IDs listed after each, comma-separated):
 
-- "2 samples have a GenBank reference chosen by hand. The best match replaces
-  it: S4, S9."
-- "3 samples have a scaffold. These scaffolds are deleted now. Where joining is
-  on, the pipeline builds new ones; where it is off, build them again by hand
+- "2 samples have a GenBank reference chosen by hand. These are cleared when the
+  search starts, even if nothing is found: S4, S9."
+- "3 samples have a scaffold. These scaffolds are deleted now, which brings back
+  all of their contigs, including ones you had ignored. Where joining is on, the
+  pipeline builds new ones if it can; otherwise the contigs stay separate. Where
+  it is off, build them again by hand
   after the search. Cancelling the search does not bring them back: S2, S5,
   S7."
 - "1 sample had a queued pipeline join; it is cancelled, and the search joins
@@ -181,7 +187,9 @@ Checked in this order; the first that applies is shown.
   progress like any other.
 - Update window: under the title "Assemble: updating 5 samples", the line
   "2 of these only search GenBank again; nothing is assembled again for them."
-  (or "All of these only search GenBank again; ..." when all are). The
+  (or "All of these only search GenBank again; ..." when all are, and "This only
+  searches GenBank again; nothing is assembled again for it." when it is the only
+  sample). The
   launch gate counts queued searches, so a project whose only work is a search
   does not report "nothing to update".
 - Lock: the lock toast adds "A queued GenBank search was cancelled for 2
@@ -200,7 +208,7 @@ Only the retry sentence of existing notes changes; the new notes are new.
   'Ready to Assemble' (State button) and re-run the pipeline." becomes "To
   retry, use Search GenBank again; the assembly is kept."
 - Not joined for lack of a reference (no-reference change, join note): append
-  "Use Search GenBank again to look for one."
+  "Use Search GenBank again to look for a reference."
 - New, search interrupted: "[blast] The GenBank search was stopped before it
   finished, so this sample has no GenBank reference. It is queued again and
   runs on the next update."
@@ -294,10 +302,13 @@ A new module `inst/nextflow/modules/blast_redo_workflow.nf`, workflow
    - `assemble`: state 4, flag 2, `time_stamp` = this run, reference fields
      cleared (`blast_accession`, `blast_accession_auto`, `blast_species`,
      `blast_pident`, `blast_qcovs`, `blast_evalue`, `blast_lineage`,
-     `poor_blast_ref`), `[blast]` and `[ref]` note segments stripped; guarded on
+     `poor_blast_ref`, `join_notes`), `[blast]` and `[ref]` note segments stripped; guarded on
      unlocked and (flag 1 at 2 or 3, or flag 2 at 4);
-   - `assemblies`: `blast_lineage = NULL` on path > 0 rows (hits are
-     overwritten by the search; lineage of a contig that now has no hit is not).
+   - `assemblies`: every `blast_*` column (`blast_accession`, `blast_species`,
+     `blast_pident`, `blast_qcovs`, `blast_evalue`, `blast_lineage`) NULL on
+     path > 0 rows, so a stopped or crashed search leaves no earlier hit for
+     annotation or export to use; path 0 keeps the hit it inherited;
+   - `blast_ref_candidates` and `blast_ref_override`: the sample's rows deleted.
    It emits the ID only when the guarded update changed one row, so a sample
    the user locked or reset after launch drops out cleanly.
 5. Started samples are mixed into the normal route: BLAST_GENBANK's input; for
@@ -326,8 +337,14 @@ download good (2), no hit (2 with note), download failed (2 with note), crash
   used for multi-method members, `blast_genbank_workflow.nf` ~184-192), so the
   task hash is new every run. The base copy that the result parser reads stays
   where it is. Ordinary samples are unchanged (no new cache misses).
-- Download: never cached (no-reference change). Stamp and join tasks take the
-  fresh download's files, so they rerun too.
+- Download: a good download is cached, a failed one runs again on the next run
+  or search. The task's cache key is this run's time stamp for a redo or a top
+  hit with no stored copy, else the time the copy was first stored plus the last
+  run whose download gave the sample nothing. A download that gives nothing is a
+  normal, empty result (exit 0), not a failed task. Stamp and join tasks take
+  the fresh download's files, so they rerun too.
+- A sample left without a reference gets its "Not joined" note in the same
+  per-sample transaction as its search or reference rows, before its Success.
 - Start step: `cache false`.
 
 ### Killed runs
@@ -347,6 +364,13 @@ download good (2), no hit (2 with note), download failed (2 with note), crash
 - Hard kill (onComplete never runs): the sample stays at 4 with flag 2; the
   gates keep it from being assembled; the next run's BLAST_REDO picks it up as
   a search; the details window shows the "interrupted" message meanwhile.
+- Stop / Interrupt in the Update window sends SIGTERM, so onComplete runs; the
+  run is killed only if still alive after 30 s. Closing the window or the
+  session is a hard kill.
+- The start step also deletes the sample's `blast_ref_override` rows (references
+  chosen by hand); queueing, cancelling, and refusals keep them.
+- Building a scaffold or consensus by hand locks the sample, so it cancels a
+  queued search, as locking does.
 - `OutputTidy.cleanStale` only cleans folders whose assembly task ran this run,
   so a searched sample's files are safe (checked, `lib/OutputTidy.groovy`).
 
@@ -358,6 +382,14 @@ download good (2), no hit (2 with note), download failed (2 with note), crash
 - `sqlInsert` operators commit in batches in no fixed order. The start write is
   therefore a committed JDBC transaction upstream of every write for that
   sample (the `record_assembly` idiom), not a `sqlInsert`.
+- An assembled sample is saved the same way (`record_assembly` in the reads
+  pipeline, `record_summary` for user assemblies): its old contig rows are
+  deleted, and its contigs, assemble row, and annotate rows written (for user
+  assemblies also the depth), in one transaction. The search, the depth, and the
+  join are released by it, and so is the "not joined" note: a sample whose save
+  fails keeps its queued state and is assembled again on the next update.
+  Searched-again and join-only samples never pass it.
+- A contig lineage that finds no contig row fails the sample's transaction.
 - Refusal, moot, and stamp writes are JDBC too (project rule), each a single
   statement on a sample no other writer touches in this run.
 - The end-of-run step runs after every operator has finished.

@@ -484,8 +484,7 @@ search results and the downloaded references.
 <strong>File names on disk.</strong> Inside a method's folder, file names carry
 an internal path number: each method counts in its own hundred, so the second
 method's first path is stored as 201 (<code>&lt;ID&gt;_assembly_201.fasta</code>).
-Every screen and every exported file shows the plain number (Path 1, and
-sequence IDs such as <code>&lt;ID&gt;_p1_c1</code>).
+Every screen and every exported file shows the plain number (Path 1).
 </div>
 
 ## Costs and limits

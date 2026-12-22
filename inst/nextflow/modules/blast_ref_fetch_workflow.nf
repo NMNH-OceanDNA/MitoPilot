@@ -1,6 +1,7 @@
 import groovy.json.JsonSlurper
 
 include {blast_ref_fetch; blast_ref_stamp} from './blast_ref_fetch.nf'
+include {joinNoRefWrite} from './scaffold_join_workflow.nf'
 
 // Strip BOTH [blast] and [ref] tagged segments from assemble_notes. Used on
 // the success path so stale failure messages from prior -resume attempts are
@@ -18,12 +19,12 @@ def stripBlastAndRefTagsSql() {
     ", '; ')"
 }
 
-params.refFetchFailedMsg = "No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected."
+params.refFetchFailedMsg = "No GenBank reference: BLAST matched <accession>, but its sequence could not be downloaded from NCBI. Without a reference, the contigs are not joined into a scaffold, and annotation skips the comparison with a reference and the orientation by a reference. The contigs are kept and can be locked and annotated as they are. A failed download is often a short NCBI outage; the run report lists every sample it affected. To try the download again, use Search GenBank again; the assembly is kept."
 
 params.sqlWriteBlastLineage = 'UPDATE assemble SET blast_lineage = ? WHERE ID = ?'
 // Per-scaffold lineage: keyed on (ID, path, scaffold). The scaffold->accession
-// map comes from BLAST_GENBANK in-memory, so we don't read the deferred-commit
-// assemblies.blast_accession column. Each scaffold gets the lineage of the ref
+// map comes from BLAST_GENBANK in-memory, not from assemblies.blast_accession,
+// which may not be saved yet. Each scaffold gets the lineage of the ref
 // fetched for ITS OWN accession (not the sample top hit), so multi-scaffold
 // samples with hits to different taxa keep distinct per-scaffold lineages.
 params.sqlWriteBlastLineageScaffold = 'UPDATE assemblies SET blast_lineage = ? WHERE ID = ? AND path = ? AND scaffold = ?'
@@ -32,11 +33,15 @@ params.sqlWriteBlastRef = '''INSERT OR REPLACE INTO blast_ref_annotations
     (accession, gene, type, pos1, pos2, direction, ref_length, partial_start, partial_stop, time_stamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
 
-params.sqlWriteRefSeq = '''INSERT OR REPLACE INTO blast_ref_sequences
-    (accession, sequence, ref_length, genetic_code, lineage, topology, time_stamp)
-    VALUES (?, ?, ?, ?, ?, ?, ?)'''
+// time_stamp is the run that first stored the reference: it keys the cached
+// download (BlastRefs.key), so a later write must not move it
+params.sqlWriteRefSeq = 'INSERT INTO blast_ref_sequences ' +
+    '(accession, sequence, ref_length, genetic_code, lineage, topology, time_stamp) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(accession) DO UPDATE SET sequence = excluded.sequence, ref_length = excluded.ref_length, ' +
+    'genetic_code = excluded.genetic_code, lineage = excluded.lineage, topology = excluded.topology'
 
-// Written when the top-hit ref fetch fails after all retries: Success with the
+// Written when the top-hit reference could not be downloaded: Success with the
 // [ref] note naming the accession (message, accession, ID bound), promoted from
 // 4 only. Guarded WHERE assemble_switch IN (3, 4) so a row the scaffold join
 // already set to 3 (coverage missing, either commit order) still gets the note.
@@ -72,63 +77,137 @@ def partialFlag(v) {
     return v?.isLong() ? v.toLong() : 0L
 }
 
+// One sample's reference rows in one transaction: sequences (sqlWriteRefSeq),
+// top-hit lineage (sqlWriteBlastLineage), contig lineages
+// (sqlWriteBlastLineageScaffold), and the join note of a sample left with no
+// reference. Emits the ID once committed.
+process write_ref_rows {
+
+    executor 'local'
+    cpus 1
+    memory 1.GB
+    maxForks 1
+    cache false
+    errorStrategy 'ignore'
+    tag "${row[0]}"
+
+    input:
+    val(row)        // [id, sequence rows, top lineage rows, contig lineage rows, no reference to join with]
+
+    output:
+    val(id)
+
+    exec:
+    id = row[0]
+    AutoPick.connect("${workflow.launchDir}/.sqlite".toString()).withCloseable { conn ->
+        AutoPick.exec(conn, 'PRAGMA busy_timeout=60000')
+        conn.autoCommit = false
+        try {
+            row[1].each { r -> AutoPick.exec(conn, params.sqlWriteRefSeq, r.collect { v -> v instanceof CharSequence ? v.toString() : v }) }
+            row[2].each { r -> AutoPick.exec(conn, params.sqlWriteBlastLineage, r.collect { v -> v instanceof CharSequence ? v.toString() : v }) }
+            row[3].each { r ->
+                def n = AutoPick.exec(conn, params.sqlWriteBlastLineageScaffold, r.collect { v -> v instanceof CharSequence ? v.toString() : v })
+                // the contig rows are saved before the search starts
+                if (n == 0) throw new RuntimeException("contig ${r[1]}.${r[2]}.${r[3]} is not in the project database")
+            }
+            if (row[4]) {
+                def w = joinNoRefWrite(id.toString())
+                AutoPick.exec(conn, w[0], w[1])
+            }
+            conn.commit()
+        } catch (Exception e) {
+            conn.rollback()
+            throw e
+        }
+    }
+}
+
 workflow BLAST_REF_FETCH {
     take:
         // input: tuple(id, blast_accession, blast_species, blast_evalue, opts_id, is_top)
         input
-        // scaffold_map: tuple(id, path, scaffold, accession) for every real scaffold hit
-        scaffold_map
-        // ref_batches: tuple(id, opts_id, [accessions]) - one per-sample fetch batch
+        // sample_scaffolds: tuple(id, [[path, scaffold, accession], ...]), every real
+        // scaffold hit of a sample, once all its paths are searched
+        sample_scaffolds
+        // ref_batches: tuple(id, opts_id, [accessions], top, fresh) - one per-sample fetch batch
         ref_batches
-        // withhold_ids: IDs whose state 2 promotion is owned by a later step (the
-        // scaffold join). They stay at 4 here so the join can report the real
-        // outcome. Pass channel.empty() when nothing follows the fetch.
-        withhold_ids
+        // join_flags: tuple(id, withheld) for every searched sample; withheld
+        // samples' state 2 promotion is owned by a later step (the scaffold
+        // join), so they stay at 4 here and the join reports the real outcome.
+        // A sample with no flag is promoted at the end of the stage. Pass
+        // channel.empty() when nothing follows the fetch.
+        join_flags
+        // hit_saved: IDs whose top hit is saved (BLAST_GENBANK)
+        hit_saved
 
     main:
-        // Track top-hit IDs entering the workflow so failures can be detected below
+        // Each sample's top hit, named in the note when its download fails
         input
             .filter { id, accession, species, evalue, opts_id, is_top -> is_top }
             .map    { id, accession, species, evalue, opts_id, is_top -> tuple(id, accession) }
             .set { all_top_ids }
 
-        // Per-sample reference fetch. ref_batches is (id, opts_id, [accessions]),
-        // streaming per sample from BLAST_GENBANK, so a sample's fetch starts as
-        // soon as ITS blast finishes and re-runs independently. Accessions are
-        // deduped WITHIN a sample; a reference shared by two samples is fetched
-        // once per sample (idempotent DB writes) - the trade for per-sample rerun.
+        // Per-sample reference fetch. ref_batches streams per sample from
+        // BLAST_GENBANK, so a sample's fetch starts as soon as ITS blast finishes
+        // and re-runs independently. Accessions are deduped WITHIN a sample; a
+        // reference shared by two samples is fetched once per sample (idempotent
+        // DB writes) - the trade for per-sample rerun.
         // Each task emits its per-accession ref_<accession>/ dirs, keyed by
         // (id, accession) so the stamp step fans back to the right sample.
-        // A reference whose download fails falls back to the copy already stored
-        // in the project. Looked up here, when the sample's BLAST is done, not at
-        // the start of the run.
+        // The cache key: this run's time stamp for Search GenBank again or when
+        // the top hit has no usable copy stored in the project (so a missed top
+        // hit is tried again), else the time that copy was stored (so an
+        // unchanged sample replays its download), plus the last run whose
+        // download gave this sample nothing (so that is not replayed).
         def db = "${workflow.launchDir}/.sqlite".toString()
         def stored_base = "${workflow.workDir}/stored_refs".toString()
+        def missed_base = "${workflow.workDir}/missed_refs".toString()
         ref_batches
-            .map { id, opts_id, accs -> tuple(id, opts_id, accs, BlastRefs.stored(db, accs, stored_base)) }
+            .map { id, opts_id, accs, top, fresh ->
+                tuple(id, opts_id, accs, fresh ?: BlastRefs.key(db, top, stored_base, params.ts.toString()) +
+                                               BlastRefs.missedIn(missed_base, id.toString())) }
             .set { fetch_batches }
+        blast_ref_fetch(fetch_batches).set { fetched_dirs }
 
-        blast_ref_fetch(fetch_batches)
-            .flatMap { id, opts_id, dirs ->
-                def list = (dirs == null) ? [] : ((dirs instanceof List) ? dirs : [dirs])
-                list.findAll { it != null }.collect { d ->
+        // A reference the download missed falls back to the copy already stored
+        // in the project (a crashed task's sample, once every fetch is done).
+        // Looked up here, not at the start of the run.
+        ref_batches
+            .map { id, opts_id, accs, _top, _fresh -> tuple(id, opts_id, accs) }
+            .join(fetched_dirs, remainder: true)
+            .map { id, opts_id, accs, dirs ->
+                def got = (dirs == null) ? [] : ((dirs instanceof List) ? dirs : [dirs])
+                if (!got) BlastRefs.missed(missed_base, id.toString(), params.ts.toString())
+                def list = BlastRefs.fill(db, accs, got, stored_base)
+                if (list.size() > got.size())
+                    log.info "[blast_ref_fetch] ${id}: download failed for " +
+                        list.drop(got.size()).collect { it.fileName.toString() - 'ref_' }.join(', ') +
+                        ", using the copy stored in the project"
+                tuple(id, list)
+            }
+            .set { sample_dirs }
+        sample_dirs
+            .flatMap { id, list ->
+                list.collect { d ->
                     def acc = d.name.replaceFirst(/^ref_/, '')
                     tuple(tuple(id, acc),
                           file("${d}/blast_ref_annotations.csv"),
                           file("${d}/blast_ref_sequence.txt"),
                           file("${d}/blast_ref_genetic_code.txt"),
-                          file("${d}/remote_blast_ref.json"))
+                          file("${d}/remote_blast_ref.json"),
+                          list.size())
                 }
             }
             .set { fetched }
-        // fetched: tuple([id, accession], csv_file, seq_file, gc_file, json_file)
+        // fetched: tuple([id, accession], csv_file, seq_file, gc_file, json_file, references of the sample)
+        fetched.map { key, csv, seq, gc, json, n -> tuple(key[0], n) }.unique().set { n_refs }
 
         // Join each sample's fetched files back to its per-(sample, accession) BLAST
         // metadata (species, evalue, is_top) for blast_ref_stamp.
         input
             .map { id, accession, species, evalue, opts_id, is_top ->
                 tuple(tuple(id, accession), species, evalue, opts_id, is_top) }
-            .combine(fetched, by: 0)
+            .combine(fetched.map { key, csv, seq, gc, json, n -> tuple(key, csv, seq, gc, json) }, by: 0)
             .map { key, species, evalue, opts_id, is_top, csv_file, seq_file, gc_file, json_file ->
                 tuple(key[0], key[1], species, evalue, opts_id, is_top, csv_file, seq_file, gc_file, json_file) }
             .set { stamp_input }
@@ -152,16 +231,12 @@ workflow BLAST_REF_FETCH {
             // times back to back and starves the other writers past busy_timeout.
             .sqlInsert(statement: params.sqlWriteBlastRef, db: 'sqlite', batchSize: 1000)
 
-        // Store reference nucleotide sequence + per-accession lineage (one row per
-        // accession; dedup by PK). Lineage is read from the same JSON the fetch
-        // wrote, so every candidate accession keeps its lineage for the app's
-        // "All BLAST Hits" view (not just the top / per-scaffold hits).
+        // Per reference: lineage, and its blast_ref_sequences row (sqlWriteRefSeq
+        // placeholders) when the download has a sequence. Every candidate
+        // accession keeps its lineage for the app's "All BLAST Hits" view.
         ref_out
             .map { id, accession, is_top, csv_file, seq_file, gc_file, json_file ->
                 def seq = seq_file.text.trim()
-                if (!seq) return null
-                def gc_str = gc_file.text.trim()
-                def gc = gc_str.isInteger() ? gc_str.toInteger() : 2
                 def lineage = null
                 def topology = null
                 try {
@@ -169,46 +244,64 @@ workflow BLAST_REF_FETCH {
                     lineage = j?.lineage ?: null
                     topology = j?.topology ?: null
                 } catch (ignored) { lineage = null; topology = null }
-                def ts = java.time.Instant.now().getEpochSecond()
-                tuple(accession, seq, seq.length() as Long, gc, lineage, topology, ts)
+                def gc_str = gc_file.text.trim()
+                def gc = gc_str.isInteger() ? gc_str.toInteger() : 2
+                tuple(id, accession, is_top, lineage,
+                      seq ? [accession, seq, seq.length() as Long, gc, lineage, topology, params.ts as Long] : null)
             }
-            .filter { it != null }
-            .sqlInsert(statement: params.sqlWriteRefSeq, db: 'sqlite')
+            .set { ref_info }
 
-        // Lineage: assemble (per-ID) row gets the top-hit lineage; assemblies
-        // (per-scaffold) rows get the lineage of their OWN accession via an
-        // in-memory join with scaffold_map, so multi-scaffold samples whose
-        // scaffolds hit different taxa keep distinct per-scaffold lineages.
-        ref_out
-            .map { id, accession, is_top, csv_file, seq_file, gc_file, json_file ->
-                def lineage = null
-                try {
-                    def json = new JsonSlurper().parse(json_file)
-                    lineage = json?.lineage ?: null
-                } catch (ignored) { lineage = null }
-                lineage ? tuple(id, accession, is_top, lineage) : null
+        // Every reference of a sample, once all are stamped, at once when there
+        // is none: (id, [[accession], [is_top], [lineage], [sequence row or null]])
+        ref_info
+            .combine(n_refs, by: 0)
+            .map { id, accession, is_top, lineage, seq_row, n -> tuple(groupKey(id, n), accession, is_top, lineage, seq_row) }
+            .groupTuple(remainder: true)
+            .map { key, accs, tops, lins, seq_rows -> tuple(key.getGroupTarget(), [accs, tops, lins, seq_rows]) }
+            .mix(sample_dirs
+                .filter { id, list -> !list }
+                .map { id, list -> tuple(id, [[], [], [], []]) })
+            .set { some_refs }
+        // Every sample once; one whose stamping failed throughout has no
+        // references either, known when the stage ends
+        sample_dirs
+            .map { id, list -> tuple(id, true) }
+            .join(some_refs, remainder: true)
+            .filter { id, sent, refs -> sent }
+            .map { id, sent, refs -> tuple(id, refs ?: [[], [], [], []]) }
+            .set { sample_refs }
+
+        // One transaction per sample: its reference sequences, the top-hit
+        // lineage on the assemble row, and each contig's lineage from the
+        // accession that contig hit (top or not), so contigs that hit
+        // different taxa keep their own lineage. Every sample gets one, so its
+        // final state can wait for it.
+        sample_refs
+            .combine(sample_scaffolds, by: 0)
+            .map { id, refs, rows -> tuple(id, refs + [rows]) }
+            .join(join_flags, remainder: true)
+            .filter { id, refs, joinable -> refs != null }
+            .map { id, refs, joinable ->
+                def (accs, tops, lins, seq_rows, rows) = refs
+                def lin = [:]
+                accs.eachWithIndex { a, i -> if (lins[i]) lin[a] = lins[i] }
+                def top = accs.indices.findAll { i -> tops[i] && lins[i] }.collect { i -> [lins[i], id] }
+                [id, seq_rows.findAll { r -> r }, top,
+                 rows.findAll { r -> lin[r[2]] }.collect { r -> [lin[r[2]], id, r[0], r[1]] },
+                 joinable == true && !tops.any { t -> t }]
             }
-            .filter { it != null }
-            .set { lineage_records }
+            .set { ref_rows }
+        write_ref_rows(ref_rows)
+            .map { id -> tuple(id, true) }
+            .set { ref_rows_saved }
 
-        lineage_records
-            .filter { id, accession, is_top, lineage -> is_top }
-            .map    { id, accession, is_top, lineage -> tuple(lineage, id) }
-            .sqlInsert(statement: params.sqlWriteBlastLineage, db: 'sqlite')
+        // A sample's Success needs its top hit, search rows, and reference rows saved
+        hit_saved
+            .map { id -> tuple(id, true) }
+            .join(ref_rows_saved)
+            .map { id, a, b -> tuple(id, true) }
+            .set { companions_saved }
 
-        // Per-scaffold: join each accession's lineage to every scaffold that hit it
-        // (top AND dup), keyed on (id, accession). combine(by:0) fans the single
-        // lineage out across all matching scaffolds.
-        lineage_records
-            .map { id, accession, is_top, lineage -> tuple(tuple(id, accession), lineage) }
-            .combine(
-                scaffold_map.map { id, path, scaffold, accession -> tuple(tuple(id, accession), path, scaffold) },
-                by: 0
-            )
-            .map { key, lineage, path, scaffold -> tuple(lineage, key[0], path, scaffold) }
-            .sqlInsert(statement: params.sqlWriteBlastLineageScaffold, db: 'sqlite')
-
-        // Detect top-hit fetch failures: IDs that entered but produced no output after all retries
         ref_out
             .filter { id, accession, is_top, csv_file, seq_file, gc_file, json_file -> is_top }
             .map    { id, accession, is_top, csv_file, seq_file, gc_file, json_file -> tuple(id, true) }
@@ -219,29 +312,39 @@ workflow BLAST_REF_FETCH {
         // reference lands, and promoting here is what used to report a failed
         // scaffold join as a success.
         succeeded_top_ids
-            .join(withhold_ids.map { id -> tuple(id, true) }, remainder: true)
+            .join(join_flags, remainder: true)
             .filter { id, success_flag, withhold_flag -> success_flag != null }
             .branch { id, success_flag, withhold_flag ->
-                held:  withhold_flag != null
+                held:  withhold_flag == true
                 ready: true
             }
             .set { ref_good }
 
+        // Released once the sample's companions are saved; never without them
         ref_good.ready
-            .map { id, success_flag, withhold_flag -> tuple(id) }
-            .sqlInsert(statement: params.sqlWriteBlastRefGood, db: 'sqlite')
+            .map { id, success_flag, withhold_flag -> tuple(id, true) }
+            .join(companions_saved)
+            .map { id, ready, saved -> tuple(id) }
+            .sqlInsert(statement: params.sqlWriteBlastRefGood, db: 'sqlite', batchSize: 1)
 
         // Withheld IDs still get poor_blast_ref and the note cleanup; only the
-        // state promotion is left to the step that owns it.
+        // state promotion is left to the step that owns it. Same gate, so the
+        // join's state write (which waits for this one) comes after them too.
         ref_good.held
-            .map { id, success_flag, withhold_flag -> tuple(id) }
-            .sqlInsert(statement: params.sqlWriteBlastRefGoodHeld, db: 'sqlite')
+            .map { id, success_flag, withhold_flag -> tuple(id, true) }
+            .join(companions_saved)
+            .map { id, held, saved -> tuple(id) }
+            .sqlInsert(statement: params.sqlWriteBlastRefGoodHeld, db: 'sqlite', batchSize: 1)
+            .map { r -> r[0] }
+            .set { held_saved }
 
+        // The top hit has no usable reference: released once the sample's
+        // companions, its join note among them, are saved; never without them
         all_top_ids
-            .join(succeeded_top_ids, remainder: true)
-            .filter { id, accession, success_flag -> success_flag == null }
-            .map    { id, accession, success_flag -> tuple(params.refFetchFailedMsg, accession, id) }
-            .sqlInsert(statement: params.sqlWriteBlastRefFetchFailed, db: 'sqlite')
+            .join(sample_refs.filter { id, refs -> !refs[1].any { t -> t } })
+            .join(companions_saved)
+            .map    { id, accession, refs, saved -> tuple(params.refFetchFailedMsg, accession, id) }
+            .sqlInsert(statement: params.sqlWriteBlastRefFetchFailed, db: 'sqlite', batchSize: 1)
 
     emit:
         // Per-ID top-hit reference sequence file, for reference-guided scaffold join.
@@ -253,4 +356,6 @@ workflow BLAST_REF_FETCH {
         ref_files = ref_out
             .map    { id, accession, is_top, csv_file, seq_file, gc_file, json_file ->
                         tuple(id, accession, seq_file, json_file) }
+        // IDs whose withheld reference verdict is saved, after their companions
+        held_saved
 }

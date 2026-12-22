@@ -56,7 +56,7 @@ fetch_annotate_units <- function(session = getDefaultReactiveDomain()) {
   # stale rows after a Path-0 join, whose assemblies are ignore=1).
   assemblies_unit <- dplyr::tbl(db, "assemblies") |>
     dplyr::filter(ignore != 1) |>
-    dplyr::select(ID, path, scaffold, length_raw, asm_topology = topology) |>
+    dplyr::select(ID, path, scaffold, length_raw, asm_topology = topology, dplyr::any_of("contig_hash")) |>
     dplyr::collect() |>
     # Resolved reference: the user's per-unit override if set, else this scaffold's
     # own BLAST top hit. Shared with the Export table, synteny default and export
@@ -84,6 +84,7 @@ fetch_annotate_units <- function(session = getDefaultReactiveDomain()) {
       ID,
       path,
       scaffold,
+      dplyr::any_of("contig_hash"),
       Taxon,
       dplyr::any_of(c("specimen", "specimen_message", "specimen_icons")),
       ID_verified,
@@ -183,7 +184,7 @@ annotate_fold_unpicked <- function(units, unpicked) {
   units$view <- NA_character_
   if (!any(units$ID %in% unpicked)) return(units)
   blank <- intersect(
-    c("path", "scaffold", "length_raw", "length", "topology", "scaffolds", "blast_accession",
+    c("path", "scaffold", "contig_hash", "length_raw", "length", "topology", "scaffolds", "blast_accession",
       "blast_ref_status", "blast_accession_auto", "blast_species", "blast_lineage", "blast_pident",
       "blast_qcovs", "structure", "PCGCount", "tRNACount", "rRNACount", "ORFCount", "toolCount",
       "toolGenes", "missing", "extra", "warnings", "warnings_details", "reviewed", "problematic",
@@ -328,7 +329,7 @@ fetch_annotate_data <- function(session = getDefaultReactiveDomain()) {
     # inserted right after ID.
     dplyr::select(
       dplyr::any_of(c(
-        "annotate_lock", "annotate_switch", "ID", "path", "scaffold", "Taxon",
+        "annotate_lock", "annotate_switch", "ID", "path", "scaffold", "contig_hash", "Taxon",
         "specimen", "specimen_message", "specimen_icons",
         "ID_verified", "annotate_opts", "curate_opts", "orf_opts", "length_raw",
         "length", "topology", "scaffolds", "blast_accession", "blast_ref_status",

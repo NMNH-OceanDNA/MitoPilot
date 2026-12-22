@@ -24,7 +24,7 @@ process {
 sql {
   db {
     sqlite {
-      url = 'jdbc:sqlite:.sqlite?journal_mode=WAL&busy_timeout=30000'
+      url = 'jdbc:sqlite:.sqlite?journal_mode=WAL&busy_timeout=60000'
     }
   }
 }

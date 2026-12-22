@@ -74,7 +74,9 @@ nf_exit_cause <- function(code) {
     "the tool stopped with an error"), "", USE.NAMES = FALSE)
 }
 
-#' Last non-empty lines of a task's stderr
+#' Last non-empty lines of a task's stderr, or the R error that ended it
+#'
+#' R closes a failed script with "Execution halted"; the message is above it.
 #' @noRd
 task_err_tail <- function(dir, n = 1L) {
   f <- file.path(dir, ".command.err")
@@ -82,7 +84,19 @@ task_err_tail <- function(dir, n = 1L) {
   y <- tryCatch(readLines(f, warn = FALSE), error = function(e) character(0))
   y <- trimws(cli::ansi_strip(iconv(y, "UTF-8", "UTF-8", sub = "byte")))
   y <- y[nzchar(y)]
-  if (length(y) == 0) "" else paste(utils::tail(y, n), collapse = " ")
+  if (length(y) > 1 && y[length(y)] == "Execution halted") {
+    y <- y[-length(y)]
+    i <- grep("^Error( in |:)", y)
+    if (length(i)) {
+      e <- y[i[length(i)]:length(y)]
+      end <- grep("^(Calls:|Backtrace:|In addition:|Warning messages?:)", e)
+      if (length(end)) e <- e[seq_len(end[1] - 1L)]
+      y <- e
+      n <- length(e)
+    }
+  }
+  y <- paste(utils::tail(y, n), collapse = " ")
+  if (nchar(y) > 500) paste0(substr(y, 1, 500), "...") else y
 }
 
 #' Known failure messages in a task's own output, "" when none
@@ -130,7 +144,8 @@ tag_sample <- function(tag, ids = NULL) {
 #' @param log The run's Nextflow log.
 #' @param ids Known sample IDs, to map task tags to samples.
 #' @return list(run, version, entry, error, fatal, finished, started, ended,
-#'   stats, tasks, samples, readable). `tasks` has one row per task whose last
+#'   stats, tasks, samples, searched, readable). `searched` lists the samples
+#'   the run searched GenBank again for. `tasks` has one row per task whose last
 #'   attempt failed: process, step, item (the task tag), sample, exit, tries,
 #'   workdir, cause, stderr. `finished` is TRUE when the log records an end
 #'   (Goodbye, or a fatal error).
@@ -162,7 +177,8 @@ nf_log_facts <- function(log, ids = NULL) {
 
   th <- grep("Task completed > \\w*TaskHandler\\[", has("Task completed > "), value = TRUE)
   att <- data.frame(name = grab("name: (.*?); status:", th), exit = trimws(grab("exit: (.*?);", th)),
-    workdir = trimws(grab("workDir: ([^\\]\\s]+)", th)), stringsAsFactors = FALSE)
+    workdir = trimws(grab("workDir: ([^\\]\\s]+)", th)), grid = grepl("TaskHandler\\[jobId: ", th),
+    stringsAsFactors = FALSE)
   note <- stats::na.omit(grab("NOTE: (.*) -- Error is ignored$", has("-- Error is ignored")))
   killed <- stats::na.omit(grab("Error executing process > '(.*)'$", has("Error executing process")))
   name <- c(grab("[Pp]rocess `([^`]+)`", note), killed)
@@ -173,21 +189,29 @@ nf_log_facts <- function(log, ids = NULL) {
     0L, USE.NAMES = FALSE), , drop = FALSE]
   process <- sub(" \\(.*$", "", name)
   item <- ifelse(grepl("\\(", name), sub("^.*\\((.*)\\)$", "\\1", name), "-")
+  # a bare number is a task's index, not a tag, unless a sample has that ID
+  no_tag <- item == "-" | (grepl("^\\d+$", item) & !item %in% ids)
   tasks <- data.frame(process = process, step = sub("^.*:", "", process), item = item,
-    sample = ifelse(item == "-", "-", tag_sample(item, ids)),
+    sample = ifelse(no_tag, "-", tag_sample(item, ids)),
     exit = ifelse(is.na(lst$exit), "-", lst$exit),
     tries = vapply(name, function(n) sum(att$name == n), 0L, USE.NAMES = FALSE),
     workdir = ifelse(is.na(lst$workdir), "-", lst$workdir),
     cause = ifelse(is.na(lst$exit) | lst$exit %in% c("0", "-"), msg, nf_exit_cause(lst$exit)),
     stringsAsFactors = FALSE)
-  lost <- tasks$exit == "0" & grepl("^Missing output file", tasks$cause)
-  tasks$cause[lost] <- "ended without its results: likely stopped by the scheduler for running over its time limit"
   tasks$stderr <- vapply(tasks$workdir, task_err_tail, "", USE.NAMES = FALSE)
+  lost <- tasks$exit == "0" & grepl("^Missing output file", tasks$cause)
+  # only a scheduler job that reported no error of its own points to the scheduler
+  sched <- lst$grid %in% TRUE & !grepl("error|fail|could not|cannot", tasks$stderr, ignore.case = TRUE)
+  tasks$cause[lost] <- ifelse(sched[lost],
+    "ended without its results: likely stopped by the scheduler for running over its time limit",
+    "the tool ended without writing its results")
   generic <- tasks$cause == nf_exit_cause(1L)
   found <- vapply(tasks$workdir[generic], task_log_cause, "", USE.NAMES = FALSE)
   tasks$cause[generic] <- ifelse(nzchar(found), found, tasks$cause[generic])
 
   names_all <- c(grab("(?:Submitted|Cached) process > (.*)$", has("process > ")), att$name)
+  # redo_db also only clears or refuses a queued search: not work on a sample
+  names_all <- names_all[!grepl(":redo_db \\(", names_all)]
   tags <- unique(stats::na.omit(grab("\\(([^()]+)\\)$", names_all)))
   tags <- tags[!grepl("^\\d+$", tags)]
 
@@ -197,6 +221,9 @@ nf_log_facts <- function(log, ids = NULL) {
   tm <- nf_log_time(stamp, ref)
   tm <- tm[!is.na(tm)]
 
+  searched <- unique(trimws(unlist(strsplit(stats::na.omit(
+    grab("Searched GenBank again: (.*)$", has("Searched GenBank again: "))), ",")))) %||% character(0)
+
   list(run = first(grab("Run name: (\\S+)", has("Run name: "))),
     version = first(grab("N E X T F L O W\\s+~\\s+version (\\S+)", has("N E X T F L O W"))),
     entry = first(grab("\\$> nextflow .*-entry (\\S+)", has("$> nextflow"))),
@@ -205,7 +232,7 @@ nf_log_facts <- function(log, ids = NULL) {
     started = if (length(tm)) min(tm) else as.POSIXct(NA),
     ended = if (length(tm)) max(tm) else as.POSIXct(NA),
     stats = stats, tasks = tasks, attempts = att,
-    samples = sort(unique(tag_sample(tags, ids))),
+    samples = sort(unique(c(tag_sample(tags, ids), searched))), searched = searched,
     readable = length(tm) > 0)
 }
 
@@ -241,7 +268,9 @@ run_failed_samples <- function(con, workflow, since, until = NA) {
       "ID || '.' || path || '.' || scaffold" else "ID"
     note <- if (nt %in% cols) sprintf("COALESCE(%s, '')", nt) else "''"
     if (tbl == "assemble" && "join_notes" %in% cols) note <- sprintf(
-      "COALESCE(NULLIF(join_notes, ''), %s)", note)
+      # a "Not joined:" note never causes Failed
+      "COALESCE(NULLIF(CASE WHEN LTRIM(join_notes, char(10) || ' ') GLOB 'Not joined:*' THEN '' ELSE join_notes END, ''), %s)",
+      note)
     until <- if (is.na(until)) 4e9 else as.numeric(until) + 1
     DBI::dbGetQuery(con, sprintf(
       "SELECT %s AS ID, %s AS note FROM %s WHERE %s = 3 AND time_stamp >= ? AND time_stamp <= ? ORDER BY ID",
@@ -299,9 +328,40 @@ run_noref_samples <- function(con, since, until = NA) {
       "WHERE assemble_switch = 2 AND time_stamp >= ? AND time_stamp <= ?",
       "AND (INSTR(assemble_notes, '[blast]') > 0 OR INSTR(assemble_notes, '[ref]') > 0) ORDER BY ID"),
       params = list(floor(as.numeric(since)), until))
-    seg <- sub("^.*?\\[(blast|ref)\\]\\s*(No GenBank reference:\\s*)?", "", a$note, perl = TRUE)
-    a$note <- sub("\\. .*$", ".", seg)
+    a$note <- noref_reason(a$note)
     a
+  }, error = function(e) empty)
+}
+
+#' First sentence of a note's `[blast]` or `[ref]` part
+#' @noRd
+noref_reason <- function(note) {
+  seg <- sub("^.*?\\[(blast|ref)\\]\\s*(No GenBank reference:\\s*)?", "", note, perl = TRUE)
+  sub("\\. .*$", ".", seg)
+}
+
+#' What Search GenBank again gave each sample a run searched
+#'
+#' A failed reference download keeps its accession, so the `[ref]` note decides.
+#' @param ids Samples named in the run's "Searched GenBank again" log line.
+#' @return data.frame(ID, note)
+#' @noRd
+run_search_samples <- function(con, ids) {
+  empty <- data.frame(ID = character(0), note = character(0), stringsAsFactors = FALSE)
+  if (is.null(con) || length(ids) == 0) return(empty)
+  tryCatch({
+    a <- DBI::dbGetQuery(con, paste("SELECT ID, assemble_switch, assemble_notes, blast_accession,",
+                                    "blast_species FROM assemble"))
+    a <- a[match(ids, a$ID, nomatch = 0L), , drop = FALSE]
+    has <- function(x) !is.na(x) & nzchar(x) & x != "NO HIT"
+    note <- dplyr::case_when(
+      a$assemble_switch %in% 3 ~ "Failed; see Failed samples",
+      grepl("[ref]", a$assemble_notes, fixed = TRUE) ~ paste("no GenBank reference:", noref_reason(a$assemble_notes)),
+      !is.na(sample_ref(a$blast_accession, a$assemble_notes)) ~ paste0("GenBank reference ", a$blast_accession,
+        ifelse(has(a$blast_species), paste0(" (", gb_species(a$blast_species), ")"), "")),
+      .default = "no GenBank reference"
+    )
+    data.frame(ID = a$ID, note = note, stringsAsFactors = FALSE)
   }, error = function(e) empty)
 }
 
@@ -348,6 +408,7 @@ run_report <- function(project, log, exit_status = NULL, how = NULL, con = NULL)
   n_t <- nrow(f$tasks); n_s <- nrow(bad)
   jn <- if (workflow == "assemble") run_join_samples(con, started, f$ended) else NULL
   noref <- if (workflow == "assemble") run_noref_samples(con, started, f$ended) else NULL
+  searched <- if (workflow == "assemble") run_search_samples(con, f$searched) else NULL
   fsamples <- sample_last_task(f$attempts, bad$ID, bad$note, units = workflow == "annotate")
   cnt <- function(k) sum(f$stats[k], na.rm = TRUE)
 
@@ -398,7 +459,8 @@ run_report <- function(project, log, exit_status = NULL, how = NULL, con = NULL)
     tasks, samples,
     join_sec(jn$joined, "Joined into a scaffold (sample | note):"),
     join_sec(jn$left, "Not joined (sample | reason):"),
-    join_sec(noref, "No GenBank reference (sample | reason):"))
+    join_sec(noref, "No GenBank reference (sample | reason):"),
+    join_sec(searched, "Searched GenBank again (sample | result):"))
   list(meta = meta, text = paste(text, collapse = "\n"), tasks = f$tasks, samples = fsamples)
 }
 

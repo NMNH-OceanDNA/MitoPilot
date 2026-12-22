@@ -134,12 +134,6 @@ test_that("dropped join samples are Failed only when coverage is missing, in bot
   expect_equal(sum(grepl("tuple(row[0], missing.join(', '), row[4] == null)", main, fixed = TRUE)), 2L)
 })
 
-test_that("the reference download is never cached", {
-  nf <- readLines(app_sys("nextflow", "modules", "blast_ref_fetch.nf"), warn = FALSE)
-  body <- nf[grep("^process blast_ref_fetch \\{", nf):grep("^process blast_ref_stamp \\{", nf)]
-  expect_true(any(grepl("^\\s*cache false\\s*$", body)))
-})
-
 test_that("notes use the agreed vocabulary and never send the user to Ready to run", {
   for (m in c(nf_sql(bg, "blastNoHitMsg"), nf_sql(brf, "refFetchFailedMsg"), nf_sql(sj, "joinNoRefMsg"))) {
     expect_false(grepl("Ready|re-run|rerun|\u2014|piece|fragment\\b", m), info = m)
@@ -191,61 +185,12 @@ test_that("a fragmented sample with joining off gets no join note for a missing 
   expect_true(all(is.na(r$join_switch)))
 })
 
-# The reference download task, run as Nextflow would run it, with a stand-in
-# Rscript that downloads only the accessions named in `ok`
-run_fetch_script <- function(accs, ok, stored, env = parent.frame()) {
-  nf <- readLines(app_sys("nextflow", "modules", "blast_ref_fetch.nf"), warn = FALSE)
-  from <- grep("^process blast_ref_fetch \\{", nf)
-  q <- grep("^\\s*'''\\s*$", nf)
-  q <- q[q > from][1:2]
-  sh <- nf[(q[1] + 1):(q[2] - 1)]
-  sh <- gsub("!{task.attempt}", "1", sh, fixed = TRUE)
-  sh <- gsub("!{params.ncbi_api_key ?: \"\"}", "", sh, fixed = TRUE)
-  sh <- gsub("!{acc_csv}", paste(accs, collapse = ","), sh, fixed = TRUE)
-  d <- withr::local_tempdir(.local_envir = env)
-  bin <- file.path(d, "bin"); dir.create(bin)
-  writeLines(c("#!/bin/bash", paste0("for a in ", paste(ok, collapse = " "), "; do"),
-               "  mkdir -p ref_$a && echo downloaded > ref_$a/blast_ref_sequence.txt", "done"),
-             file.path(bin, "Rscript"))
-  Sys.chmod(file.path(bin, "Rscript"), "755")
-  task <- file.path(d, "task"); dir.create(file.path(task, "stored"), recursive = TRUE)
-  src <- file.path(d, "src")
-  for (a in stored) {
-    dir.create(file.path(src, paste0("ref_", a)), recursive = TRUE)
-    writeLines("stored", file.path(src, paste0("ref_", a), "blast_ref_sequence.txt"))
-    file.symlink(file.path(src, paste0("ref_", a)), file.path(task, "stored", paste0("ref_", a)))
-  }
-  writeLines(sh, file.path(d, "cmd.sh"))
-  err <- withr::with_dir(task, withr::with_path(bin, system2("bash", c("-ue", file.path(d, "cmd.sh")),
-                                                             stdout = TRUE, stderr = TRUE)))
-  dirs <- sort(list.files(task, pattern = "^ref_"))
-  list(dirs = dirs, err = err, task = task,
-       seq = vapply(dirs, function(x) readLines(file.path(task, x, "blast_ref_sequence.txt")), ""))
-}
-
-test_that("a failed download falls back to the reference stored in the project", {
-  skip_on_os("windows")
-  r <- run_fetch_script(c("A.1", "B.1", "C.1"), ok = "A.1", stored = c("A.1", "B.1"))
-  expect_equal(r$dirs, c("ref_A.1", "ref_B.1"))
-  expect_equal(unname(r$seq), c("downloaded", "stored"))
-  # a real folder, not a link into the staged input
-  expect_false(nzchar(Sys.readlink(file.path(r$task, "ref_B.1"))))
-  expect_true(any(grepl("B.1", r$err, fixed = TRUE)))
-  expect_false(any(grepl("A.1", r$err, fixed = TRUE)))
-  # nothing downloaded and nothing stored: no folder, so the sample gets the [ref] note
-  r <- run_fetch_script("C.1", ok = character(0), stored = character(0))
-  expect_length(r$dirs, 0L)
-})
-
-test_that("stored references reach the download task, and a no-hit sample's old reference files go", {
+test_that("stored references fill what the download missed, and a no-hit sample's old reference files go", {
   main <- paste(readLines(app_sys("nextflow", "main.nf"), warn = FALSE), collapse = "\n")
   done <- regmatches(main, regexpr("workflow\\.onComplete \\{[\\s\\S]*?\n\\}", main, perl = TRUE))
   expect_match(done, "BlastRefs.drop(\"${workflow.workDir}/stored_refs\"", fixed = TRUE)
   wf <- paste(sub("//.*$", "", readLines(app_sys("nextflow", "modules", brf), warn = FALSE)), collapse = "\n")
-  expect_match(wf, "BlastRefs\\.stored\\(")
-  expect_match(wf, "blast_ref_fetch\\(\\s*fetch_batches\\s*\\)")
-  nf <- paste(readLines(app_sys("nextflow", "modules", "blast_ref_fetch.nf"), warn = FALSE), collapse = "\n")
-  expect_match(nf, "path(stored, stageAs: 'stored/*')", fixed = TRUE)
+  expect_match(wf, "\\.join\\(fetched_dirs, remainder: true\\)\\s*\\.map \\{[^}]*BlastRefs\\.fill\\(db, accs, got, stored_base\\)")
   code <- paste(sub("//.*$", "", readLines(app_sys("nextflow", "modules", bg), warn = FALSE)), collapse = "\n")
   chains <- strsplit(code, "\\.sqlInsert\\(")[[1]]
   i <- grep("^statement:\\s*params\\.sqlWriteBlastNoHit\\b", chains[-1]) + 1L
@@ -303,6 +248,11 @@ test_that("stored copies are complete or not written, and old reference files ar
     "  BlastRefs.stored(\"${launchDir}/.sqlite\", ['GOOD.1'], st)",
     "  new File(\"${launchDir}/seq_after.txt\").text = seqf.text",
     "  new File(\"${launchDir}/st_list.txt\").text = new File(st).list().join(',')",
+    "  def dl = new File(\"${launchDir}/dl/ref_DL.1\"); dl.mkdirs()",
+    "  def fill = BlastRefs.fill(\"${launchDir}/.sqlite\", ['DL.1', 'GOOD.1', 'MISS.1'], [dl.toPath()], st)",
+    "  def none = BlastRefs.fill(\"${launchDir}/.sqlite\", ['GOOD.1', 'MISS.1'], [], st)",
+    "  new File(\"${launchDir}/key.txt\").text = ['GOOD.1', 'NOANN.1', 'MISS.1'].collect { BlastRefs.key(\"${launchDir}/.sqlite\", it, st, '900') }.join(',')",
+    "  new File(\"${launchDir}/fill.txt\").text = [fill, none].collect { l -> l.collect { it.toString() }.join(',') }.join('\\n')",
     "  BlastRefs.drop(st)",
     "  BlastRefs.clear(\"${launchDir}/out/S1/assemble/default\")",
     "  new File(\"${launchDir}/none.txt\").text = BlastRefs.stored(\"${launchDir}/missing.sqlite\", ['GOOD.1'], \"${launchDir}/st2\").size().toString()",
@@ -338,6 +288,12 @@ test_that("stored copies are complete or not written, and old reference files ar
   expect_equal(readLines(file.path(d, "again.txt"), warn = FALSE), got)
   expect_equal(readLines(file.path(d, "seq_after.txt"), warn = FALSE), "marker")
   expect_equal(readLines(file.path(d, "st_list.txt"), warn = FALSE), "GOOD.1")
+  # a download the task missed, or a whole failed task, falls back to the stored copy
+  fill <- strsplit(readLines(file.path(d, "fill.txt"), warn = FALSE), ",")
+  expect_equal(fill[[1]], c(file.path(d, "dl", "ref_DL.1"), got))
+  expect_equal(fill[[2]], got)
+  # the download's cache key: when a usable copy was first stored, else this run
+  expect_equal(readLines(file.path(d, "key.txt"), warn = FALSE), "1,900,900")
   # removed at the end of the run
   expect_false(dir.exists(file.path(d, "st")))
   # the old run's reference files are gone, the BLAST results stay

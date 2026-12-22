@@ -5,8 +5,9 @@ params.sqlWrite =   'UPDATE assemblies SET depth = ?, gc = ?, errors = ?, time_s
 
 workflow COVERAGE {
     take:
+        // released once the sample's contig rows are saved (ASSEMBLE), so the
+        // depth write below finds them
         input
-        rows_done
     
     main:
         
@@ -21,8 +22,22 @@ workflow COVERAGE {
                     it[7]                                             // assembler
                 )                      
             }
+            .set { coverage_items }
+        coverage_items
             .transpose( by: 3 )                                     // transpose by assembly (process each assembly separately)                                       
             .set { coverage_in }
+
+        // Coverage tasks per sample, so each sample's files go on as soon as its
+        // own are in. A multi-method sample arrives in one item per method, so
+        // its total is not known here: it is grouped at the end of the stage.
+        coverage_items
+            .filter { it -> it[4] != 'AutoFull' }
+            .map { it -> tuple(it[0], it[3].size()) }
+            .mix(coverage_items
+                .filter { it -> it[4] == 'AutoFull' }
+                .map { it -> tuple(it[0], Integer.MAX_VALUE) }
+                .unique())
+            .set { n_cov }
 
         coverage(coverage_in).set { coverage_out }
 
@@ -51,8 +66,6 @@ workflow COVERAGE {
                     it[0].split('\\.'),                // id, path, scaffold
                 ).flatten()
             }
-            .combine(rows_done)
-            .map { it -> it[0..-2] }
             .sqlInsert(statement: params.sqlWrite, db: 'sqlite')
 
     emit:
@@ -63,6 +76,8 @@ workflow COVERAGE {
                 tuple(id, fl.findAll { it.name ==~ /.*coverageStats\.csv/ })
             }
             .filter { id, csvs -> csvs.size() > 0 }
-            .groupTuple()
-            .map { id, lists -> tuple(id, lists.flatten()) }
+            .combine(n_cov, by: 0)
+            .map { id, csvs, n -> tuple(groupKey(id, n), csvs) }
+            .groupTuple(remainder: true)
+            .map { key, lists -> tuple(key.getGroupTarget(), lists.flatten()) }
 }

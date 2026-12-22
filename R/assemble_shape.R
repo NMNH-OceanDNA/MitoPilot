@@ -91,6 +91,10 @@ assemble_shape_join <- function(df, con) {
   out$shape[is.na(out$shape)] <- "other"
   out$shape_tags[is.na(out$shape_tags)] <- ""
   out$shape_class[is.na(out$shape_class)] <- "mp-shape-other"
+  q <- out[["blast_switch"]] %in% 1 & out[["assemble_switch"]] %in% c(2, 3)
+  out$shape_tags[q] <- trimws(paste(out$shape_tags[q], paste0(
+    "<span class='mp-pill mp-pill-neutral' title=\"Runs on the next update. Cancel it in the assembly details.\">",
+    "GenBank search queued</span>")))
   dplyr::relocate(out, shape_tags, .after = length)
 }
 

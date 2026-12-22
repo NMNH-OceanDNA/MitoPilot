@@ -205,15 +205,12 @@ export_server <- function(id) {
       d <- rv$data
       hide_path     <- !is.null(d) && nrow(d) > 0 && all(d$path_shown == 1, na.rm = TRUE)
       hide_scaffold <- !is.null(d) && nrow(d) > 0 && all(d$scaffold == 1, na.rm = TRUE)
-      # SeqID only carries information once it diverges from the ID
-      hide_seqid    <- !is.null(d) && nrow(d) > 0 && all(d$seqid == d$ID, na.rm = TRUE)
       # Scope to THIS module's table so rules don't hit the shared mp-grp /
       # mp-exp classes on the assemble, userAsmb, and annotate tables.
       sel <- paste0("#", ns("table"), " ")
       rules <- c(
         if (hide_path)          paste0(sel, ".mp-col-path { display: none !important; }"),
         if (hide_scaffold)      paste0(sel, ".mp-col-scaffold { display: none !important; }"),
-        if (hide_seqid)         paste0(sel, ".mp-col-seqid { display: none !important; }"),
         if (length(hidden))     paste0(sel, ".mp-grp-", hidden, " { display: none !important; }"),
         if (length(hidden_exp)) paste0(sel, ".mp-exp-", hidden_exp, " { display: none !important; }")
       )
@@ -249,7 +246,7 @@ export_server <- function(id) {
       meta_ver()
       meta_cols <- meta_view_table_defs(session$userData$con, isolate(rv$data))
       reactable::reactable(
-        isolate(rv$data),
+        screen_paths(session$userData$con, isolate(rv$data)),
         compact = TRUE,
         language = reactable::reactableLang(
           noData = "No annotations are locked yet. Lock an annotation in Annotate to see it here."
@@ -300,12 +297,12 @@ export_server <- function(id) {
           # unit shares value 1.
           path = .cd("path", extra_class = "mp-col-path", width = 90,
                      align = "center", filterable = FALSE,
-                     cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['path_shown']; }")),
+                     cell = htmlwidgets::JS("function(cellInfo) { return cellInfo.row['.path_label']; }")),
           scaffold = .cd("scaffold", extra_class = "mp-col-scaffold", width = 90,
                          align = "center", filterable = FALSE),
-          # The GenBank record name this unit exports under; hidden when it is just
-          # the ID (no fragmented sample in the project).
-          seqid = .cd("seqid", extra_class = "mp-col-seqid", minWidth = 130),
+          contig_hash = .cd("contig_hash", width = 90, align = "center"),
+          # The GenBank record name this unit exports under
+          seqid = .cd("seqid", minWidth = 160),
           Taxon = .cd("Taxon", minWidth = 140, html = TRUE, cell = rt_longtext()),
           specimen = specimen_col_def(ns("specimen_open")),
           curate_opts = .cd("curate_opts", width = 110),
@@ -357,7 +354,7 @@ export_server <- function(id) {
     on("update_export_table", {
       reactable::updateReactable(
         "table",
-        data = rv$data,
+        data = screen_paths(session$userData$con, rv$data),
         selected = if (deselect_next) NA else reactable::getReactableState("table", "selected"),
         page = reactable::getReactableState("table", "page")
       )
@@ -695,9 +692,8 @@ export_server <- function(id) {
           "Click a column to insert it at the cursor of the header box you last clicked. ",
           "Write a column name in braces to use its value, for example ",
           tags$code("{Taxon}"), ". ", tags$code("{seqid}"), " is the record ",
-          "name MitoPilot gives this assembly: the sample ID, or ",
-          tags$code("ID_p<path>_c<contig>"), " when one sample exports more ",
-          "than one record. Columns from your mapping file work here even ",
+          "name MitoPilot gives this assembly: the sample ID and the contig hash, ",
+          tags$code("<ID>_<contig hash>"), ". Columns from your mapping file work here even ",
           "when the table does not show them. Orange columns are empty for ",
           "some records in the chosen export group; hover one for the count."
         )),
@@ -813,10 +809,9 @@ export_server <- function(id) {
               tagList("For GenBank, put ", tags$code("{completeness}"), " at the end of the header.")
             )), opts$fasta_header, note = div(
               class = "mp-card-note mp-seqid-note",
-              "A sample with more than one record is named ", tags$code("ID_p<path>_c<contig>", .noWS = "after"),
-              ". Earlier MitoPilot versions wrote ", tags$code("_s<n>"), " in place of ",
-              tags$code("_c<n>", .noWS = "after"),
-              ", so a record already sent to GenBank keeps its old name and will not match a new export by name."
+              "Every record is named ", tags$code("<ID>_<contig hash>", .noWS = "after"),
+              ". Earlier MitoPilot versions used the sample ID alone, or added the path and contig numbers, ",
+              "so a record already sent to GenBank keeps its old name and will not match a new export by name."
             ))),
         div(class = "mp-card mp-card-plain",
           div(class = "mp-card-title", mp_checkbox(
@@ -974,8 +969,7 @@ export_server <- function(id) {
           div(
             class = "mp-fg-warning", icon("triangle-exclamation"), " ",
             sprintf("%s left out: %s.", mp_n(nrow(out), "assembly", "assemblies"), paste(
-              sprintf("%s path %s contig %s (%s)", out$ID, unit_path_shown(session$userData$con, out$ID, out$path),
-                      out$scaffold, out$why),
+              sprintf("%s %s (%s)", out$ID, unit_words(session$userData$con, out$ID, out$path, out$scaffold), out$why),
               collapse = ", "))
           )
         },
@@ -1541,20 +1535,20 @@ export_server <- function(id) {
         })
       } else {
         # No review: write files immediately, then announce.
-        write_export_files()
+        ok <- write_export_files()
         if (on_screen) {
           rv$exporting <- FALSE
           shinyjs::enable("export_data")
         }
-        show_export_done_alert()
+        if (ok) show_export_done_alert()
       }
     }
 
     # Write the export files for the current group using the stashed options,
-    # with review off (flagging already happened up front).
+    # with review off (flagging already happened up front). TRUE when written.
     write_export_files <- function() {
       p <- rv$export_params
-      if (is.null(p)) return(invisible(NULL))
+      if (is.null(p)) return(invisible(FALSE))
       # export_files() can stop() (e.g. a sample still has multiple assembly paths).
       # Catch it so the app shows a clean alert instead of crashing the session.
       ok <- tryCatch({
@@ -1580,17 +1574,16 @@ export_server <- function(id) {
         )
         FALSE
       })
-      if (!isTRUE(ok)) return(invisible(NULL))
       # Refresh the table so the newly-written export_time_stamp shows up.
-      trigger("refresh_export")
+      if (ok) trigger("refresh_export")
+      invisible(ok)
     }
 
     # Finish a reviewed export: write files (now that all edits are committed to
     # the DB), then show the export-complete popup. Used both when the user clicks
     # "Done" and when review finds nothing to flag.
     finalize_export <- function(extra = NULL) {
-      write_export_files()
-      show_export_done_alert(extra = extra)
+      if (write_export_files()) show_export_done_alert(extra = extra)
     }
 
     # Popup announcing where files were written. `extra` adds a second line
@@ -1950,8 +1943,8 @@ export_server <- function(id) {
       if (!valid_headers_or_alert()) return()
       # Block (not warn) any sample with more than one assembly path: export_files()
       # rejects these, so stop them here with a clear message instead of letting the
-      # error surface mid-write. Should be rare, since locking a multi-path sample
-      # for annotation is blocked upstream.
+      # error surface mid-write. Should be rare, since Annotate locks only one path
+      # per sample.
       mp <- multi_path_samples(input$export_group)
       if (length(mp) > 0) {
         shown <- paste(utils::head(mp, 8), collapse = ", ")

@@ -7,12 +7,12 @@
 # keyed by frame POSITION (see progress_update), never by this list.
 MITOPILOT_PROCESS_ORDER <- c(
   # WF1 (Assemble)
-  "preprocess", "assemble", "assemble_auto_GetOrganelle", "assemble_auto_MitoFinder",
+  "redo_db", "preprocess", "assemble", "assemble_auto_GetOrganelle", "assemble_auto_MitoFinder",
   "assemble_auto_MitoZ", "record_assembly",
-  "coverage", "coverage_userAsmb",
-  "blast_genbank", "blast_ref_fetch", "blast_ref_stamp",
+  "coverage", "coverage_userAsmb", "record_summary",
+  "blast_genbank", "write_search_rows", "blast_ref_fetch", "write_ref_rows", "blast_ref_stamp",
   "auto_checks", "write_auto_checks", "auto_cross", "write_auto_cross",
-  "scaffold_join",
+  "scaffold_join", "write_scaffold_mappings",
   # WF2 (Annotate)
   "annotate", "curate", "validate", "write_curated_result", "orf",
   "blast_ref_align", "auto_checks_annotated", "write_auto_checks_annotated",
@@ -48,12 +48,26 @@ render_progress_board <- function(board) {
   vapply(board[order(ord)], function(x) x$line, character(1))
 }
 
+# Seconds a stopped run gets to shut down and write its end-of-run results
+NF_STOP_GRACE <- 30
+
+# Ask Nextflow to shut down; returns when to kill it, or NULL if it had already ended
+stop_nextflow <- function(p) {
+  if (isTRUE(p$signal(tools::SIGTERM))) Sys.time() + NF_STOP_GRACE
+}
+
+# Kill a run still alive after its grace
+kill_overdue <- function(p, deadline) {
+  if (!is.null(deadline) && Sys.time() > deadline) p$kill()
+}
+
 pipeline_server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
     nf_cmd <- reactiveVal()
     process <- reactiveVal()
+    stop_by <- NULL # when a run being stopped is killed
     job_submitting <- reactiveVal(FALSE)
 
     # One name per run for its command, script, and logs (set when the run modal opens)
@@ -160,6 +174,7 @@ pipeline_server <- function(id) {
       # sequence (path/scaffold unit) in Annotate.
       unit_label <- "samples"
       unit_noun <- "sample"
+      searched <- character(0)
       if (session$userData$mode == "Assemble") {
         samples <- dplyr::tbl(session$userData$con, "assemble") |>
           # join_switch = 1 is a join-only redo: WF1 admits it on its own
@@ -168,6 +183,8 @@ pipeline_server <- function(id) {
           dplyr::filter(assemble_switch %in% c(1, 4) |
                           (join_switch == 1 & assemble_lock == 0)) |>
           dplyr::pull(ID)
+        searched <- assemble_search_queued_ids(session$userData$con)
+        samples <- union(samples, searched)
       }
       if (session$userData$mode == "Annotate") {
         unit_label <- "assemblies"
@@ -225,6 +242,7 @@ pipeline_server <- function(id) {
           ),
           span(id = ns("gears"), class = "gears paused")
         ),
+        if (length(intersect(samples, searched))) p(search_count_line(samples, searched)),
         div(
           style = "display: flex; justify-content: space-between; align-items: left;",
           shinyWidgets::prettyCheckbox(
@@ -334,6 +352,9 @@ pipeline_server <- function(id) {
       prog_board(list())
       prog_footer(NULL)
       shinyjs::hide("start_button_ui") # Hide the container with the start buttons
+      stop_by <<- NULL
+      updateActionButton(session, "stop", label = "Stop / Interrupt")
+      shinyjs::enable("stop")
       shinyjs::show("stop")
       shinyjs::removeClass("gears", "paused")
       shinyjs::show("progress_div")
@@ -708,11 +729,12 @@ pipeline_server <- function(id) {
       p <- process()
       if (p$is_alive()) {
         apply_progress(p$read_output_lines())
+        kill_overdue(p, stop_by)
       } else {
         # Board is upserted live, so the final read leaves it already correct.
         apply_progress(p$read_output_lines())
         process(NULL)
-        end_run(p)
+        end_run(p, if (!is.null(stop_by) && !identical(p$get_exit_status(), 0L)) "stopped")
         shinyjs::hide("stop")
         shinyjs::show("start_button_ui") # Show the button container again
         shinyjs::addClass("gears", "paused")
@@ -737,12 +759,10 @@ pipeline_server <- function(id) {
     # Stop ----
     observeEvent(input$stop, {
       p <- process()
-      if (!is.null(p)) end_run(p, if (p$is_alive()) "stopped")
-      process(NULL)
-      shinyjs::hide("stop")
-      shinyjs::show("start_button_ui") # Also show the buttons if stopped manually
-      shinyjs::addClass("gears", "paused")
-      trigger(paste0("refresh_", tolower(session$userData$mode)))
+      req(p)
+      stop_by <<- stop_nextflow(p)
+      shinyjs::disable("stop")
+      updateActionButton(session, "stop", label = "Stopping...")
     })
 
     # Close modal ----
@@ -762,4 +782,24 @@ annotate_queued_ids <- function(con) {
     "JOIN assemblies s ON s.ID = a.ID AND s.path = a.path AND s.scaffold = a.scaffold",
     "WHERE b.assemble_lock = 1 AND a.annotate_switch = 1 AND s.ignore = 0 AND", auto_kept_sql("a")
   ))$ID
+}
+
+# Samples the next Assemble update only searches GenBank for (queued or interrupted)
+assemble_search_queued_ids <- function(con) {
+  DBI::dbGetQuery(con, paste(
+    "SELECT ID FROM assemble WHERE assemble_lock = 0 AND",
+    "((blast_switch = 1 AND assemble_switch IN (2, 3)) OR (blast_switch = 2 AND assemble_switch = 4))"
+  ))$ID
+}
+
+# The Update window's line for samples that only search GenBank again
+search_count_line <- function(samples, searched) {
+  n <- length(intersect(samples, searched))
+  if (n == 0L) return(NULL)
+  if (n == length(samples)) {
+    if (n == 1L) return("This only searches GenBank again; nothing is assembled again for it.")
+    return("All of these only search GenBank again; nothing is assembled again for them.")
+  }
+  if (n == 1L) return("1 of these only searches GenBank again; nothing is assembled again for it.")
+  paste(n, "of these only search GenBank again; nothing is assembled again for them.")
 }

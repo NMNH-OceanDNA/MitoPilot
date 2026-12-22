@@ -7,6 +7,7 @@ pipeline_server_userAsmb <- function(id) {
 
     nf_cmd <- reactiveVal()
     process <- reactiveVal()
+    stop_by <- NULL # when a run being stopped is killed
     job_submitting <- reactiveVal(FALSE)
 
     # One name per run for its command, script, and logs (set when the run modal opens)
@@ -106,6 +107,7 @@ pipeline_server_userAsmb <- function(id) {
       # sequence (path/scaffold unit) in Annotate.
       unit_label <- "samples"
       unit_noun <- "sample"
+      searched <- character(0)
       if (session$userData$mode == "Assemble") {
         samples <- dplyr::tbl(session$userData$con, "assemble") |>
           # join_switch = 1 is a join-only redo: WF1 admits it on its own
@@ -113,6 +115,8 @@ pipeline_server_userAsmb <- function(id) {
           dplyr::filter(assemble_switch == 1 |
                           (join_switch == 1 & assemble_lock == 0)) |>
           dplyr::pull(ID)
+        searched <- assemble_search_queued_ids(session$userData$con)
+        samples <- union(samples, searched)
       }
       if (session$userData$mode == "Annotate") {
         unit_label <- "assemblies"
@@ -172,6 +176,7 @@ pipeline_server_userAsmb <- function(id) {
           span(stringr::str_glue("{session$userData$mode}: updating {mp_n(length(samples), unit_noun)}")),
           span(id = ns("gears"), class = "gears paused")
         ),
+        if (length(intersect(samples, searched))) p(search_count_line(samples, searched)),
         div(
           style = "display: flex; justify-content: space-between; align-items: left;",
           shinyWidgets::prettyCheckbox(
@@ -278,6 +283,9 @@ pipeline_server_userAsmb <- function(id) {
       prog_board(list())
       prog_footer(NULL)
       shinyjs::hide("start_button_ui") # Hide the container with the start buttons
+      stop_by <<- NULL
+      updateActionButton(session, "stop", label = "Stop / Interrupt")
+      shinyjs::enable("stop")
       shinyjs::show("stop")
       shinyjs::removeClass("gears", "paused")
       shinyjs::show("progress_div")
@@ -629,11 +637,12 @@ pipeline_server_userAsmb <- function(id) {
       p <- process()
       if (p$is_alive()) {
         apply_progress(p$read_output_lines())
+        kill_overdue(p, stop_by)
       } else {
         # Board is upserted live, so the final read leaves it already correct.
         apply_progress(p$read_output_lines())
         process(NULL)
-        end_run(p)
+        end_run(p, if (!is.null(stop_by) && !identical(p$get_exit_status(), 0L)) "stopped")
         shinyjs::hide("stop")
         shinyjs::show("start_button_ui") # Show the button container again
         shinyjs::addClass("gears", "paused")
@@ -658,12 +667,10 @@ pipeline_server_userAsmb <- function(id) {
     # Stop ----
     observeEvent(input$stop, {
       p <- process()
-      if (!is.null(p)) end_run(p, if (p$is_alive()) "stopped")
-      process(NULL)
-      shinyjs::hide("stop")
-      shinyjs::show("start_button_ui") # Also show the buttons if stopped manually
-      shinyjs::addClass("gears", "paused")
-      trigger(paste0("refresh_", tolower(session$userData$mode)))
+      req(p)
+      stop_by <<- stop_nextflow(p)
+      shinyjs::disable("stop")
+      updateActionButton(session, "stop", label = "Stopping...")
     })
 
     # Close modal ----

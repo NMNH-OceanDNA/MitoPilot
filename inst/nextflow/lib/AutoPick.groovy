@@ -33,11 +33,13 @@ class AutoPick {
         } finally { st.close() }
     }
 
-    static void exec(conn, String sql, List args = []) {
+    // Rows changed (-1 for a statement that changes none, such as a PRAGMA)
+    static int exec(conn, String sql, List args = []) {
         def st = conn.prepareStatement(sql)
         try {
             args.eachWithIndex { v, i -> st.setObject(i + 1, v) }
             st.execute()
+            return st.updateCount
         } finally { st.close() }
     }
 
@@ -144,7 +146,7 @@ class AutoPick {
         def picked = []
         def conn = connect(db)
         try {
-            exec(conn, 'PRAGMA busy_timeout=30000')
+            exec(conn, 'PRAGMA busy_timeout=60000')
             def tables = rows(conn, "SELECT name FROM sqlite_master WHERE type = 'table'").collect { it.name.toString() }
             if (!('auto_candidates' in tables)) return picked
             def ids = rows(conn, 'SELECT ID, auto_set FROM assemble WHERE auto_set IS NOT NULL AND auto_pick IS NULL ' +

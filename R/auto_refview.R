@@ -64,7 +64,7 @@ auto_ref_payload <- function(con, id, shown, acc, version = 0L, annotated = FALS
   org <- if (DBI::dbExistsTable(con, "blast_ref_candidates")) {
     DBI::dbGetQuery(con, "SELECT species FROM blast_ref_candidates WHERE accession = ? LIMIT 1", params = list(acc))$species
   }
-  org <- sub(" (voucher|isolate|strain|mitochondri).*|,.*", "", org)
+  org <- gb_species(org)
   stat <- ifelse(is.na(hit$pident), NA, paste0(hit$pident, "% ident, ", hit$qcovs, "% cov"))
   ref_row <- rep("-", ncol); ref_row[colref] <- ref
   ref_st <- rep("5", ncol); ref_st[colref] <- "0"

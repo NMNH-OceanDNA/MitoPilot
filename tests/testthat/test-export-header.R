@@ -15,7 +15,7 @@ single_unit <- data.frame(
 
 multi_unit <- data.frame(
   ID = c("s1", "s1", "s2"),
-  seqid = c("s1_p1_c1", "s1_p1_c2", "s2"),
+  seqid = c("s1_00a1", "s1_00a2", "s2_00a1"),
   Taxon = "Gadus morhua",
   topology = "circular",
   genetic_code = 2L,
@@ -48,14 +48,6 @@ test_that("an {ID} template only warns while every sample is single-unit", {
   res <- validate_fasta_header(LEGACY_FASTA_HEADER_ID, single_unit, require_completeness = TRUE)
   expect_true(res$ok)
   expect_equal(res$level, "warn")
-})
-
-test_that("export_seqid suffixes only multi-unit samples", {
-  expect_equal(export_seqid("s1", 1L, 1L, n_units = 1L), "s1")
-  expect_equal(
-    export_seqid(c("s1", "s1"), c(1L, 1L), c(1L, 2L), n_units = 2L),
-    c("s1_p1_c1", "s1_p1_c2")
-  )
 })
 
 test_that("check_single_path blocks multi-path samples but allows fragmented ones", {
